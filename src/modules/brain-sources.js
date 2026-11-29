@@ -1,6 +1,5 @@
 // src/modules/brain-sources.js
-// Scheda "Fonti" del Second Brain: elenco dei documenti e delle chat importate, e finestra di importazione
-// (scelta esplicita di cosa importare, ambito, stima del costo, avanzamento con pausa e ripresa).
+// Scheda "Fonti" del Second Brain: elenco documenti e chat importate, importazione controllata con pausa/ripresa.
 
 import { store } from '../services/store.js';
 import { escapeHtml, formatDate } from '../utils/formatters.js';
@@ -12,6 +11,7 @@ import { parseImportFile, estimateItemCost, suggestDomain } from '../utils/chat-
 import {
   createImportRunner, deleteDocument, reindexDocument, getDocumentRawContent, getDocumentChunks,
 } from '../services/brain-docs.js';
+import { icon } from '../utils/icons.js';
 
 const PROVIDER_META = {
   chatgpt: { label: 'ChatGPT', icon: '💬' },
@@ -41,65 +41,65 @@ export function mountBrainSources(root, router, rerender) {
   const total = store.getAll('brain_documents').length;
 
   root.innerHTML = `
-    <div class="card" style="margin-bottom: 16px;">
-      <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap;">
-        <div style="min-width: 0; flex: 1;">
-          <div class="card-title">Le tue fonti</div>
-          <div class="muted" style="margin-top: 4px;">
+    <div class="card">
+      <div class="row-between-start">
+        <div class="min-w-0 flex-1">
+          <div class="card-title">${icon('upload', 15)} <span>Le tue fonti</span></div>
+          <div class="muted mt-1">
             Carica le vecchie chat con ChatGPT, Claude o Gemini, oppure PDF e file di testo. Li divido in pezzi che poi
             ritrovo quando fai una domanda, e ne ricavo i fatti su di te (solo da quello che hai scritto tu).
           </div>
         </div>
-        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-          <button type="button" id="src-upload-btn" class="btn btn-primary">Carica file</button>
+        <div class="cluster-sm">
+          <button type="button" id="src-upload-btn" class="btn btn-primary">${icon('upload', 14)} <span>Carica file</span></button>
           <button type="button" id="src-paste-btn" class="btn btn-secondary">Incolla un testo</button>
           <input type="file" id="src-file-input" accept=".json,.md,.markdown,.txt,.pdf,application/json,application/pdf,text/plain,text/markdown" multiple hidden />
         </div>
       </div>
-      <details class="ai-options" style="margin-top: 12px;">
+      <details class="ai-options mt-3 mb-0">
         <summary>Come scarico le mie chat?</summary>
-        <div style="padding-top: 8px; font-size: 13px; line-height: 1.6;">
-          <strong>ChatGPT</strong>: Impostazioni → Controllo dei dati → Esporta dati. Arriva una email con un file .zip: dentro c'è <code>conversations.json</code>.<br>
-          <strong>Claude</strong>: Impostazioni → Privacy → Esporta dati. Anche qui arriva un .zip con <code>conversations.json</code>.<br>
-          <strong>Gemini</strong>: da Google Takeout scegli "Le mie attività" → Gemini, in formato JSON. Google non raggruppa le domande in chat: le raggruppo io per giorno.<br>
-          Apri lo .zip sul computer e carica qui il file <code>.json</code>. Poi scegli tu quali chat importare: non parte nulla senza la tua conferma.
+        <div class="ai-options-body-stack text-base text-secondary">
+          <strong>ChatGPT</strong>: Impostazioni → Controllo dei dati → Esporta dati. Arriva una email con un file .zip: dentro c'è <code class="code-inline">conversations.json</code>.<br />
+          <strong>Claude</strong>: Impostazioni → Privacy → Esporta dati. Anche qui arriva un .zip con <code class="code-inline">conversations.json</code>.<br />
+          <strong>Gemini</strong>: da Google Takeout scegli "Le mie attività" → Gemini, in formato JSON. Google non raggruppa le domande in chat: le raggruppo io per giorno.<br />
+          Apri lo .zip sul computer e carica qui il file <code class="code-inline">.json</code>. Poi scegli tu quali chat importare: non parte nulla senza la tua conferma.
         </div>
       </details>
     </div>
 
     ${total > 0 ? `
-      <div class="card" style="margin-bottom: 16px; padding: 12px 16px;">
-        <input type="text" id="src-search" class="form-input" placeholder="Cerca tra le fonti per titolo…" value="${escapeHtml(searchText)}" style="max-width: 360px;" />
+      <div class="card filter-bar-card">
+        <input type="search" id="src-search" class="form-input max-w-search" placeholder="Cerca tra le fonti per titolo…" value="${escapeHtml(searchText)}" aria-label="Cerca fonti" />
       </div>` : ''}
 
     ${docs.length === 0 ? `
-      <div class="card" style="text-align: center; padding: 36px; color: var(--text-muted);">
+      <div class="card empty-state">
         ${total === 0 ? 'Non hai ancora importato nulla. Inizia con una o due chat per vedere come funziona.' : 'Nessuna fonte con questo titolo.'}
       </div>
     ` : `
-      <div style="display: flex; flex-direction: column; gap: 10px;">
+      <div class="stack-sm">
         ${docs.map(d => {
           const p = PROVIDER_META[d.source_provider] || PROVIDER_META.manual;
           return `
-            <div class="card" style="margin-bottom: 0; padding: 14px 16px;">
-              <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap;">
-                <div style="min-width: 0; flex: 1;">
-                  <div style="font-weight: 650; font-size: 14.5px;">${p.icon} ${escapeHtml(d.title)}</div>
-                  ${d.summary ? `<div class="muted" style="margin-top: 3px;">${escapeHtml(d.summary)}</div>` : ''}
-                  <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;">
+            <div class="card card-compact card-mb-0">
+              <div class="row-between-start">
+                <div class="min-w-0 flex-1">
+                  <div class="font-semibold text-md text-primary">${p.icon} ${escapeHtml(d.title)}</div>
+                  ${d.summary ? `<div class="muted mt-1">${escapeHtml(d.summary)}</div>` : ''}
+                  <div class="cluster-xs mt-2">
                     <span class="badge badge-gray">${p.label}</span>
                     <span class="badge badge-blue">${escapeHtml(domainLabel(d.domain))}</span>
-                    ${d.original_date ? `<span class="badge badge-gray" title="Data originale della chat o del documento">del ${formatDate(d.original_date)}</span>` : '<span class="badge badge-yellow" title="Senza data: i fatti ricavati valgono da oggi">senza data</span>'}
-                    <span class="badge badge-gray">${d.chunk_count || 0} pezzi</span>
-                    <span class="badge ${d.facts_extracted_count ? 'badge-green' : 'badge-gray'}">${d.facts_extracted_count || 0} fatti</span>
+                    ${d.original_date ? `<span class="badge badge-gray mono" title="Data originale della chat o del documento">del ${formatDate(d.original_date)}</span>` : '<span class="badge badge-yellow" title="Senza data: i fatti ricavati valgono da oggi">senza data</span>'}
+                    <span class="badge badge-gray mono">${d.chunk_count || 0} pezzi</span>
+                    <span class="badge ${d.facts_extracted_count ? 'badge-green' : 'badge-gray'} mono">${d.facts_extracted_count || 0} fatti</span>
                     ${d.embedding_source === 'local' ? '<span class="badge badge-yellow" title="Trovabile solo per parole esatte: re-indicizza quando l\'IA è disponibile">solo parole</span>' : ''}
                   </div>
                 </div>
                 <div class="row-actions">
-                  <button type="button" class="btn btn-sm btn-secondary src-preview-btn" data-id="${d.id}" title="Leggi il testo originale e i pezzi">👁 Anteprima</button>
-                  <button type="button" class="btn btn-sm btn-secondary src-edit-btn" data-id="${d.id}" title="Cambia titolo o ambito">✏️</button>
-                  <button type="button" class="btn btn-sm btn-secondary src-reindex-btn" data-id="${d.id}" title="Ricostruisce i pezzi dal testo originale">♻️ Re-indicizza</button>
-                  <button type="button" class="btn btn-sm btn-danger src-delete-btn" data-id="${d.id}" title="Elimina il documento, i suoi pezzi e i fatti ricavati">🗑️</button>
+                  <button type="button" class="btn btn-sm btn-secondary src-preview-btn" data-id="${d.id}" title="Leggi il testo originale e i pezzi">Anteprima</button>
+                  <button type="button" class="btn btn-sm btn-secondary btn-icon src-edit-btn" data-id="${d.id}" title="Cambia titolo o ambito" aria-label="Modifica">${icon('edit', 13)}</button>
+                  <button type="button" class="btn btn-sm btn-secondary src-reindex-btn" data-id="${d.id}" title="Ricostruisce i pezzi dal testo originale">Re-indicizza</button>
+                  <button type="button" class="btn btn-sm btn-danger btn-icon src-delete-btn" data-id="${d.id}" title="Elimina documento, pezzi e fatti ricavati" aria-label="Elimina">${icon('trash', 13)}</button>
                 </div>
               </div>
             </div>`;
@@ -154,7 +154,7 @@ export function mountBrainSources(root, router, rerender) {
     refresh();
     const again = document.querySelector('#src-search');
     again?.focus();
-    again?.setSelectionRange(pos, pos);
+    try { again?.setSelectionRange(pos, pos); } catch (_) { /* ignore */ }
   });
 
   root.querySelectorAll('.src-preview-btn').forEach(btn => btn.addEventListener('click', () => openDocumentPreview(btn.dataset.id)));
@@ -208,10 +208,6 @@ export function mountBrainSources(root, router, rerender) {
   }));
 }
 
-// ---------------------------------------------------------------------------
-// Lettura dei file scelti
-// ---------------------------------------------------------------------------
-
 async function extractPdfText(file) {
   const pdfjs = await import('pdfjs-dist');
   const worker = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
@@ -258,12 +254,7 @@ async function readFiles(files) {
   return { items, warnings };
 }
 
-// ---------------------------------------------------------------------------
-// Finestra di importazione
-// ---------------------------------------------------------------------------
-
 function openImportModal({ items, warnings = [], onDone, preselect = false }) {
-  // con più chat non si seleziona nulla in automatico: scegli tu cosa far leggere all'IA
   const rows = items.map((item, i) => ({ i, item, selected: preselect || items.length === 1, domain: suggestDomain(item), cost: estimateItemCost(item) }));
   rows.sort((a, b) => String(b.item.date || '').localeCompare(String(a.item.date || '')));
   let filter = '';
@@ -272,13 +263,13 @@ function openImportModal({ items, warnings = [], onDone, preselect = false }) {
   const wrap = document.createElement('div');
   wrap.innerHTML = `
     <div class="modal-overlay">
-      <div class="modal-dialog modal-lg" style="max-width: 980px;">
+      <div class="modal-dialog modal-lg">
         <div class="modal-header">
           <div class="modal-title">Importa nel Second Brain</div>
-          <button type="button" class="btn btn-sm btn-secondary" data-im="close" aria-label="Chiudi">✕</button>
+          <button type="button" class="btn btn-sm btn-secondary btn-icon" data-im="close" aria-label="Chiudi">${icon('close', 14)}</button>
         </div>
         <div class="modal-body" data-im="body"></div>
-        <div class="modal-footer" data-im="footer" style="justify-content: space-between; flex-wrap: wrap;"></div>
+        <div class="modal-footer modal-footer-split" data-im="footer"></div>
       </div>
     </div>`;
   document.body.appendChild(wrap);
@@ -303,7 +294,7 @@ function openImportModal({ items, warnings = [], onDone, preselect = false }) {
     const chunks = sel.reduce((n, r) => n + r.cost.chunks, 0);
     footer.querySelector('[data-im="summary"]').innerHTML = sel.length === 0
       ? 'Nessun elemento selezionato.'
-      : `<strong>${sel.length}</strong> ${sel.length === 1 ? 'selezionato' : 'selezionati'} · ${thousands(chunks)} pezzi · ~${thousands(tokens)} token · costo stimato: <strong>${eur(cost)}</strong>`;
+      : `<strong class="mono">${sel.length}</strong> ${sel.length === 1 ? 'selezionato' : 'selezionati'} · <span class="mono">${thousands(chunks)}</span> pezzi · ~<span class="mono">${thousands(tokens)}</span> token · costo stimato: <strong>${eur(cost)}</strong>`;
     footer.querySelector('[data-im="start"]').disabled = sel.length === 0;
   }
 
@@ -311,39 +302,41 @@ function openImportModal({ items, warnings = [], onDone, preselect = false }) {
     const list = visible();
     body.innerHTML = `
       ${warnings.map(w => `<div class="notice warn">${escapeHtml(w)}</div>`).join('')}
-      <p class="muted" style="margin-bottom: 10px;">
+      <p class="muted mb-3">
         Scegli cosa importare e controlla l'ambito. Per ogni elemento l'IA legge <strong>solo i tuoi messaggi</strong> per ricavare i fatti su di te;
         il testo (comprese le risposte utili dell'assistente) viene conservato e diviso in pezzi.
       </p>
       ${rows.length > 1 ? `
-        <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px;">
-          <input type="text" class="form-input" data-im="filter" placeholder="Filtra per titolo…" value="${escapeHtml(filter)}" style="max-width: 280px;" />
+        <div class="row-center mb-3">
+          <input type="search" class="form-input max-w-search" data-im="filter" placeholder="Filtra per titolo…" value="${escapeHtml(filter)}" />
           <button type="button" class="btn btn-sm btn-secondary" data-im="all">Seleziona quelle in elenco</button>
           <button type="button" class="btn btn-sm btn-secondary" data-im="none">Deseleziona tutto</button>
-          <span class="muted">${list.length} di ${rows.length}</span>
+          <span class="muted mono">${list.length} di ${rows.length}</span>
         </div>` : ''}
-      <div style="display: flex; flex-direction: column; gap: 6px;">
+      <div class="stack-xs">
         ${list.map(r => `
-          <div style="display: flex; gap: 10px; align-items: center; padding: 9px 11px; border: 1px solid var(--border); border-radius: var(--radius); flex-wrap: wrap;">
-            <input type="checkbox" data-im-check="${r.i}" ${r.selected ? 'checked' : ''} style="width: 17px; height: 17px; flex-shrink: 0;" aria-label="Seleziona ${escapeHtml(r.item.title)}" />
-            <div style="flex: 1; min-width: 180px;">
-              <div style="font-weight: 600; font-size: 13.5px;">${escapeHtml(r.item.title)}</div>
-              <div class="muted" style="font-size: 12px;">
-                ${(PROVIDER_META[r.item.provider] || PROVIDER_META.manual).label}
-                ${r.item.date ? ` · ${formatDate(r.item.date)}` : ' · senza data'}
-                ${Array.isArray(r.item.messages) ? ` · ${r.item.messages.length} messaggi` : ''}
-                · ${r.cost.chunks} pezzi · ~${thousands(r.cost.tokens)} token
+          <div class="list-row">
+            <div class="cluster-md min-w-0 flex-1">
+              <input type="checkbox" data-im-check="${r.i}" ${r.selected ? 'checked' : ''} aria-label="Seleziona ${escapeHtml(r.item.title)}" />
+              <div class="min-w-0 flex-1">
+                <div class="font-semibold text-base text-primary">${escapeHtml(r.item.title)}</div>
+                <div class="text-xs text-tertiary mt-1">
+                  ${(PROVIDER_META[r.item.provider] || PROVIDER_META.manual).label}
+                  ${r.item.date ? ` · ${formatDate(r.item.date)}` : ' · senza data'}
+                  ${Array.isArray(r.item.messages) ? ` · ${r.item.messages.length} messaggi` : ''}
+                  · <span class="mono">${r.cost.chunks}</span> pezzi · ~<span class="mono">${thousands(r.cost.tokens)}</span> token
+                </div>
               </div>
             </div>
-            <select class="form-select" data-im-domain="${r.i}" style="width: auto; font-size: 12.5px; padding: 5px 8px;" aria-label="Ambito">
+            <select class="form-select w-auto" data-im-domain="${r.i}" aria-label="Ambito">
               ${Object.keys(RAG_DOMAINS).map(k => `<option value="${k}" ${r.domain === k ? 'selected' : ''}>${escapeHtml(domainLabel(k))}</option>`).join('')}
             </select>
           </div>`).join('')}
       </div>`;
 
     footer.innerHTML = `
-      <div data-im="summary" class="muted" style="font-size: 13px;"></div>
-      <div style="display: flex; gap: 8px;">
+      <div data-im="summary" class="muted"></div>
+      <div class="cluster-sm">
         <button type="button" class="btn btn-secondary" data-im="cancel">Annulla</button>
         <button type="button" class="btn btn-primary" data-im="start">Avvia importazione</button>
       </div>`;
@@ -355,7 +348,7 @@ function openImportModal({ items, warnings = [], onDone, preselect = false }) {
       paintSelection();
       const again = body.querySelector('[data-im="filter"]');
       again?.focus();
-      again?.setSelectionRange(pos, pos);
+      try { again?.setSelectionRange(pos, pos); } catch (_) { /* ignore */ }
     });
     body.querySelector('[data-im="all"]')?.addEventListener('click', () => { for (const r of visible()) r.selected = true; paintSelection(); });
     body.querySelector('[data-im="none"]')?.addEventListener('click', () => { for (const r of rows) r.selected = false; paintSelection(); });
@@ -381,35 +374,41 @@ function openImportModal({ items, warnings = [], onDone, preselect = false }) {
     const finished = s.done + s.failed;
     const pct = Math.round((finished / s.total) * 100);
     const facts = s.jobs.reduce((n, j) => n + (j.result ? j.result.facts.created + j.result.facts.updated + j.result.facts.historical : 0), 0);
-    const statusIcon = { pending: '⏳', running: '🔄', done: '✅', failed: '❌' };
+    const statusLabel = { pending: 'In coda', running: 'In corso', done: 'Completato', failed: 'Errore' };
     body.innerHTML = `
-      <div style="margin-bottom: 12px;">
-        <div style="display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 6px;">
+      <div class="mb-3">
+        <div class="row-between text-base mb-2">
           <strong>${s.status === 'done' ? 'Importazione terminata' : s.status === 'paused' ? 'In pausa' : `Sto importando: ${escapeHtml(s.jobs[s.current]?.title || '')}`}</strong>
           <span class="mono">${finished} di ${s.total}</span>
         </div>
-        <div role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" style="height: 10px; background: #ece9e1; border-radius: 6px; overflow: hidden;">
-          <div style="height: 100%; width: ${pct}%; background: var(--accent); transition: width .2s;"></div>
+        <div role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" class="progress-track">
+          <div class="progress-fill" data-im-progress-fill></div>
         </div>
-        <div class="muted" style="font-size: 12.5px; margin-top: 6px;">
+        <div class="muted mt-2">
           ${s.status === 'running' && s.stage ? `${escapeHtml(s.stage)}… ` : ''}Si elabora un elemento alla volta: puoi mettere in pausa e riprendere senza perdere quello già fatto.
         </div>
       </div>
       ${s.status === 'done' ? `<div class="notice ${s.failed ? 'warn' : 'ok'}">${s.done} importati${s.failed ? `, ${s.failed} non riusciti (puoi riprovare)` : ''}. Fatti salvati: ${facts}.</div>` : ''}
-      <div style="display: flex; flex-direction: column; gap: 5px;">
+      <div class="stack-xs">
         ${s.jobs.map(j => `
-          <div style="padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--radius); font-size: 13px;">
-            <div style="display: flex; justify-content: space-between; gap: 8px;">
-              <span>${statusIcon[j.status]} ${escapeHtml(j.title)}</span>
-              ${j.result ? `<span class="muted" style="white-space: nowrap;">${j.result.chunks} pezzi · ${j.result.facts.created + j.result.facts.updated} fatti${j.result.facts.historical ? ` · ${j.result.facts.historical} nello storico` : ''}${j.result.facts.discarded ? ` · ${j.result.facts.discarded} scartati` : ''}</span>` : ''}
+          <div class="surface-box-white text-base">
+            <div class="row-between">
+              <div class="cluster-sm">
+                <span class="badge ${j.status === 'done' ? 'badge-green' : j.status === 'failed' ? 'badge-red' : j.status === 'running' ? 'badge-blue' : 'badge-gray'} badge-sm">${statusLabel[j.status]}</span>
+                <span>${escapeHtml(j.title)}</span>
+              </div>
+              ${j.result ? `<span class="muted mono">${j.result.chunks} pezzi · ${j.result.facts.created + j.result.facts.updated} fatti${j.result.facts.historical ? ` · ${j.result.facts.historical} nello storico` : ''}${j.result.facts.discarded ? ` · ${j.result.facts.discarded} scartati` : ''}</span>` : ''}
             </div>
-            ${j.status === 'failed' ? `<div style="color: #8c1d1d; font-size: 12.5px; margin-top: 3px;">${escapeHtml(j.error || 'errore')}</div>` : ''}
+            ${j.status === 'failed' ? `<div class="text-danger text-sm mt-1">${escapeHtml(j.error || 'errore')}</div>` : ''}
           </div>`).join('')}
       </div>`;
 
+    const fill = body.querySelector('[data-im-progress-fill]');
+    if (fill) fill.style.width = `${pct}%`;
+
     footer.innerHTML = `
-      <div class="muted" style="font-size: 13px;">${s.failed ? `${s.failed} non riusciti` : ''}</div>
-      <div style="display: flex; gap: 8px;">
+      <div class="muted">${s.failed ? `${s.failed} non riusciti` : ''}</div>
+      <div class="cluster-sm">
         ${s.status === 'running' ? '<button type="button" class="btn btn-secondary" data-im="pause">Pausa</button>' : ''}
         ${s.status === 'paused' ? '<button type="button" class="btn btn-primary" data-im="resume">Riprendi</button>' : ''}
         ${s.status === 'done' && s.failed ? '<button type="button" class="btn btn-secondary" data-im="resume">Riprova i non riusciti</button>' : ''}
@@ -427,10 +426,6 @@ function openImportModal({ items, warnings = [], onDone, preselect = false }) {
   paintSelection();
 }
 
-// ---------------------------------------------------------------------------
-// Anteprima di una fonte: testo originale e pezzi
-// ---------------------------------------------------------------------------
-
 export async function openDocumentPreview(documentId, { highlightChunk = null } = {}) {
   const doc = store.getById('brain_documents', documentId);
   if (!doc) {
@@ -439,41 +434,52 @@ export async function openDocumentPreview(documentId, { highlightChunk = null } 
   }
   const wrap = document.createElement('div');
   wrap.innerHTML = `
-    <div class="modal-overlay">
+    <div class="modal-overlay" id="doc-preview-overlay">
       <div class="modal-dialog modal-lg">
         <div class="modal-header">
           <div>
             <div class="modal-title">${escapeHtml(doc.title)}</div>
-            <div class="muted" style="font-size: 12px;">${(PROVIDER_META[doc.source_provider] || PROVIDER_META.manual).label}${doc.original_date ? ` · ${formatDate(doc.original_date)}` : ''} · ${doc.chunk_count || 0} pezzi</div>
+            <div class="modal-subtitle">${(PROVIDER_META[doc.source_provider] || PROVIDER_META.manual).label}${doc.original_date ? ` · ${formatDate(doc.original_date)}` : ''} · <span class="mono">${doc.chunk_count || 0}</span> pezzi</div>
           </div>
-          <button type="button" class="btn btn-sm btn-secondary" data-pv="close" aria-label="Chiudi">✕</button>
+          <button type="button" class="btn btn-sm btn-secondary btn-icon" data-pv="close" aria-label="Chiudi">${icon('close', 14)}</button>
         </div>
         <div class="modal-body" data-pv="body"><div class="muted">Carico il testo…</div></div>
         <div class="modal-footer"><button type="button" class="btn btn-secondary" data-pv="close">Chiudi</button></div>
       </div>
     </div>`;
   document.body.appendChild(wrap);
-  wrap.querySelectorAll('[data-pv="close"]').forEach(b => b.addEventListener('click', () => wrap.remove()));
+
+  const overlay = wrap.querySelector('#doc-preview-overlay');
+  const close = () => wrap.remove();
+  wrap.querySelectorAll('[data-pv="close"]').forEach(b => b.addEventListener('click', close));
+
+  let downOnBackdrop = false;
+  overlay.addEventListener('mousedown', (e) => { downOnBackdrop = (e.target === overlay); });
+  overlay.addEventListener('mouseup', (e) => {
+    if (downOnBackdrop && e.target === overlay) close();
+    downOnBackdrop = false;
+  });
+
   const body = wrap.querySelector('[data-pv="body"]');
   try {
     const [raw, chunks] = await Promise.all([getDocumentRawContent(documentId), getDocumentChunks(documentId)]);
     const showChunks = highlightChunk !== null;
     body.innerHTML = `
-      <div class="segmented-tabs" style="margin-bottom: 12px;">
+      <div class="segmented-tabs mb-3">
         <button type="button" class="segmented-tab-btn ${showChunks ? '' : 'active'}" data-pv-tab="raw">Testo originale</button>
-        <button type="button" class="segmented-tab-btn ${showChunks ? 'active' : ''}" data-pv-tab="chunks">Pezzi (${chunks.length})</button>
+        <button type="button" class="segmented-tab-btn ${showChunks ? 'active' : ''}" data-pv-tab="chunks">Pezzi (<span class="mono">${chunks.length}</span>)</button>
       </div>
-      <div data-pv-pane="raw" style="display: ${showChunks ? 'none' : 'block'}; white-space: pre-wrap; font-size: 13.5px; line-height: 1.6;">${escapeHtml(raw || '(testo non disponibile)')}</div>
-      <div data-pv-pane="chunks" style="display: ${showChunks ? 'block' : 'none'};">
+      <div data-pv-pane="raw" class="pre-wrap text-base text-primary" ${showChunks ? 'hidden' : ''}>${escapeHtml(raw || '(testo non disponibile)')}</div>
+      <div data-pv-pane="chunks" ${showChunks ? '' : 'hidden'}>
         ${chunks.map(c => `
-          <div data-pv-chunk="${c.chunk_index}" style="padding: 10px 12px; border: 1px solid ${c.chunk_index === highlightChunk ? 'var(--accent)' : 'var(--border)'}; background: ${c.chunk_index === highlightChunk ? '#eef2ff' : '#fff'}; border-radius: var(--radius); margin-bottom: 8px;">
-            <div class="muted" style="font-size: 11.5px; margin-bottom: 4px;">Pezzo #${(c.chunk_index || 0) + 1}${c.chunk_index === highlightChunk ? ' — usato nella risposta' : ''}</div>
-            <div style="white-space: pre-wrap; font-size: 13px; line-height: 1.55;">${escapeHtml(c.content)}</div>
+          <div data-pv-chunk="${c.chunk_index}" class="chunk-card ${c.chunk_index === highlightChunk ? 'is-highlighted' : ''}">
+            <div class="text-xs text-tertiary mono mb-2">Pezzo #${(c.chunk_index || 0) + 1}${c.chunk_index === highlightChunk ? ' — usato nella risposta' : ''}</div>
+            <div class="pre-wrap text-base text-primary">${escapeHtml(c.content)}</div>
           </div>`).join('') || '<div class="muted">Nessun pezzo.</div>'}
       </div>`;
     body.querySelectorAll('[data-pv-tab]').forEach(tab => tab.addEventListener('click', () => {
       body.querySelectorAll('[data-pv-tab]').forEach(t => t.classList.toggle('active', t === tab));
-      body.querySelectorAll('[data-pv-pane]').forEach(p => { p.style.display = p.dataset.pvPane === tab.dataset.pvTab ? 'block' : 'none'; });
+      body.querySelectorAll('[data-pv-pane]').forEach(p => { p.hidden = p.dataset.pvPane !== tab.dataset.pvTab; });
     }));
     body.querySelector(`[data-pv-chunk="${highlightChunk}"]`)?.scrollIntoView({ block: 'center' });
   } catch (err) {

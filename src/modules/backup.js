@@ -2,7 +2,8 @@
 // Backup & Ripristino Completo: Esportazione JSON con immagini embedded e Importazione sicura
 
 import { store } from '../services/store.js';
-import { formatDate } from '../utils/formatters.js';
+import { formatDate, escapeHtml } from '../utils/formatters.js';
+import { icon } from '../utils/icons.js';
 
 export function exportFullBackup() {
   const exportData = {
@@ -30,24 +31,25 @@ export function openImportModal(parentContainer, router, onRestored) {
 
   const modalHtml = `
     <div class="modal-overlay" id="import-backup-overlay">
-      <div class="modal-dialog">
+      <div class="modal-dialog modal-md">
         <div class="modal-header">
           <div class="modal-title">Ripristina Backup Gestionale</div>
-          <button type="button" class="btn btn-sm btn-secondary" id="close-import-modal-btn">✕</button>
+          <button type="button" class="btn btn-sm btn-secondary btn-icon" id="close-import-modal-btn" aria-label="Chiudi">${icon('close', 14)}</button>
         </div>
 
         <div class="modal-body">
-          <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 14px;">
+          <p class="muted mb-3">
             Seleziona un file JSON di backup precedentemente esportato. Il sistema controllerà il formato prima del ripristino.
           </p>
 
           <div class="form-group">
+            <label class="form-label" for="backup-file-input">File di backup (.json)</label>
             <input type="file" id="backup-file-input" accept="application/json,.json" class="form-input" />
           </div>
 
-          <div id="import-preview-box" style="display: none; padding: 14px; background: #f8fafc; border: 1px solid var(--border); border-radius: var(--radius); margin-top: 14px;">
-            <div style="font-weight: 700; font-size: 13px; margin-bottom: 6px;">Anteprima Dati Rilevati nel Backup:</div>
-            <div id="import-preview-content" style="font-size: 12px; color: var(--text-main); line-height: 1.6;"></div>
+          <div id="import-preview-box" class="surface-box mt-3" hidden>
+            <div class="font-semibold text-base text-primary mb-2">Anteprima Dati Rilevati nel Backup</div>
+            <div id="import-preview-content" class="stack-xs text-sm text-secondary"></div>
           </div>
         </div>
 
@@ -87,22 +89,22 @@ export function openImportModal(parentContainer, router, onRestored) {
         const s = json.store;
 
         previewContent.innerHTML = `
-          <div>Data esportazione: <strong>${json.exported_at ? new Date(json.exported_at).toLocaleString() : 'N.D.'}</strong></div>
-          <div>Nome attività: <strong>${s.settings?.business_name || s.settings?.app_name || 'Standard'}</strong></div>
-          <div>Clienti: <strong>${(s.clients || []).length}</strong></div>
-          <div>Preventivi: <strong>${(s.quotes || []).length}</strong></div>
-          <div>To-do: <strong>${(s.todos || []).length}</strong></div>
-          <div>Appuntamenti / Shooting: <strong>${(s.appointments || []).length}</strong></div>
-          <div>Spese: <strong>${(s.expenses || []).length + (s.finance_transactions || []).filter(t => t.type === 'expense').length}</strong></div>
-          <div>Entrate: <strong>${(s.finance_transactions || []).filter(t => t.type === 'income').length}</strong></div>
-          <div>Articoli compravendita: <strong>${(s.trading_items || []).length}</strong></div>
+          <div class="row-between"><span>Data esportazione</span><strong class="mono text-primary">${json.exported_at ? escapeHtml(new Date(json.exported_at).toLocaleString()) : 'N.D.'}</strong></div>
+          <div class="row-between"><span>Nome attività</span><strong class="text-primary">${escapeHtml(s.settings?.business_name || s.settings?.app_name || 'Standard')}</strong></div>
+          <div class="row-between"><span>Clienti</span><strong class="mono text-primary">${(s.clients || []).length}</strong></div>
+          <div class="row-between"><span>Preventivi</span><strong class="mono text-primary">${(s.quotes || []).length}</strong></div>
+          <div class="row-between"><span>To-do</span><strong class="mono text-primary">${(s.todos || []).length}</strong></div>
+          <div class="row-between"><span>Appuntamenti</span><strong class="mono text-primary">${(s.appointments || []).length}</strong></div>
+          <div class="row-between"><span>Uscite</span><strong class="mono text-primary">${(s.expenses || []).length + (s.finance_transactions || []).filter(t => t.type === 'expense').length}</strong></div>
+          <div class="row-between"><span>Entrate</span><strong class="mono text-primary">${(s.finance_transactions || []).filter(t => t.type === 'income').length}</strong></div>
+          <div class="row-between"><span>Articoli compravendita</span><strong class="mono text-primary">${(s.trading_items || []).length}</strong></div>
         `;
-        previewBox.style.display = 'block';
+        previewBox.hidden = false;
         confirmBtn.disabled = false;
       } catch (err) {
         alert('File di backup non valido o danneggiato: ' + err.message);
         confirmBtn.disabled = true;
-        previewBox.style.display = 'none';
+        previewBox.hidden = true;
       }
     };
     reader.readAsText(file);
@@ -112,15 +114,12 @@ export function openImportModal(parentContainer, router, onRestored) {
   div.querySelector('#close-import-modal-btn').addEventListener('click', closeModal);
   div.querySelector('#cancel-import-btn').addEventListener('click', closeModal);
 
-  // Safe backdrop click
   let mouseDownOnBackdrop = false;
   overlay.addEventListener('mousedown', (e) => {
     mouseDownOnBackdrop = (e.target === overlay);
   });
   overlay.addEventListener('mouseup', (e) => {
-    if (mouseDownOnBackdrop && e.target === overlay) {
-      closeModal();
-    }
+    if (mouseDownOnBackdrop && e.target === overlay) closeModal();
     mouseDownOnBackdrop = false;
   });
 
@@ -132,7 +131,6 @@ export function openImportModal(parentContainer, router, onRestored) {
         ...parsedBackupData,
         settings: { ...store.data.settings, ...(parsedBackupData.settings || {}) },
       };
-      // I backup precedenti contengono `expenses`: confluiscono nel ledger finance_transactions
       store.migrateLegacyExpenses();
       store.allowBulkDelete();
       store.save();

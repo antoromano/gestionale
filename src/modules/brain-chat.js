@@ -1,7 +1,5 @@
 // src/modules/brain-chat.js
-// Scheda "Chiedi" del Second Brain: una conversazione con il proprio archivio.
-// Ogni risposta mostra le fonti usate (cliccabili per leggere il testo d'origine) e permette di salvare
-// una decisione come regola stabile ("Salva regola in memoria").
+// Scheda "Chiedi" del Second Brain: conversazione con il proprio archivio personale e fonti verificabili.
 
 import { store } from '../services/store.js';
 import { escapeHtml, formatDate } from '../utils/formatters.js';
@@ -13,8 +11,8 @@ import { getAssistantProfile } from '../services/assistant-profile.js';
 import { getMemoryById } from '../services/brain-docs.js';
 import { openAssistantProfileModal } from './brain-profile.js';
 import { openDocumentPreview } from './brain-sources.js';
+import { icon } from '../utils/icons.js';
 
-// La conversazione vive finché resta aperta l'app (non viene salvata: sono domande, non dati)
 const chat = { messages: [], domain: '', busy: false, draft: '' };
 
 const EXAMPLES = [
@@ -35,8 +33,8 @@ function permissionsLine() {
   const on = Object.entries(LIVE_SOURCES).filter(([k]) => perms[k]).map(([, m]) => `${m.icon} ${m.label}`);
   const off = Object.entries(LIVE_SOURCES).filter(([k]) => !perms[k]).map(([, m]) => `${m.icon} ${m.label}`);
   return `
-    <span>Dal gestionale posso leggere: <strong>${on.length ? on.map(escapeHtml).join(' · ') : 'niente'}</strong></span>
-    ${off.length ? `<span>Non leggo: ${off.map(escapeHtml).join(' · ')}</span>` : ''}`;
+    <span>Dal gestionale posso leggere: <strong class="text-primary">${on.length ? on.map(escapeHtml).join(' · ') : 'niente'}</strong></span>
+    ${off.length ? `<span class="text-tertiary">Non leggo: ${off.map(escapeHtml).join(' · ')}</span>` : ''}`;
 }
 
 function renderMessage(m, i) {
@@ -50,7 +48,10 @@ function renderMessage(m, i) {
   if (m.error) {
     return `
       <div class="chat-row chat-assistant">
-        <div class="notice err" style="margin: 0;">Non sono riuscito a rispondere: ${escapeHtml(m.error)}<br><span style="font-size: 12.5px;">La domanda è ancora nella casella: puoi riprovare. Se continua, apri Impostazioni → Verifica IA.</span></div>
+        <div class="notice err notice-mb-0">
+          Non sono riuscito a rispondere: ${escapeHtml(m.error)}<br />
+          <span class="text-sm">La domanda è ancora nella casella: puoi riprovare. Se continua, apri Impostazioni → Verifica IA.</span>
+        </div>
       </div>`;
   }
   const sources = m.sources || [];
@@ -60,12 +61,12 @@ function renderMessage(m, i) {
       <div class="chat-sources">
         <span class="chat-sources-title">Fonti usate:</span>
         ${sources.length === 0
-          ? '<span class="muted" style="font-size: 12.5px;">nessuna — questa risposta non viene dal tuo archivio</span>'
+          ? '<span class="muted">nessuna — questa risposta non viene dal tuo archivio</span>'
           : sources.map((s, k) => `<button type="button" class="chat-source" data-i="${i}" data-k="${k}" title="Clicca per leggere il testo d'origine">${escapeHtml(s.label)}</button>`).join('')}
       </div>
       <div class="chat-actions">
         <button type="button" class="link-btn chat-save-rule" data-i="${i}">+ Salva regola in memoria${m.suggestedRule ? ' (proposta pronta)' : ''}</button>
-        <span class="muted" style="font-size: 12px;">ambito: ${escapeHtml(RAG_DOMAINS[m.domain]?.label || m.domain || '—')}</span>
+        <span class="text-xs text-tertiary">ambito: ${escapeHtml(RAG_DOMAINS[m.domain]?.label || m.domain || '—')}</span>
       </div>
     </div>`;
 }
@@ -80,14 +81,14 @@ export function mountBrainChat(root, router) {
   root.innerHTML = `
     <div class="card chat-card">
       <div class="chat-head">
-        <div style="min-width: 0;">
-          <div class="card-title">Chiedi a te stesso</div>
-          <div class="muted" style="font-size: 12.5px; margin-top: 2px;">
-            Rispondo usando ${docs} ${docs === 1 ? 'fonte' : 'fonti'}, ${notes} ${notes === 1 ? 'nota' : 'note'} e ${facts} ${facts === 1 ? 'fatto' : 'fatti'}. Sotto ogni risposta trovi da dove l'ho presa.
+        <div class="min-w-0 flex-1">
+          <div class="card-title">${icon('brain', 16)} <span>Chiedi a te stesso</span></div>
+          <div class="muted mt-1">
+            Rispondo usando <span class="mono">${docs}</span> ${docs === 1 ? 'fonte' : 'fonti'}, <span class="mono">${notes}</span> ${notes === 1 ? 'nota' : 'note'} e <span class="mono">${facts}</span> ${facts === 1 ? 'fatto' : 'fatti'}. Sotto ogni risposta trovi da dove l'ho presa.
           </div>
         </div>
-        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-          <button type="button" class="btn btn-sm btn-secondary" id="chat-profile-btn">Istruzioni e privacy</button>
+        <div class="cluster-sm">
+          <button type="button" class="btn btn-sm btn-secondary" id="chat-profile-btn">${icon('sliders', 13)} <span>Istruzioni e privacy</span></button>
           <button type="button" class="btn btn-sm btn-secondary" id="chat-new-btn" ${chat.messages.length ? '' : 'disabled'}>Nuova conversazione</button>
         </div>
       </div>
@@ -97,18 +98,18 @@ export function mountBrainChat(root, router) {
       <div class="chat-thread" id="chat-thread" aria-live="polite">
         ${chat.messages.length === 0 ? `
           <div class="chat-empty">
-            <div style="font-weight: 600; margin-bottom: 8px;">Prova con una domanda</div>
-            <div style="display: flex; gap: 8px; flex-wrap: wrap; justify-content: center;">
+            <div class="font-semibold text-primary mb-2">Prova con una domanda</div>
+            <div class="row-center justify-center">
               ${EXAMPLES.map(q => `<button type="button" class="btn btn-sm btn-secondary chat-example">${escapeHtml(q)}</button>`).join('')}
             </div>
-            ${docs + notes + facts === 0 ? '<div class="muted" style="margin-top: 12px;">L\'archivio è ancora vuoto: importa qualcosa dalla scheda <strong>Fonti</strong> per avere risposte su di te.</div>' : ''}
+            ${docs + notes + facts === 0 ? '<div class="muted mt-3">L\'archivio è ancora vuoto: importa qualcosa dalla scheda <strong>Fonti</strong> per avere risposte su di te.</div>' : ''}
           </div>` : chat.messages.map(renderMessage).join('')}
         ${chat.busy ? `
           <div class="chat-row chat-assistant">
-            <div class="chat-bubble chat-bubble-assistant" style="min-width: 240px;">
-              <div class="muted" style="margin-bottom: 8px;">Cerco nel tuo archivio…</div>
+            <div class="chat-bubble chat-bubble-assistant w-full max-w-search">
+              <div class="muted mb-2">Cerco nel tuo archivio…</div>
               <div class="skeleton skeleton-line medium"></div>
-              <div class="skeleton skeleton-line short" style="margin-bottom: 0;"></div>
+              <div class="skeleton skeleton-line short mb-0"></div>
             </div>
           </div>` : ''}
       </div>
@@ -116,9 +117,9 @@ export function mountBrainChat(root, router) {
       <form class="chat-form" id="chat-form">
         <textarea id="chat-input" class="form-textarea" rows="2" maxlength="4000" placeholder="Scrivi una domanda… (Invio per inviare, Maiusc+Invio per andare a capo)" ${chat.busy ? 'disabled' : ''}>${escapeHtml(chat.draft)}</textarea>
         <div class="chat-form-row">
-          <label class="muted" style="font-size: 12.5px; display: flex; align-items: center; gap: 6px;">
-            Argomento
-            <select id="chat-domain" class="form-select" style="width: auto; font-size: 12.5px; padding: 4px 8px;">
+          <label class="cluster-sm text-sm text-secondary" for="chat-domain">
+            <span>Argomento</span>
+            <select id="chat-domain" class="form-select w-auto">
               <option value="" ${chat.domain === '' ? 'selected' : ''}>Lo capisco da solo</option>
               ${Object.entries(RAG_DOMAINS).map(([k, m]) => `<option value="${k}" ${chat.domain === k ? 'selected' : ''}>${m.icon} ${escapeHtml(m.label)}</option>`).join('')}
             </select>
@@ -135,7 +136,6 @@ export function mountBrainChat(root, router) {
   async function send(text) {
     const question = text.trim();
     if (!question || chat.busy) return;
-    // la cronologia inviata è quella PRIMA di questa domanda, senza i messaggi di errore
     const history = chat.messages.filter(m => !m.error).map(m => ({ role: m.role, content: m.content }));
     chat.messages.push({ role: 'user', content: question });
     chat.busy = true;
@@ -146,7 +146,7 @@ export function mountBrainChat(root, router) {
       chat.messages.push({ role: 'assistant', content: res.answer, sources: res.sources, domain: res.domain, suggestedRule: res.suggestedRule, provider: res.provider, model: res.model });
     } catch (err) {
       chat.messages.push({ role: 'assistant', content: '', error: err.message || String(err) });
-      chat.draft = question; // la domanda torna nella casella: non va riscritta
+      chat.draft = question;
     } finally {
       chat.busy = false;
       if (document.body.contains(root)) {
@@ -176,13 +176,11 @@ export function mountBrainChat(root, router) {
     rerender();
   });
 
-  // Fonti: clic per leggere da dove viene la risposta
   root.querySelectorAll('.chat-source').forEach(btn => btn.addEventListener('click', () => {
     const src = chat.messages[Number(btn.dataset.i)]?.sources?.[Number(btn.dataset.k)];
     if (src) openSource(src);
   }));
 
-  // Volano della conoscenza: una decisione presa in chat diventa una regola stabile
   root.querySelectorAll('.chat-save-rule').forEach(btn => btn.addEventListener('click', () => {
     const m = chat.messages[Number(btn.dataset.i)];
     if (!m) return;
@@ -206,7 +204,6 @@ export function mountBrainChat(root, router) {
   }));
 }
 
-/** Mostra il testo d'origine di una fonte citata. */
 async function openSource(src) {
   if (src.type === 'chunk' && src.document_id) {
     if (store.getById('brain_documents', src.document_id)) {
@@ -222,7 +219,7 @@ async function openSource(src) {
       const mem = await getMemoryById(src.memory_id);
       if (mem?.content) text = mem.content;
     } catch {
-      /* si mostra il testo arrivato con la risposta */
+      /* fallback al testo citato */
     }
     meta = src.date ? `Del ${formatDate(src.date)}` : '';
   } else if (src.type === 'fact') {
@@ -236,26 +233,36 @@ async function openSource(src) {
     title = src.label;
     meta = 'Dati letti dal gestionale nel momento della domanda. Questo è esattamente ciò che è stato inviato all\'IA.';
   }
+
   const wrap = document.createElement('div');
   wrap.innerHTML = `
-    <div class="modal-overlay">
+    <div class="modal-overlay" id="chat-source-overlay">
       <div class="modal-dialog">
         <div class="modal-header">
           <div class="modal-title">${escapeHtml(title)}</div>
-          <button type="button" class="btn btn-sm btn-secondary" data-so="close" aria-label="Chiudi">✕</button>
+          <button type="button" class="btn btn-sm btn-secondary btn-icon" data-so="close" aria-label="Chiudi">${icon('close', 14)}</button>
         </div>
         <div class="modal-body">
-          ${meta ? `<p class="muted" style="margin-bottom: 10px;">${escapeHtml(meta)}</p>` : ''}
-          <div style="white-space: pre-wrap; font-size: 13.5px; line-height: 1.6;">${escapeHtml(text || '(testo non disponibile)')}</div>
+          ${meta ? `<p class="muted mb-3">${escapeHtml(meta)}</p>` : ''}
+          <div class="pre-wrap text-base text-primary">${escapeHtml(text || '(testo non disponibile)')}</div>
         </div>
         <div class="modal-footer"><button type="button" class="btn btn-secondary" data-so="close">Chiudi</button></div>
       </div>
     </div>`;
   document.body.appendChild(wrap);
-  wrap.querySelectorAll('[data-so="close"]').forEach(b => b.addEventListener('click', () => wrap.remove()));
+
+  const overlay = wrap.querySelector('#chat-source-overlay');
+  const close = () => wrap.remove();
+  wrap.querySelectorAll('[data-so="close"]').forEach(b => b.addEventListener('click', close));
+
+  let downOnBackdrop = false;
+  overlay.addEventListener('mousedown', (e) => { downOnBackdrop = (e.target === overlay); });
+  overlay.addEventListener('mouseup', (e) => {
+    if (downOnBackdrop && e.target === overlay) close();
+    downOnBackdrop = false;
+  });
 }
 
-/** Solo per i test dell'interfaccia: azzera la conversazione. */
 export function resetChatForTests() {
   chat.messages = [];
   chat.draft = '';

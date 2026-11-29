@@ -1,20 +1,32 @@
 // src/modules/todos.js
-// Gestione To-do con scadenze rapide, raggruppamento per cliente/mese, compensi autonomi e collegati
+// Gestione To-do con scadenze rapide, raggruppamento per mese, compensi autonomi e collegati (macOS Native Productivity Craft)
 
 import { store } from '../services/store.js';
-import { formatDate, formatDateTime, formatCurrency, formatMonthYear } from '../utils/formatters.js';
+import { formatDateTime, formatCurrency, formatMonthYear } from '../utils/formatters.js';
 import { openAiModal } from './ai-assistant.js';
+import { icon } from '../utils/icons.js';
 
 let currentFilter = 'all'; // 'all' | 'open' | 'completed' | 'urgent'
 let searchQuery = '';
 let clientFilter = '';
+
+const esc = (v) => String(v ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;');
 
 export function renderTodos(container, router) {
   const allTodos = store.getAll('todos');
   const clients = store.getAll('clients');
   const quotes = store.getAll('quotes');
 
-  // Filtri e ricerca
+  // Preserve search focus across live keystrokes
+  const activeEl = document.activeElement;
+  const restoreSearchFocus = activeEl?.id === 'todos-search-input';
+  const selStart = restoreSearchFocus ? activeEl.selectionStart : null;
+  const selEnd = restoreSearchFocus ? activeEl.selectionEnd : null;
+
   const filteredTodos = allTodos.filter(t => {
     if (currentFilter === 'open' && t.is_completed) return false;
     if (currentFilter === 'completed' && !t.is_completed) return false;
@@ -29,38 +41,33 @@ export function renderTodos(container, router) {
     return true;
   });
 
-  // Raggruppamento per mese e separazione tra "Da fare" e "Completati"
   const groupedByMonth = {};
   filteredTodos.forEach(t => {
     const key = formatMonthYear(t.due_date || t.created_at);
     if (!groupedByMonth[key]) {
       groupedByMonth[key] = { pending: [], completed: [] };
     }
-    if (t.is_completed) {
-      groupedByMonth[key].completed.push(t);
-    } else {
-      groupedByMonth[key].pending.push(t);
-    }
+    if (t.is_completed) groupedByMonth[key].completed.push(t);
+    else groupedByMonth[key].pending.push(t);
   });
 
   container.innerHTML = `
-    <!-- Barra superiore con ricerca e pulsanti azione -->
-    <div class="card" style="margin-bottom: 20px; padding: 14px 18px;">
+    <div class="card filter-bar-card">
       <div class="filter-toolbar">
         <div class="filter-toolbar-left">
           <input
-            type="text"
+            type="search"
             id="todos-search-input"
-            class="form-input"
+            class="form-input max-w-input"
             placeholder="Cerca to-do..."
-            value="${searchQuery}"
-            style="max-width: 250px;"
+            value="${esc(searchQuery)}"
+            aria-label="Cerca to-do"
           />
-          <select id="todos-client-filter" class="form-select" style="max-width: 200px;">
+          <select id="todos-client-filter" class="form-select max-w-input" aria-label="Filtra per cliente">
             <option value="">Tutti i clienti</option>
-            ${clients.map(c => `<option value="${c.id}" ${clientFilter === c.id ? 'selected' : ''}>${c.company_name || `${c.first_name} ${c.last_name}`}</option>`).join('')}
+            ${clients.map(c => `<option value="${esc(c.id)}" ${clientFilter === c.id ? 'selected' : ''}>${esc(c.company_name || `${c.first_name || ''} ${c.last_name || ''}`.trim())}</option>`).join('')}
           </select>
-          <select id="todos-status-filter" class="form-select" style="max-width: 160px;">
+          <select id="todos-status-filter" class="form-select max-w-narrow" aria-label="Filtra per stato">
             <option value="all" ${currentFilter === 'all' ? 'selected' : ''}>Tutti</option>
             <option value="open" ${currentFilter === 'open' ? 'selected' : ''}>Da fare</option>
             <option value="completed" ${currentFilter === 'completed' ? 'selected' : ''}>Completati</option>
@@ -69,52 +76,50 @@ export function renderTodos(container, router) {
         </div>
 
         <div class="filter-toolbar-right">
-          <button id="todos-open-ai-btn" class="btn btn-ai">
-            ✨ Assistente IA
+          <button type="button" id="todos-open-ai-btn" class="btn btn-ai">
+            ${icon('sparkles', 14)}
+            <span>Assistente IA</span>
           </button>
-          <button id="todos-new-btn" class="btn btn-primary">
-            + Nuovo To-do
+          <button type="button" id="todos-new-btn" class="btn btn-primary">
+            ${icon('plus', 14)}
+            <span>Nuovo To-do</span>
           </button>
         </div>
       </div>
     </div>
 
-    <!-- Elenco raggruppato per Mese -->
     ${Object.keys(groupedByMonth).length === 0 ? `
-      <div class="card" style="text-align: center; padding: 40px; color: var(--text-muted);">
+      <div class="card empty-state">
         Nessun to-do trovato con i criteri selezionati.
       </div>
     ` : Object.entries(groupedByMonth).map(([monthYear, group]) => `
-      <div class="card" style="margin-bottom: 24px;">
-        <div class="card-header" style="border-bottom: 2px solid var(--border); padding-bottom: 10px;">
-          <div class="card-title" style="font-size: 17px;">📅 ${monthYear}</div>
-          <div style="font-size: 12px; color: var(--text-muted);">
+      <div class="card">
+        <div class="card-header card-header-bordered">
+          <div class="card-title">
+            ${icon('calendar', 15)}
+            <span>${esc(monthYear)}</span>
+          </div>
+          <div class="text-xs text-tertiary mono">
             ${group.pending.length} da fare • ${group.completed.length} completati
           </div>
         </div>
 
-        <!-- Sezione Da Fare -->
-        <div style="margin-top: 14px;">
-          <div style="font-size: 13px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; margin-bottom: 8px; letter-spacing: 0.5px;">
-            Da fare (${group.pending.length})
-          </div>
+        <div>
+          <div class="section-h section-h-first">Da fare (${group.pending.length})</div>
 
           ${group.pending.length === 0 ? `
-            <div style="font-size: 12px; color: var(--text-muted); font-style: italic; margin-bottom: 12px;">Nessuna attività in sospeso</div>
+            <div class="text-sm text-tertiary italic mb-3">Nessuna attività in sospeso</div>
           ` : `
-            <div style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px;">
+            <div class="stack-sm mb-3">
               ${group.pending.map(t => renderTodoRow(t, clients, quotes)).join('')}
             </div>
           `}
         </div>
 
-        <!-- Sezione Completati -->
         ${group.completed.length > 0 ? `
-          <div style="margin-top: 14px; border-top: 1px dashed var(--border); padding-top: 12px;">
-            <div style="font-size: 13px; font-weight: 700; color: var(--success); text-transform: uppercase; margin-bottom: 8px; letter-spacing: 0.5px;">
-              Fatti (${group.completed.length})
-            </div>
-            <div style="display: flex; flex-direction: column; gap: 8px;">
+          <div class="pt-3 border-top-subtle">
+            <div class="section-h section-h-first text-success">Completati (${group.completed.length})</div>
+            <div class="stack-sm">
               ${group.completed.map(t => renderTodoRow(t, clients, quotes)).join('')}
             </div>
           </div>
@@ -122,12 +127,18 @@ export function renderTodos(container, router) {
       </div>
     `).join('')}
 
-    <!-- Modal Form To-do -->
     <div id="todo-modal-container"></div>
   `;
 
-  // Listeners filtri
-  container.querySelector('#todos-search-input')?.addEventListener('input', (e) => {
+  const searchInput = container.querySelector('#todos-search-input');
+  if (restoreSearchFocus && searchInput) {
+    searchInput.focus();
+    if (selStart !== null && selEnd !== null) {
+      try { searchInput.setSelectionRange(selStart, selEnd); } catch (_) { /* ignore */ }
+    }
+  }
+
+  searchInput?.addEventListener('input', (e) => {
     searchQuery = e.target.value;
     renderTodos(container, router);
   });
@@ -140,19 +151,16 @@ export function renderTodos(container, router) {
     renderTodos(container, router);
   });
 
-  // IA Modal
   container.querySelector('#todos-open-ai-btn')?.addEventListener('click', () => {
     openAiModal({
       onSaved: () => renderTodos(container, router),
     });
   });
 
-  // Nuovo to-do
   container.querySelector('#todos-new-btn')?.addEventListener('click', () => {
     openTodoModal(null, container, router);
   });
 
-  // Toggle completamento
   container.querySelectorAll('.todo-checkbox').forEach(cb => {
     cb.addEventListener('change', (e) => {
       const todoId = e.target.getAttribute('data-id');
@@ -165,7 +173,6 @@ export function renderTodos(container, router) {
     });
   });
 
-  // Modifica to-do
   container.querySelectorAll('.todo-edit-btn').forEach(btn => {
     btn.addEventListener('click', (e) => {
       const todoId = e.currentTarget.getAttribute('data-id');
@@ -174,7 +181,6 @@ export function renderTodos(container, router) {
     });
   });
 
-  // Sposta nel cestino
   container.querySelectorAll('.todo-trash-btn').forEach(btn => {
     btn.addEventListener('click', (e) => {
       const todoId = e.currentTarget.getAttribute('data-id');
@@ -188,48 +194,49 @@ export function renderTodos(container, router) {
 
 function renderTodoRow(t, clients, quotes) {
   const client = t.client_id ? clients.find(c => c.id === t.client_id) : null;
+  const clientLabel = client ? (client.company_name || `${client.first_name || ''} ${client.last_name || ''}`.trim()) : '';
   const quote = t.quote_id ? quotes.find(q => q.id === t.quote_id) : null;
   const isOverdue = !t.is_completed && t.due_date && t.due_date < new Date().toISOString();
 
   let compBadge = '';
   if (t.compensation_mode === 'autonomous' && t.compensation_amount > 0) {
-    compBadge = `<span class="badge badge-green">💰 ${formatCurrency(t.compensation_amount)} (Autonomo)</span>`;
+    compBadge = `<span class="badge badge-green mono">${formatCurrency(t.compensation_amount)} (Autonomo)</span>`;
   } else if (t.compensation_mode === 'included_in_quote') {
-    compBadge = `<span class="badge badge-blue">Incluso in prev. N. ${quote?.quote_number || ''}</span>`;
+    compBadge = `<span class="badge badge-blue">Incluso in prev. N. ${esc(quote?.quote_number || '')}</span>`;
   } else if (t.compensation_mode === 'extra' && t.compensation_amount > 0) {
-    compBadge = `<span class="badge badge-yellow">Extra: ${formatCurrency(t.compensation_amount)}</span>`;
+    compBadge = `<span class="badge badge-yellow mono">Extra: ${formatCurrency(t.compensation_amount)}</span>`;
   }
 
   return `
-    <div style="display: flex; align-items: center; justify-content: space-between; padding: 12px; background: ${t.is_completed ? '#f1f5f9' : '#ffffff'}; border: 1px solid var(--border); border-radius: var(--radius); gap: 10px; opacity: ${t.is_completed ? '0.75' : '1'};">
-      <div style="display: flex; align-items: flex-start; gap: 12px; min-width: 0; flex: 1;">
+    <div class="list-row ${t.is_completed ? 'list-row-completed' : ''}">
+      <div class="cluster-md min-w-0 flex-1">
         <input
           type="checkbox"
-          data-id="${t.id}"
+          data-id="${esc(t.id)}"
           class="todo-checkbox"
           ${t.is_completed ? 'checked' : ''}
-          style="width: 18px; height: 18px; margin-top: 3px; cursor: pointer;"
+          aria-label="${esc(t.title)}"
         />
-        <div style="min-width: 0; flex: 1;">
-          <div style="font-weight: 600; font-size: 14px; ${t.is_completed ? 'text-decoration: line-through; color: var(--text-muted);' : ''}">
-            ${t.title}
+        <div class="min-w-0 flex-1">
+          <div class="font-semibold text-base ${t.is_completed ? 'line-through text-tertiary' : 'text-primary'}">
+            ${esc(t.title)}
           </div>
-          ${t.notes ? `<div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">${t.notes}</div>` : ''}
-          <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
-            ${client ? `<span>👤 ${client.company_name || `${client.first_name} ${client.last_name}`}</span>` : ''}
-            ${t.due_date ? `<span style="${isOverdue ? 'color: var(--danger); font-weight: 700;' : ''}">📅 ${formatDateTime(t.due_date)}</span>` : ''}
+          ${t.notes ? `<div class="text-sm text-secondary mt-1">${esc(t.notes)}</div>` : ''}
+          <div class="cluster-sm text-xs text-tertiary mt-1">
+            ${clientLabel ? `<span class="font-medium text-secondary">${esc(clientLabel)}</span>` : ''}
+            ${t.due_date ? `<span class="mono ${isOverdue ? 'text-danger font-semibold' : ''}">${formatDateTime(t.due_date)}</span>` : ''}
             ${compBadge}
-            ${t.source === 'ai' ? `<span class="badge" style="background: #ede9fe; color: #6d28d9;">✨ IA</span>` : ''}
+            ${t.source === 'ai' ? `<span class="badge badge-purple badge-sm">${icon('sparkles', 10)} <span>IA</span></span>` : ''}
           </div>
         </div>
       </div>
 
-      <div style="display: flex; align-items: center; gap: 6px;">
+      <div class="row-actions">
         <span class="badge ${t.priority === 'urgente' ? 'badge-red' : t.priority === 'alta' ? 'badge-yellow' : 'badge-gray'}">
-          ${t.priority}
+          ${esc(t.priority)}
         </span>
-        <button class="btn btn-sm btn-secondary todo-edit-btn" data-id="${t.id}" title="Modifica">✏️</button>
-        <button class="btn btn-sm btn-danger todo-trash-btn" data-id="${t.id}" title="Cestina">🗑️</button>
+        <button type="button" class="btn btn-sm btn-secondary btn-icon todo-edit-btn" data-id="${esc(t.id)}" title="Modifica" aria-label="Modifica">${icon('edit', 13)}</button>
+        <button type="button" class="btn btn-sm btn-danger btn-icon todo-trash-btn" data-id="${esc(t.id)}" title="Cestina" aria-label="Cestina">${icon('trash', 13)}</button>
       </div>
     </div>
   `;
@@ -243,57 +250,57 @@ export function openTodoModal(todo, parentContainer, router, initialClientId = n
   const isEdit = Boolean(todo);
   const now = new Date();
 
-  // Helper date rapide
   const getDateOffset = (hours = 0, days = 0) => {
     const d = new Date(now.getTime() + (hours * 3600 + days * 86400) * 1000);
     return d.toISOString().slice(0, 16);
   };
+
+  const hasComp = todo?.compensation_mode === 'autonomous' || todo?.compensation_mode === 'extra';
 
   const modalHtml = `
     <div class="modal-overlay" id="todo-modal-overlay">
       <div class="modal-dialog">
         <div class="modal-header">
           <div class="modal-title">${isEdit ? 'Modifica To-do' : 'Nuovo To-do'}</div>
-          <button type="button" class="btn btn-sm btn-secondary" id="close-todo-modal-btn">✕</button>
+          <button type="button" class="btn btn-sm btn-secondary btn-icon" id="close-todo-modal-btn" aria-label="Chiudi">${icon('close', 14)}</button>
         </div>
 
         <form id="todo-modal-form">
           <div class="modal-body">
             <div class="form-group">
-              <label class="form-label">Titolo To-do *</label>
-              <input type="text" id="m-todo-title" class="form-input" value="${todo?.title || ''}" required placeholder="es. Inviare revisione bozze" />
+              <label class="form-label" for="m-todo-title">Titolo To-do *</label>
+              <input type="text" id="m-todo-title" class="form-input" value="${esc(todo?.title || '')}" required placeholder="es. Inviare revisione bozze" />
             </div>
 
             <div class="form-row">
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Cliente</label>
+              <div class="form-group flex-1">
+                <label class="form-label" for="m-todo-client">Cliente</label>
                 <select id="m-todo-client" class="form-select">
                   <option value="">Nessun cliente</option>
                   ${clients.map(c => `
-                    <option value="${c.id}" ${(todo?.client_id || initialClientId) === c.id ? 'selected' : ''}>
-                      ${c.company_name || `${c.first_name} ${c.last_name}`}
+                    <option value="${esc(c.id)}" ${(todo?.client_id || initialClientId) === c.id ? 'selected' : ''}>
+                      ${esc(c.company_name || `${c.first_name || ''} ${c.last_name || ''}`.trim())}
                     </option>
                   `).join('')}
                 </select>
               </div>
 
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Preventivo / Lavoro collegato</label>
+              <div class="form-group flex-1">
+                <label class="form-label" for="m-todo-quote">Preventivo / Lavoro collegato</label>
                 <select id="m-todo-quote" class="form-select">
                   <option value="">Nessun preventivo</option>
                   ${quotes.map(q => `
-                    <option value="${q.id}" ${todo?.quote_id === q.id ? 'selected' : ''}>
-                      N. ${q.quote_number} - ${q.title}
+                    <option value="${esc(q.id)}" ${todo?.quote_id === q.id ? 'selected' : ''}>
+                      N. ${esc(q.quote_number)} - ${esc(q.title)}
                     </option>
                   `).join('')}
                 </select>
               </div>
             </div>
 
-            <!-- Scadenze Rapide -->
             <div class="form-group">
-              <label class="form-label">Scadenza</label>
-              <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px;">
+              <label class="form-label" for="m-todo-due">Scadenza</label>
+              <div class="cluster-sm mb-2">
                 <button type="button" class="btn btn-sm btn-secondary quick-date-btn" data-val="${getDateOffset(0, 0)}">Oggi</button>
                 <button type="button" class="btn btn-sm btn-secondary quick-date-btn" data-val="${getDateOffset(0, 1)}">Domani</button>
                 <button type="button" class="btn btn-sm btn-secondary quick-date-btn" data-val="${getDateOffset(1, 0)}">Fra 1 ora</button>
@@ -301,12 +308,12 @@ export function openTodoModal(todo, parentContainer, router, initialClientId = n
                 <button type="button" class="btn btn-sm btn-secondary quick-date-btn" data-val="${getDateOffset(0, 7)}">Tra 1 settimana</button>
                 <button type="button" class="btn btn-sm btn-secondary quick-date-btn" data-val="">Nessuna</button>
               </div>
-              <input type="datetime-local" id="m-todo-due" class="form-input" value="${todo?.due_date ? todo.due_date.slice(0, 16) : ''}" />
+              <input type="datetime-local" id="m-todo-due" class="form-input mono" value="${esc(todo?.due_date ? todo.due_date.slice(0, 16) : '')}" />
             </div>
 
             <div class="form-row">
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Priorità</label>
+              <div class="form-group flex-1">
+                <label class="form-label" for="m-todo-priority">Priorità</label>
                 <select id="m-todo-priority" class="form-select">
                   <option value="bassa" ${todo?.priority === 'bassa' ? 'selected' : ''}>Bassa</option>
                   <option value="media" ${!todo || todo?.priority === 'media' ? 'selected' : ''}>Media</option>
@@ -315,8 +322,8 @@ export function openTodoModal(todo, parentContainer, router, initialClientId = n
                 </select>
               </div>
 
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Regime Compenso</label>
+              <div class="form-group flex-1">
+                <label class="form-label" for="m-todo-comp-mode">Regime Compenso</label>
                 <select id="m-todo-comp-mode" class="form-select">
                   <option value="none" ${!todo || todo.compensation_mode === 'none' ? 'selected' : ''}>Senza compenso</option>
                   <option value="autonomous" ${todo?.compensation_mode === 'autonomous' ? 'selected' : ''}>Compenso autonomo</option>
@@ -326,26 +333,26 @@ export function openTodoModal(todo, parentContainer, router, initialClientId = n
               </div>
             </div>
 
-            <div id="m-todo-comp-fields" style="display: ${todo?.compensation_mode === 'autonomous' || todo?.compensation_mode === 'extra' ? 'block' : 'none'};">
+            <div id="m-todo-comp-fields" ${hasComp ? '' : 'hidden'}>
               <div class="form-row">
-                <div class="form-group" style="flex: 1;">
-                  <label class="form-label">Importo Compenso (€)</label>
-                  <input type="number" id="m-todo-comp-amt" class="form-input" step="0.01" value="${todo?.compensation_amount || ''}" />
+                <div class="form-group flex-1">
+                  <label class="form-label" for="m-todo-comp-amt">Importo Compenso (€)</label>
+                  <input type="number" id="m-todo-comp-amt" class="form-input mono" step="0.01" value="${todo?.compensation_amount || ''}" />
                 </div>
-                <div class="form-group" style="flex: 1;">
-                  <label class="form-label">Acconto ricevuto (€)</label>
-                  <input type="number" id="m-todo-deposit" class="form-input" step="0.01" value="${todo?.deposit_received || ''}" />
+                <div class="form-group flex-1">
+                  <label class="form-label" for="m-todo-deposit">Acconto ricevuto (€)</label>
+                  <input type="number" id="m-todo-deposit" class="form-input mono" step="0.01" value="${todo?.deposit_received || ''}" />
                 </div>
-                <div class="form-group" style="flex: 1;">
-                  <label class="form-label">Saldo ricevuto (€)</label>
-                  <input type="number" id="m-todo-balance" class="form-input" step="0.01" value="${todo?.balance_received || ''}" />
+                <div class="form-group flex-1">
+                  <label class="form-label" for="m-todo-balance">Saldo ricevuto (€)</label>
+                  <input type="number" id="m-todo-balance" class="form-input mono" step="0.01" value="${todo?.balance_received || ''}" />
                 </div>
               </div>
             </div>
 
-            <div class="form-group">
-              <label class="form-label">Note Operative</label>
-              <textarea id="m-todo-notes" class="form-textarea" rows="3" placeholder="Informazioni dettagliate...">${todo?.notes || ''}</textarea>
+            <div class="form-group form-group-last">
+              <label class="form-label" for="m-todo-notes">Note Operative</label>
+              <textarea id="m-todo-notes" class="form-textarea" rows="3" placeholder="Informazioni dettagliate...">${esc(todo?.notes || '')}</textarea>
             </div>
           </div>
 
@@ -367,13 +374,11 @@ export function openTodoModal(todo, parentContainer, router, initialClientId = n
   const compModeSelect = div.querySelector('#m-todo-comp-mode');
   const compFields = div.querySelector('#m-todo-comp-fields');
 
-  // Toggle compenso fields
   compModeSelect.addEventListener('change', () => {
     const isComp = compModeSelect.value === 'autonomous' || compModeSelect.value === 'extra';
-    compFields.style.display = isComp ? 'block' : 'none';
+    compFields.hidden = !isComp;
   });
 
-  // Bottoni date rapide
   div.querySelectorAll('.quick-date-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       div.querySelector('#m-todo-due').value = btn.getAttribute('data-val');
@@ -384,15 +389,12 @@ export function openTodoModal(todo, parentContainer, router, initialClientId = n
   div.querySelector('#close-todo-modal-btn').addEventListener('click', closeModal);
   div.querySelector('#cancel-todo-modal-btn').addEventListener('click', closeModal);
 
-  // Safe backdrop click handler: non chiude se la selezione è iniziata dentro il modal
   let mouseDownOnBackdrop = false;
   overlay.addEventListener('mousedown', (e) => {
     mouseDownOnBackdrop = (e.target === overlay);
   });
   overlay.addEventListener('mouseup', (e) => {
-    if (mouseDownOnBackdrop && e.target === overlay) {
-      closeModal();
-    }
+    if (mouseDownOnBackdrop && e.target === overlay) closeModal();
     mouseDownOnBackdrop = false;
   });
 
@@ -421,7 +423,6 @@ export function openTodoModal(todo, parentContainer, router, initialClientId = n
     }
 
     closeModal();
-    // Il to-do si puo aprire anche da Clienti, Calendario, Oggi: si ridisegna la pagina in cui ci si trova
     if (router?.refresh) router.refresh();
     else renderTodos(parentContainer, router);
   });

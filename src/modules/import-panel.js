@@ -1,6 +1,6 @@
 // src/modules/import-panel.js
-// Pannello "Importa File (CSV / Excel)": drag & drop, auto-detection del template, anteprima,
-// Wizard di Mapping Visivo di fallback. Tutto client-side e deterministico (ZERO token IA).
+// Pannello "Importa File (CSV / Excel)": drag & drop, auto-detection del template, anteprima
+// e Wizard di Mapping Visivo di fallback. Tutto client-side e deterministico (zero token IA).
 
 import { store } from '../services/store.js';
 import {
@@ -36,49 +36,55 @@ function previewRecordsTable(plan) {
 
   if (plan.target === 'finance_transactions') {
     return `
-      <table class="data-table"><thead><tr><th>Data</th><th>Tipo</th><th>Descrizione</th><th>Categoria</th><th style="text-align:right;">Importo</th></tr></thead>
-      <tbody>${rows.map(r => `
-        <tr>
-          <td class="mono">${formatDate(r.date)}</td>
-          <td><span class="badge ${r.type === 'income' ? 'badge-green' : 'badge-red'}">${r.type === 'income' ? 'Entrata' : 'Uscita'}</span></td>
-          <td>${escapeHtml(r.description)}</td>
-          <td>${escapeHtml(r.category)}</td>
-          <td class="mono" style="text-align:right; font-weight:600; color: var(${r.type === 'income' ? '--success' : '--danger'});">${r.type === 'income' ? '+' : '-'}${formatCurrency(r.amount)}</td>
-        </tr>`).join('')}</tbody></table>`;
+      <table class="data-table">
+        <thead><tr><th>Data</th><th>Tipo</th><th>Descrizione</th><th>Categoria</th><th class="col-right">Importo</th></tr></thead>
+        <tbody>${rows.map(r => `
+          <tr>
+            <td class="mono">${formatDate(r.date)}</td>
+            <td><span class="badge ${r.type === 'income' ? 'badge-green' : 'badge-red'}">${r.type === 'income' ? 'Entrata' : 'Uscita'}</span></td>
+            <td>${escapeHtml(r.description)}</td>
+            <td>${escapeHtml(r.category)}</td>
+            <td class="col-right mono font-semibold ${r.type === 'income' ? 'text-success' : 'text-danger'}">${r.type === 'income' ? '+' : '-'}${formatCurrency(r.amount)}</td>
+          </tr>`).join('')}</tbody>
+      </table>`;
   }
   if (plan.target === 'trading_items') {
     return `
-      <table class="data-table"><thead><tr><th>Oggetto</th><th>Piattaforma</th><th style="text-align:right;">Acquisto</th><th style="text-align:right;">Vendita</th><th style="text-align:right;">Netto</th><th style="text-align:right;">ROI</th></tr></thead>
-      <tbody>${rows.map(r => `
-        <tr>
-          <td>${escapeHtml(r.title)}</td>
-          <td>${escapeHtml(r.platform)}</td>
-          <td class="mono" style="text-align:right;">${formatCurrency(r.purchase_price)}</td>
-          <td class="mono" style="text-align:right;">${r.sale_price != null ? formatCurrency(r.sale_price) : '—'}</td>
-          <td class="mono" style="text-align:right;">${r.net_profit != null ? formatCurrency(r.net_profit) : '—'}</td>
-          <td class="mono" style="text-align:right;">${r.roi_percent != null ? `${r.roi_percent}%` : '—'}</td>
-        </tr>`).join('')}</tbody></table>`;
+      <table class="data-table">
+        <thead><tr><th>Oggetto</th><th>Piattaforma</th><th class="col-right">Acquisto</th><th class="col-right">Vendita</th><th class="col-right">Netto</th><th class="col-right">ROI</th></tr></thead>
+        <tbody>${rows.map(r => `
+          <tr>
+            <td>${escapeHtml(r.title)}</td>
+            <td>${escapeHtml(r.platform)}</td>
+            <td class="col-right mono">${formatCurrency(r.purchase_price)}</td>
+            <td class="col-right mono">${r.sale_price != null ? formatCurrency(r.sale_price) : '—'}</td>
+            <td class="col-right mono">${r.net_profit != null ? formatCurrency(r.net_profit) : '—'}</td>
+            <td class="col-right mono">${r.roi_percent != null ? `${r.roi_percent}%` : '—'}</td>
+          </tr>`).join('')}</tbody>
+      </table>`;
   }
   return `
-    <table class="data-table"><thead><tr><th>Data</th><th style="text-align:right;">kcal</th><th style="text-align:right;">Prot</th><th style="text-align:right;">Carbo</th><th style="text-align:right;">Grassi</th><th style="text-align:right;">Peso</th><th style="text-align:right;">Sonno</th></tr></thead>
-    <tbody>${rows.map(r => `
-      <tr>
-        <td class="mono">${formatDate(r.date)}</td>
-        <td class="mono" style="text-align:right;">${r.calories_kcal ?? '—'}</td>
-        <td class="mono" style="text-align:right;">${r.protein_g ?? '—'}</td>
-        <td class="mono" style="text-align:right;">${r.carbs_g ?? '—'}</td>
-        <td class="mono" style="text-align:right;">${r.fat_g ?? '—'}</td>
-        <td class="mono" style="text-align:right;">${r.body_weight_kg ?? '—'}</td>
-        <td class="mono" style="text-align:right;">${r.sleep_hours ?? '—'}</td>
-      </tr>`).join('')}</tbody></table>`;
+    <table class="data-table">
+      <thead><tr><th>Data</th><th class="col-right">kcal</th><th class="col-right">Prot</th><th class="col-right">Carbo</th><th class="col-right">Grassi</th><th class="col-right">Peso</th><th class="col-right">Sonno</th></tr></thead>
+      <tbody>${rows.map(r => `
+        <tr>
+          <td class="mono">${formatDate(r.date)}</td>
+          <td class="col-right mono">${r.calories_kcal ?? '—'}</td>
+          <td class="col-right mono">${r.protein_g ?? '—'}</td>
+          <td class="col-right mono">${r.carbs_g ?? '—'}</td>
+          <td class="col-right mono">${r.fat_g ?? '—'}</td>
+          <td class="col-right mono">${r.body_weight_kg ?? '—'}</td>
+          <td class="col-right mono">${r.sleep_hours ?? '—'}</td>
+        </tr>`).join('')}</tbody>
+    </table>`;
 }
 
 function sourcePreviewTable(table) {
   const rows = table.rows.slice(0, 3);
   return `
-    <div class="data-table-wrapper" style="max-height: 210px; overflow: auto;">
+    <div class="data-table-wrapper import-preview-scroll">
       <table class="data-table">
-        <thead><tr>${table.headers.map(h => `<th>${escapeHtml(h) || '<span style="opacity:.5;">(vuota)</span>'}</th>`).join('')}</tr></thead>
+        <thead><tr>${table.headers.map(h => `<th>${escapeHtml(h) || '<span class="text-tertiary">(vuota)</span>'}</th>`).join('')}</tr></thead>
         <tbody>${rows.map(r => `<tr>${table.headers.map((_, i) => `<td>${escapeHtml(cellToText(r[i]))}</td>`).join('')}</tr>`).join('')}</tbody>
       </table>
     </div>`;
@@ -88,22 +94,37 @@ function errorsBlock(plan) {
   if (!plan.errors.length && !plan.warnings.length) return '';
   const shown = plan.errors.slice(0, 8);
   return `
-    <details style="margin-top: 10px; font-size: 12px;">
-      <summary style="cursor: pointer; color: ${plan.errors.length ? 'var(--danger)' : 'var(--text-muted)'}; font-weight: 600;">
-        ${plan.errors.length ? (plan.errors.every(e => !e.row) ? 'Mappatura incompleta' : `${plan.errors.length} righe scartate`) : ''}${plan.errors.length && plan.warnings.length ? ' · ' : ''}${plan.warnings.length ? `${plan.warnings.length} avvisi` : ''}
+    <details class="ux-guide-callout mt-3 mb-0">
+      <summary>
+        <span class="${plan.errors.length ? 'text-danger' : 'text-secondary'}">
+          ${plan.errors.length ? (plan.errors.every(e => !e.row) ? 'Mappatura incompleta' : `${plan.errors.length} righe scartate`) : ''}${plan.errors.length && plan.warnings.length ? ' · ' : ''}${plan.warnings.length ? `${plan.warnings.length} avvisi` : ''}
+        </span>
       </summary>
-      <ul style="margin: 6px 0 0 18px; color: var(--text-muted);">
-        ${shown.map(e => `<li>${e.row ? `Riga ${e.row}: ` : ''}${escapeHtml(e.message)}</li>`).join('')}
-        ${plan.errors.length > shown.length ? `<li>… e altre ${plan.errors.length - shown.length}</li>` : ''}
-        ${plan.warnings.map(w => `<li>${escapeHtml(w)}</li>`).join('')}
-      </ul>
+      <div class="callout-body">
+        <ul class="stack-xs text-sm text-secondary">
+          ${shown.map(e => `<li>${e.row ? `Riga ${e.row}: ` : ''}${escapeHtml(e.message)}</li>`).join('')}
+          ${plan.errors.length > shown.length ? `<li>… e altre ${plan.errors.length - shown.length}</li>` : ''}
+          ${plan.warnings.map(w => `<li>${escapeHtml(w)}</li>`).join('')}
+        </ul>
+      </div>
     </details>`;
 }
 
 export function mountImportPanel(host, { onImported = null } = {}) {
   if (!host) return;
 
-  let state = { stage: 'idle', file: null, source: null, table: null, detection: null, plan: null, wizard: null, wizardOptions: { destination: 'auto', positiveAs: 'income' }, positiveAs: 'income', lastResult: null };
+  let state = {
+    stage: 'idle',
+    file: null,
+    source: null,
+    table: null,
+    detection: null,
+    plan: null,
+    wizard: null,
+    wizardOptions: { destination: 'auto', positiveAs: 'income' },
+    positiveAs: 'income',
+    lastResult: null,
+  };
 
   function render() {
     if (state.stage === 'idle') host.innerHTML = idleHtml();
@@ -114,33 +135,33 @@ export function mountImportPanel(host, { onImported = null } = {}) {
 
   function idleHtml() {
     return `
-      <div class="card" style="margin-bottom: 14px;">
+      <div class="card">
         <div class="card-header">
-          <div class="card-title">${icon('upload', 15)} Importa File (CSV / Excel)</div>
+          <div class="card-title">${icon('upload', 15)} <span>Importa File (CSV / Excel)</span></div>
           <span class="badge badge-green">100% locale • zero token IA</span>
         </div>
         ${state.lastResult ? `
-          <div style="padding: 10px 12px; background: #ecfdf5; border: 1px solid rgba(5,150,105,0.25); border-radius: var(--radius); margin-bottom: 12px; font-size: 12.5px; color: #047857; font-weight: 600;">
-            ✅ ${escapeHtml(state.lastResult)}
+          <div class="notice ok font-semibold">
+            ${escapeHtml(state.lastResult)}
           </div>` : ''}
         <label class="dropzone" id="import-dropzone" for="import-file-input" tabindex="0">
-          <div style="font-size: 26px; line-height: 1;">${icon('upload', 28)}</div>
-          <div style="font-weight: 600; margin-top: 8px;">Trascina qui un file .csv o .xlsx</div>
-          <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">oppure clicca per scegliere dal computer</div>
-          <input type="file" id="import-file-input" accept=".csv,.tsv,.txt,.xlsx,.xlsm,text/csv" style="display:none;" />
+          ${icon('upload', 26)}
+          <div class="font-semibold text-primary mt-2">Trascina qui un file .csv o .xlsx</div>
+          <div class="text-sm text-tertiary mt-1">oppure clicca per scegliere dal computer</div>
+          <input type="file" id="import-file-input" accept=".csv,.tsv,.txt,.xlsx,.xlsm,text/csv" class="sr-only" />
         </label>
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 14px;">
+        <div class="grid-3 mt-4">
           ${Object.values(IMPORT_TEMPLATES).map(t => `
-            <div style="padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: #fafafa;">
-              <div style="font-weight: 600; font-size: 12.5px;">${escapeHtml(t.label)}</div>
-              <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">
+            <div class="surface-box">
+              <div class="font-semibold text-base text-primary">${escapeHtml(t.label)}</div>
+              <div class="text-xs text-tertiary mt-1">
                 Riconosciuto da: ${Object.entries(t.fields).filter(([k]) => t.required.includes(k) || (t.anyOf || []).includes(k)).slice(0, 4).map(([k]) => FIELD_LABELS[k] || k).join(', ')}
               </div>
-              <div style="font-size: 11px; color: var(--text-muted);">→ ${escapeHtml(t.targetLabel)}</div>
+              <div class="text-xs text-secondary mt-1">→ ${escapeHtml(t.targetLabel)}</div>
             </div>`).join('')}
         </div>
-        <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 10px;">
-          Se gli header non corrispondono a nessun template si apre il <strong>wizard di mapping</strong> con anteprima delle prime righe.
+        <div class="text-xs text-tertiary mt-3">
+          Se le intestazioni non corrispondono a nessun template si apre il <strong>wizard di mapping</strong> con anteprima delle prime righe.
           Reimportare lo stesso file non crea duplicati.
         </div>
       </div>`;
@@ -156,33 +177,33 @@ export function mountImportPanel(host, { onImported = null } = {}) {
     const toImport = Math.max(0, plan.records.length - dup);
 
     return `
-      <div class="card" style="margin-bottom: 14px;">
+      <div class="card">
         <div class="card-header">
-          <div class="card-title">${icon('check', 15)} Template riconosciuto: ${escapeHtml(detection.label)}</div>
-          <span class="badge badge-green">${Object.keys(detection.mapping).length} colonne riconosciute</span>
+          <div class="card-title">${icon('check', 15)} <span>Template riconosciuto: ${escapeHtml(detection.label)}</span></div>
+          <span class="badge badge-green mono">${Object.keys(detection.mapping).length} colonne riconosciute</span>
         </div>
-        <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
-          <strong>${escapeHtml(state.file.name)}</strong> · ${table.rows.length} righe${state.source === 'xlsx' ? ' · Excel' : ''} → scrive in <strong>${escapeHtml(plan.targetLabel)}</strong>
+        <div class="text-sm text-secondary mb-2">
+          <strong class="text-primary">${escapeHtml(state.file.name)}</strong> · <span class="mono">${table.rows.length}</span> righe${state.source === 'xlsx' ? ' · Excel' : ''} → scrive in <strong class="text-primary">${escapeHtml(plan.targetLabel)}</strong>
         </div>
-        <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px;">${mappingChips}</div>
+        <div class="cluster-sm mb-3">${mappingChips}</div>
 
         ${needsSign ? `
-          <div class="form-row" style="margin-bottom: 10px; align-items: center;">
-            <label class="form-label" style="margin: 0;">Gli importi positivi sono</label>
-            <select id="import-positive-as" class="form-select" style="max-width: 200px;">
+          <div class="row-center mb-3">
+            <label class="form-label mb-0" for="import-positive-as">Gli importi positivi sono</label>
+            <select id="import-positive-as" class="form-select max-w-input">
               <option value="income" ${state.positiveAs === 'income' ? 'selected' : ''}>Entrate (i negativi sono uscite)</option>
               <option value="expense" ${state.positiveAs === 'expense' ? 'selected' : ''}>Uscite (es. elenco spese)</option>
             </select>
           </div>` : ''}
 
-        <div style="font-size: 12px; font-weight: 600; margin: 8px 0 4px;">Anteprima record convertiti (${plan.records.length} validi${dup ? `, ${dup} già presenti → ignorati` : ''})</div>
-        <div class="data-table-wrapper">${previewRecordsTable(plan) || '<div style="padding: 12px; color: var(--text-muted);">Nessun record valido.</div>'}</div>
+        <div class="font-semibold text-sm mb-2">Anteprima record convertiti (<span class="mono">${plan.records.length}</span> validi${dup ? `, <span class="mono">${dup}</span> già presenti → ignorati` : ''})</div>
+        <div class="data-table-wrapper">${previewRecordsTable(plan) || '<div class="empty-state empty-state-compact">Nessun record valido.</div>'}</div>
         ${errorsBlock(plan)}
 
-        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; flex-wrap: wrap;">
-          <button class="btn btn-secondary" id="import-cancel-btn">Annulla</button>
-          <button class="btn btn-secondary" id="import-manual-btn">Mappa manualmente</button>
-          <button class="btn btn-primary" id="import-confirm-btn" ${toImport === 0 && plan.target !== 'body_daily_logs' ? 'disabled' : ''}>
+        <div class="row-end mt-4">
+          <button type="button" class="btn btn-secondary" id="import-cancel-btn">Annulla</button>
+          <button type="button" class="btn btn-secondary" id="import-manual-btn">Mappa manualmente</button>
+          <button type="button" class="btn btn-primary" id="import-confirm-btn" ${toImport === 0 && plan.target !== 'body_daily_logs' ? 'disabled' : ''}>
             Importa ${plan.target === 'body_daily_logs' ? plan.records.length : toImport} record
           </button>
         </div>
@@ -200,34 +221,34 @@ export function mountImportPanel(host, { onImported = null } = {}) {
     const toImport = hasPlan ? Math.max(0, plan.records.length - dup) : 0;
 
     return `
-      <div class="card" style="margin-bottom: 14px;">
+      <div class="card">
         <div class="card-header">
-          <div class="card-title">${icon('sliders', 15)} Wizard di mapping colonne</div>
+          <div class="card-title">${icon('sliders', 15)} <span>Wizard di mapping colonne</span></div>
           <span class="badge badge-yellow">Template non riconosciuto</span>
         </div>
-        <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
-          <strong>${escapeHtml(state.file.name)}</strong> · ${table.rows.length} righe. Anteprima delle prime 3 righe:
+        <div class="text-sm text-secondary mb-2">
+          <strong class="text-primary">${escapeHtml(state.file.name)}</strong> · <span class="mono">${table.rows.length}</span> righe. Anteprima delle prime 3 righe:
         </div>
         ${sourcePreviewTable(table)}
 
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-top: 14px;">
+        <div class="grid-4 mt-4">
           ${WIZARD_FIELDS.map(f => `
-            <div class="form-group" style="margin: 0;">
+            <div class="form-group form-group-last">
               <label class="form-label">${escapeHtml(f.label)}</label>
               <select class="form-select wizard-select" data-field="${f.key}">${opt(wizard[f.key])}</select>
             </div>`).join('')}
         </div>
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 10px;">
-          <div class="form-group" style="margin: 0;">
-            <label class="form-label">Destinazione</label>
+        <div class="grid-2 mt-3">
+          <div class="form-group form-group-last">
+            <label class="form-label" for="wizard-destination">Destinazione</label>
             <select id="wizard-destination" class="form-select">
               <option value="auto" ${state.wizardOptions.destination === 'auto' ? 'selected' : ''}>Automatica (dal campo Tipo)</option>
               <option value="finance" ${state.wizardOptions.destination === 'finance' ? 'selected' : ''}>Finanze (Entrate / Uscite)</option>
               <option value="trading" ${state.wizardOptions.destination === 'trading' ? 'selected' : ''}>Compravendita (Acquisto / Vendita)</option>
             </select>
           </div>
-          <div class="form-group" style="margin: 0;">
-            <label class="form-label">Importi positivi senza tipo sono</label>
+          <div class="form-group form-group-last">
+            <label class="form-label" for="wizard-positive-as">Importi positivi senza tipo sono</label>
             <select id="wizard-positive-as" class="form-select">
               <option value="income" ${state.wizardOptions.positiveAs === 'income' ? 'selected' : ''}>Entrate (negativi = uscite)</option>
               <option value="expense" ${state.wizardOptions.positiveAs === 'expense' ? 'selected' : ''}>Uscite</option>
@@ -235,16 +256,16 @@ export function mountImportPanel(host, { onImported = null } = {}) {
           </div>
         </div>
 
-        <div style="margin-top: 14px;">
+        <div class="mt-4">
           ${hasPlan && plan.records.length ? `
-            <div style="font-size: 12px; font-weight: 600; margin-bottom: 4px;">Anteprima → ${escapeHtml(plan.targetLabel)} (${plan.records.length} validi${dup ? `, ${dup} già presenti` : ''})</div>
+            <div class="font-semibold text-sm mb-2">Anteprima → ${escapeHtml(plan.targetLabel)} (<span class="mono">${plan.records.length}</span> validi${dup ? `, <span class="mono">${dup}</span> già presenti` : ''})</div>
             <div class="data-table-wrapper">${previewRecordsTable(plan)}</div>` : ''}
           ${plan ? errorsBlock(plan) : ''}
         </div>
 
-        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; flex-wrap: wrap;">
-          <button class="btn btn-secondary" id="import-cancel-btn">Annulla</button>
-          <button class="btn btn-primary" id="import-confirm-btn" ${hasPlan && toImport > 0 ? '' : 'disabled'}>Importa ${toImport} record</button>
+        <div class="row-end mt-4">
+          <button type="button" class="btn btn-secondary" id="import-cancel-btn">Annulla</button>
+          <button type="button" class="btn btn-primary" id="import-confirm-btn" ${hasPlan && toImport > 0 ? '' : 'disabled'}>Importa ${toImport} record</button>
         </div>
       </div>`;
   }

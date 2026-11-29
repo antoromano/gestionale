@@ -1,26 +1,38 @@
 // src/modules/quotes.js
-// Gestione Preventivi: Elenco, Editor Completo, Voci con immagini affiancate, Bozza automatica IndexedDB e Stampa PDF
+// Gestione Preventivi: Elenco Tabulare, Editor Completo con Bozza IndexedDB e Generazione PDF (macOS Native Productivity Craft)
 
 import { store } from '../services/store.js';
-import { formatCurrency, formatDate, sanitizeFileName } from '../utils/formatters.js';
+import { formatCurrency, formatDate } from '../utils/formatters.js';
 import { calculateItemTotal, calculateQuoteTotals } from '../utils/calculations.js';
 import { generateId } from '../utils/id.js';
 import { saveQuoteDraft, getQuoteDraft, deleteQuoteDraft } from '../utils/indexed-db.js';
 import { openPdfPrintWindow } from '../services/pdf.js';
 import { openQuoteManagerModal } from './quote-manager.js';
 import { showToast } from '../utils/toast.js';
+import { icon } from '../utils/icons.js';
 
 let quotesSearchQuery = '';
 let quotesStatusFilter = 'all';
 
+const esc = (v) => String(v ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;');
+
 export function renderQuotes(container, router, options = {}) {
-  // Se richiesto nuovo preventivo per un cliente specifico
   if (options?.newForClient) {
     openQuoteEditorModal({ client_id: options.newForClient }, container, router);
   }
 
   const quotes = store.getAll('quotes');
   const clients = store.getAll('clients');
+
+  // Preserve search focus across live keystrokes
+  const activeEl = document.activeElement;
+  const restoreSearchFocus = activeEl?.id === 'quotes-search-input';
+  const selStart = restoreSearchFocus ? activeEl.selectionStart : null;
+  const selEnd = restoreSearchFocus ? activeEl.selectionEnd : null;
 
   const filteredQuotes = quotes.filter(q => {
     if (quotesStatusFilter !== 'all' && q.status !== quotesStatusFilter) return false;
@@ -29,26 +41,25 @@ export function renderQuotes(container, router, options = {}) {
       const numMatch = (q.quote_number || '').toLowerCase().includes(query);
       const titleMatch = (q.title || '').toLowerCase().includes(query);
       const client = clients.find(c => c.id === q.client_id);
-      const clientMatch = client && `${client.first_name} ${client.last_name} ${client.company_name}`.toLowerCase().includes(query);
+      const clientMatch = client && `${client.first_name || ''} ${client.last_name || ''} ${client.company_name || ''}`.toLowerCase().includes(query);
       return numMatch || titleMatch || clientMatch;
     }
     return true;
   });
 
   container.innerHTML = `
-    <!-- Barra Superiore Filtri e Azioni -->
-    <div class="card" style="margin-bottom: 20px; padding: 14px 18px;">
+    <div class="card filter-bar-card">
       <div class="filter-toolbar">
         <div class="filter-toolbar-left">
           <input
-            type="text"
+            type="search"
             id="quotes-search-input"
-            class="form-input"
+            class="form-input max-w-search"
             placeholder="Cerca per numero, titolo, cliente..."
-            value="${quotesSearchQuery}"
-            style="max-width: 280px;"
+            value="${esc(quotesSearchQuery)}"
+            aria-label="Cerca preventivi"
           />
-          <select id="quotes-status-filter" class="form-select" style="max-width: 180px;">
+          <select id="quotes-status-filter" class="form-select max-w-narrow" aria-label="Filtra per stato">
             <option value="all" ${quotesStatusFilter === 'all' ? 'selected' : ''}>Tutti gli stati</option>
             <option value="bozza" ${quotesStatusFilter === 'bozza' ? 'selected' : ''}>Bozza</option>
             <option value="inviato" ${quotesStatusFilter === 'inviato' ? 'selected' : ''}>Inviato</option>
@@ -58,16 +69,16 @@ export function renderQuotes(container, router, options = {}) {
           </select>
         </div>
 
-        <button id="new-quote-btn" class="btn btn-primary">
-          + Nuovo Preventivo
+        <button type="button" id="new-quote-btn" class="btn btn-primary">
+          ${icon('plus', 14)}
+          <span>Nuovo Preventivo</span>
         </button>
       </div>
     </div>
 
-    <!-- Tabella / Schede Preventivi -->
-    <div class="card" style="padding: 0; overflow: hidden;">
+    <div class="card card-flush">
       ${filteredQuotes.length === 0 ? `
-        <div style="text-align: center; padding: 40px; color: var(--text-muted);">
+        <div class="empty-state">
           Nessun preventivo trovato.
         </div>
       ` : `
@@ -79,17 +90,17 @@ export function renderQuotes(container, router, options = {}) {
                 <th>Titolo</th>
                 <th>Cliente / Destinatario</th>
                 <th>Data</th>
-                <th style="text-align: right;">Totale</th>
+                <th class="col-right">Totale</th>
                 <th>Stato</th>
                 <th>Lavoro</th>
-                <th style="text-align: right;">Azioni</th>
+                <th class="col-right">Azioni</th>
               </tr>
             </thead>
             <tbody>
               ${filteredQuotes.map(q => {
                 const client = q.client_id ? clients.find(c => c.id === q.client_id) : null;
                 const recipientText = client
-                  ? (client.company_name || `${client.first_name} ${client.last_name}`)
+                  ? (client.company_name || `${client.first_name || ''} ${client.last_name || ''}`.trim())
                   : (q.recipient_manual?.company_name || `${q.recipient_manual?.first_name || ''} ${q.recipient_manual?.last_name || ''}`.trim() || 'Destinatario manuale');
 
                 let statusBadge = 'badge-gray';
@@ -100,29 +111,29 @@ export function renderQuotes(container, router, options = {}) {
 
                 return `
                   <tr>
-                    <td data-label="Numero" class="mono" style="font-weight: 700; color: var(--accent-primary);">N. ${q.quote_number}</td>
-                    <td data-label="Titolo" style="font-weight: 600;">${q.title}</td>
-                    <td data-label="Destinatario">${recipientText}</td>
-                    <td data-label="Data" class="mono">${formatDate(q.issue_date)}</td>
-                    <td data-label="Totale" class="mono" style="text-align: right; font-weight: 700;">${formatCurrency(q.agreed_total || 0)}</td>
-                    <td data-label="Stato"><span class="badge ${statusBadge}">${q.status}</span></td>
-                    <td data-label="Lavoro"><span class="badge badge-gray">${q.work_status || 'Da iniziare'}</span></td>
-                    <td data-label="Azioni" style="text-align: right; white-space: nowrap;">
-                      <div class="row-actions" style="justify-content: flex-end;">
-                        <button class="btn btn-sm btn-primary quote-manage-btn" data-id="${q.id}" title="Pannello Gestione Economica">
-                          💼 Gestisci
+                    <td data-label="Numero" class="mono font-semibold text-accent">N. ${esc(q.quote_number)}</td>
+                    <td data-label="Titolo" class="font-semibold">${esc(q.title)}</td>
+                    <td data-label="Destinatario">${esc(recipientText)}</td>
+                    <td data-label="Data" class="mono text-secondary">${formatDate(q.issue_date)}</td>
+                    <td data-label="Totale" class="col-right mono font-semibold">${formatCurrency(q.agreed_total || 0)}</td>
+                    <td data-label="Stato"><span class="badge ${statusBadge}">${esc(q.status)}</span></td>
+                    <td data-label="Lavoro"><span class="badge badge-gray">${esc(q.work_status || 'Da iniziare')}</span></td>
+                    <td data-label="Azioni" class="col-actions">
+                      <div class="row-actions row-actions-end">
+                        <button type="button" class="btn btn-sm btn-primary quote-manage-btn" data-id="${esc(q.id)}" title="Pannello Gestione Economica">
+                          Gestisci
                         </button>
-                        <button class="btn btn-sm btn-secondary btn-icon quote-edit-btn" data-id="${q.id}" title="Modifica Preventivo" aria-label="Modifica Preventivo">
-                          ✏️
+                        <button type="button" class="btn btn-sm btn-secondary btn-icon quote-edit-btn" data-id="${esc(q.id)}" title="Modifica Preventivo" aria-label="Modifica Preventivo">
+                          ${icon('edit', 13)}
                         </button>
-                        <button class="btn btn-sm btn-secondary btn-icon quote-pdf-btn" data-id="${q.id}" title="Stampa o Salva PDF" aria-label="Stampa o Salva PDF">
-                          📄
+                        <button type="button" class="btn btn-sm btn-secondary btn-icon quote-pdf-btn" data-id="${esc(q.id)}" title="Stampa o Salva PDF" aria-label="Stampa o Salva PDF">
+                          ${icon('download', 13)}
                         </button>
-                        <button class="btn btn-sm btn-secondary btn-icon quote-duplicate-btn" data-id="${q.id}" title="Duplica Preventivo" aria-label="Duplica Preventivo">
-                          📋
+                        <button type="button" class="btn btn-sm btn-secondary btn-icon quote-duplicate-btn" data-id="${esc(q.id)}" title="Duplica Preventivo" aria-label="Duplica Preventivo">
+                          ${icon('quotes', 13)}
                         </button>
-                        <button class="btn btn-sm btn-danger btn-icon quote-trash-btn" data-id="${q.id}" title="Sposta nel cestino" aria-label="Sposta nel cestino">
-                          🗑️
+                        <button type="button" class="btn btn-sm btn-danger btn-icon quote-trash-btn" data-id="${esc(q.id)}" title="Sposta nel cestino" aria-label="Sposta nel cestino">
+                          ${icon('trash', 13)}
                         </button>
                       </div>
                     </td>
@@ -138,8 +149,15 @@ export function renderQuotes(container, router, options = {}) {
     <div id="quotes-modal-container"></div>
   `;
 
-  // Search & Filter listeners
-  container.querySelector('#quotes-search-input')?.addEventListener('input', (e) => {
+  const searchInput = container.querySelector('#quotes-search-input');
+  if (restoreSearchFocus && searchInput) {
+    searchInput.focus();
+    if (selStart !== null && selEnd !== null) {
+      try { searchInput.setSelectionRange(selStart, selEnd); } catch (_) { /* ignore */ }
+    }
+  }
+
+  searchInput?.addEventListener('input', (e) => {
     quotesSearchQuery = e.target.value;
     renderQuotes(container, router);
   });
@@ -175,13 +193,11 @@ export function renderQuotes(container, router, options = {}) {
     btn.addEventListener('click', () => {
       const qId = btn.getAttribute('data-id');
       const details = store.getQuoteWithDetails(qId);
-      if (details) {
-        openPdfChoiceModal(details, container);
-      }
+      if (details) openPdfChoiceModal(details, container);
     });
   });
 
-  // Duplica: nuova bozza con voci copiate e nuovo numero
+  // Duplica
   container.querySelectorAll('.quote-duplicate-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const copy = store.duplicateQuote(btn.getAttribute('data-id'));
@@ -202,7 +218,6 @@ export function renderQuotes(container, router, options = {}) {
   });
 }
 
-// L'editor si apre anche dalla Scheda Cliente e da Oggi: si ridisegna la pagina in cui ci si trova
 function rerenderAfterQuoteChange(parentContainer, router) {
   if (router?.refresh) router.refresh();
   else renderQuotes(parentContainer, router);
@@ -213,18 +228,20 @@ export function openPdfChoiceModal(details, parentContainer) {
   const div = document.createElement('div');
   div.innerHTML = `
     <div class="modal-overlay" id="pdf-choice-overlay">
-      <div class="modal-dialog" style="max-width: 400px;">
+      <div class="modal-dialog modal-sm">
         <div class="modal-header">
           <div class="modal-title">Genera Preventivo PDF</div>
-          <button type="button" class="btn btn-sm btn-secondary" id="close-pdf-choice">✕</button>
+          <button type="button" class="btn btn-sm btn-secondary btn-icon" id="close-pdf-choice" aria-label="Chiudi">${icon('close', 14)}</button>
         </div>
-        <div class="modal-body" style="text-align: center; display: flex; flex-direction: column; gap: 14px; padding: 24px;">
-          <p style="font-size: 13px; color: var(--text-muted);">Scegli la versione desiderata:</p>
-          <button id="pdf-btn-print" class="btn btn-primary" style="padding: 12px;">
-            🖨️ Versione Stampa (Sfondo bianco, risparmio inchiostro)
+        <div class="modal-body stack-md">
+          <p class="text-sm text-secondary">Scegli il formato di esportazione per il documento:</p>
+          <button type="button" id="pdf-btn-print" class="btn btn-primary btn-lg w-full">
+            ${icon('download', 15)}
+            <span>Versione Stampa (sfondo chiaro)</span>
           </button>
-          <button id="pdf-btn-digital" class="btn btn-secondary" style="padding: 12px;">
-            💻 Versione Digitale (Tema colore aziendale ad alto contrasto)
+          <button type="button" id="pdf-btn-digital" class="btn btn-secondary btn-lg w-full">
+            ${icon('external', 15)}
+            <span>Versione Digitale (tema colore studio)</span>
           </button>
         </div>
       </div>
@@ -232,8 +249,17 @@ export function openPdfChoiceModal(details, parentContainer) {
   `;
   modalContainer.appendChild(div);
 
+  const overlay = div.querySelector('#pdf-choice-overlay');
   const close = () => div.remove();
   div.querySelector('#close-pdf-choice').addEventListener('click', close);
+
+  let mouseDownOnBackdrop = false;
+  overlay.addEventListener('mousedown', (e) => { mouseDownOnBackdrop = (e.target === overlay); });
+  overlay.addEventListener('mouseup', (e) => {
+    if (mouseDownOnBackdrop && e.target === overlay) close();
+    mouseDownOnBackdrop = false;
+  });
+
   div.querySelector('#pdf-btn-print').addEventListener('click', () => {
     close();
     openPdfPrintWindow({ ...details, mode: 'stampa' });
@@ -256,12 +282,10 @@ export async function openQuoteEditorModal(initialData, parentContainer, router)
   const quoteId = initialData?.quote?.id || initialData?.id || generateId();
   const draftKey = `quote_draft_${quoteId}`;
 
-  // Controlla se esiste una bozza locale non salvata su IndexedDB
   const localDraft = await getQuoteDraft(draftKey);
   const hasDraft = Boolean(localDraft);
 
-  // Dati di partenza
-  let quote = (hasDraft ? localDraft.quote : (initialData?.quote || initialData)) || {
+  const quote = (hasDraft ? localDraft.quote : (initialData?.quote || initialData)) || {
     id: quoteId,
     quote_number: store.nextQuoteNumber(),
     title: '',
@@ -300,36 +324,36 @@ export async function openQuoteEditorModal(initialData, parentContainer, router)
 
   const modalHtml = `
     <div class="modal-overlay" id="quote-editor-overlay">
-      <div class="modal-dialog modal-lg" style="max-width: 1050px; height: 92vh;">
+      <div class="modal-dialog modal-xl">
         <div class="modal-header">
-          <div style="display: flex; align-items: center; gap: 12px;">
+          <div class="cluster-md">
             <div class="modal-title">${isEdit ? 'Modifica Preventivo' : 'Nuovo Preventivo'}</div>
-            <span id="draft-autosave-indicator" class="badge badge-gray" style="font-size: 11px;">
-              ${hasDraft ? '⚠️ Bozza locale ripristinata' : 'Bozza pronta'}
+            <span id="draft-autosave-indicator" class="badge ${hasDraft ? 'badge-yellow' : 'badge-gray'}">
+              ${hasDraft ? 'Bozza locale ripristinata' : 'Bozza pronta'}
             </span>
           </div>
-          <div style="display: flex; gap: 8px;">
+          <div class="cluster-sm">
             ${hasDraft ? `<button type="button" id="discard-draft-btn" class="btn btn-sm btn-danger">Scarta bozza</button>` : ''}
-            <button type="button" class="btn btn-sm btn-secondary" id="close-quote-editor-btn">✕</button>
+            <button type="button" class="btn btn-sm btn-secondary btn-icon" id="close-quote-editor-btn" aria-label="Chiudi">${icon('close', 14)}</button>
           </div>
         </div>
 
-        <form id="quote-editor-form" style="display: flex; flex-direction: column; flex: 1; min-height: 0;">
-          <div class="modal-body" style="flex: 1; overflow-y: auto; padding: 20px;">
+        <form id="quote-editor-form">
+          <div class="modal-body">
 
             <!-- Testata Documento -->
-            <div class="card" style="padding: 16px; margin-bottom: 16px;">
+            <div class="card card-compact">
               <div class="form-row">
-                <div class="form-group" style="flex: 1;">
-                  <label class="form-label">Numero Preventivo *</label>
-                  <input type="text" id="qe-number" class="form-input" value="${quote.quote_number || ''}" required />
+                <div class="form-group flex-1">
+                  <label class="form-label" for="qe-number">Numero Preventivo *</label>
+                  <input type="text" id="qe-number" class="form-input mono" value="${esc(quote.quote_number || '')}" required />
                 </div>
-                <div class="form-group" style="flex: 2;">
-                  <label class="form-label">Titolo / Oggetto *</label>
-                  <input type="text" id="qe-title" class="form-input" value="${quote.title || ''}" placeholder="es. Servizio fotografico e consulenza immagine" required />
+                <div class="form-group flex-2">
+                  <label class="form-label" for="qe-title">Titolo / Oggetto *</label>
+                  <input type="text" id="qe-title" class="form-input" value="${esc(quote.title || '')}" placeholder="es. Sviluppo piattaforma web e API" required />
                 </div>
-                <div class="form-group" style="flex: 1;">
-                  <label class="form-label">Stato</label>
+                <div class="form-group flex-1">
+                  <label class="form-label" for="qe-status">Stato</label>
                   <select id="qe-status" class="form-select">
                     <option value="bozza" ${quote.status === 'bozza' ? 'selected' : ''}>Bozza</option>
                     <option value="inviato" ${quote.status === 'inviato' ? 'selected' : ''}>Inviato</option>
@@ -341,133 +365,127 @@ export async function openQuoteEditorModal(initialData, parentContainer, router)
               </div>
 
               <div class="form-row">
-                <div class="form-group" style="flex: 1;">
-                  <label class="form-label">Data Emissione</label>
-                  <input type="date" id="qe-date" class="form-input" value="${quote.issue_date || ''}" required />
+                <div class="form-group flex-1 form-group-last">
+                  <label class="form-label" for="qe-date">Data Emissione</label>
+                  <input type="date" id="qe-date" class="form-input mono" value="${esc(quote.issue_date || '')}" required />
                 </div>
-                <div class="form-group" style="flex: 1;">
-                  <label class="form-label">Validità Fino al</label>
-                  <input type="date" id="qe-valid" class="form-input" value="${quote.valid_until || ''}" />
+                <div class="form-group flex-1 form-group-last">
+                  <label class="form-label" for="qe-valid">Validità Fino al</label>
+                  <input type="date" id="qe-valid" class="form-input mono" value="${esc(quote.valid_until || '')}" />
                 </div>
-                <div class="form-group" style="flex: 2;">
-                  <label class="form-label">Cliente Selezionato</label>
+                <div class="form-group flex-2 form-group-last">
+                  <label class="form-label" for="qe-client">Cliente Selezionato</label>
                   <select id="qe-client" class="form-select">
                     <option value="">Destinatario manuale</option>
                     ${clients.map(c => `
-                      <option value="${c.id}" ${quote.client_id === c.id ? 'selected' : ''}>
-                        ${c.company_name || `${c.first_name} ${c.last_name}`}
+                      <option value="${esc(c.id)}" ${quote.client_id === c.id ? 'selected' : ''}>
+                        ${esc(c.company_name || `${c.first_name || ''} ${c.last_name || ''}`.trim())}
                       </option>
                     `).join('')}
                   </select>
                 </div>
               </div>
 
-              <!-- Destinatario Manuale (se nessun cliente selezionato) -->
-              <div id="qe-manual-recipient-pane" style="display: ${quote.client_id ? 'none' : 'block'}; margin-top: 10px; padding: 12px; background: #f8fafc; border: 1px dashed var(--border); border-radius: var(--radius);">
-                <div style="font-size: 11px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; margin-bottom: 6px;">Dati Destinatario Manuale (per PDF)</div>
+              <!-- Destinatario Manuale -->
+              <div id="qe-manual-recipient-pane" class="surface-box mt-3" ${quote.client_id ? 'hidden' : ''}>
+                <div class="section-h section-h-first">Dati Destinatario Manuale (per PDF)</div>
                 <div class="form-row">
-                  <input type="text" id="qe-m-company" class="form-input" placeholder="Azienda / Ragione Sociale" value="${quote.recipient_manual?.company_name || ''}" style="flex: 2;" />
-                  <input type="text" id="qe-m-name" class="form-input" placeholder="Nome e Cognome Referente" value="${quote.recipient_manual?.first_name || ''}" style="flex: 2;" />
-                  <input type="text" id="qe-m-city" class="form-input" placeholder="Città e Indirizzo" value="${quote.recipient_manual?.city || ''}" style="flex: 2;" />
-                  <input type="text" id="qe-m-vat" class="form-input" placeholder="P.IVA o Cod. Fiscale" value="${quote.recipient_manual?.vat_number || ''}" style="flex: 1;" />
+                  <input type="text" id="qe-m-company" class="form-input flex-2" placeholder="Azienda / Ragione Sociale" value="${esc(quote.recipient_manual?.company_name || '')}" />
+                  <input type="text" id="qe-m-name" class="form-input flex-2" placeholder="Nome e Cognome Referente" value="${esc(quote.recipient_manual?.first_name || '')}" />
+                  <input type="text" id="qe-m-city" class="form-input flex-2" placeholder="Città e Indirizzo" value="${esc(quote.recipient_manual?.city || '')}" />
+                  <input type="text" id="qe-m-vat" class="form-input mono flex-1" placeholder="P.IVA o Cod. Fiscale" value="${esc(quote.recipient_manual?.vat_number || '')}" />
                 </div>
               </div>
             </div>
 
-            <!-- VOCI DEL PREVENTIVO (Con immagini affiancate per singola voce) -->
-            <div class="card" style="padding: 16px; margin-bottom: 16px;">
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
-                <div style="font-weight: 700; font-size: 15px;">Voci di Preventivo</div>
-                <button type="button" id="qe-add-item-btn" class="btn btn-sm btn-secondary">+ Aggiungi Voce</button>
+            <!-- Voci del Preventivo -->
+            <div class="card card-compact">
+              <div class="card-header">
+                <div class="card-title">Voci di Preventivo</div>
+                <button type="button" id="qe-add-item-btn" class="btn btn-sm btn-secondary">${icon('plus', 13)} <span>Aggiungi Voce</span></button>
               </div>
 
-              <div id="qe-items-container" style="display: flex; flex-direction: column; gap: 14px;">
-                <!-- Righe generate dinamicamente -->
-              </div>
+              <div id="qe-items-container" class="stack-md"></div>
             </div>
 
             <!-- Opzioni Economiche, Oneri Fiscali e Totali -->
-            <div class="grid-2">
-              <div class="card" style="padding: 16px;">
-                <div style="font-weight: 700; font-size: 14px; margin-bottom: 12px;">Oneri Fiscali & Opzioni PDF</div>
+            <div class="grid-2 mb-4">
+              <div class="card card-compact card-mb-0">
+                <div class="card-title mb-3">Oneri Fiscali & Opzioni PDF</div>
 
                 <div class="form-group">
-                  <label style="display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer;">
+                  <label class="checkbox-label">
                     <input type="checkbox" id="qe-show-total-pdf" ${quote.show_total_in_pdf !== false ? 'checked' : ''} />
-                    Mostra totale nel PDF (attivo di default)
+                    <span>Mostra totale nel PDF (attivo di default)</span>
                   </label>
-                  <div style="font-size: 11px; color: var(--text-muted); margin-left: 24px;">Se disattivato, il PDF mostra le singole voci e prezzi senza riepilogo totale finale.</div>
+                  <div class="form-hint">Se disattivato, il PDF mostra le singole voci e i prezzi senza il riepilogo totale finale.</div>
                 </div>
 
                 <div class="form-row">
-                  <div class="form-group" style="flex: 1;">
-                    <label class="form-label">Sconto Globale (%)</label>
-                    <input type="number" id="qe-global-discount" class="form-input" min="0" max="100" step="0.1" value="${quote.global_discount_percent || 0}" />
+                  <div class="form-group flex-1">
+                    <label class="form-label" for="qe-global-discount">Sconto Globale (%)</label>
+                    <input type="number" id="qe-global-discount" class="form-input mono" min="0" max="100" step="0.1" value="${quote.global_discount_percent || 0}" />
                   </div>
-                  <div class="form-group" style="flex: 1;">
-                    <label class="form-label">Totale Concordato (€)</label>
-                    <input type="number" id="qe-agreed-total" class="form-input" step="0.01" placeholder="Opzionale (sovrascrive)" value="${quote.agreed_total !== undefined && quote.agreed_total !== null ? quote.agreed_total : ''}" />
+                  <div class="form-group flex-1">
+                    <label class="form-label" for="qe-agreed-total">Totale Concordato (€)</label>
+                    <input type="number" id="qe-agreed-total" class="form-input mono" step="0.01" placeholder="Opzionale (sovrascrive)" value="${quote.agreed_total !== undefined && quote.agreed_total !== null ? esc(quote.agreed_total) : ''}" />
                   </div>
                 </div>
 
-                <!-- Oneri previdenziali configurabili -->
-                <div class="form-row" style="align-items: center;">
-                  <div style="flex: 1;">
-                    <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600;">
+                <div class="form-row row-center mb-2">
+                  <div class="flex-1">
+                    <label class="checkbox-label text-sm">
                       <input type="checkbox" id="qe-levy-enabled" ${quote.fiscal_levy_enabled ? 'checked' : ''} />
-                      Applica Oneri / Cassa
+                      <span>Applica Oneri / Cassa</span>
                     </label>
                   </div>
-                  <div style="flex: 2;">
-                    <input type="text" id="qe-levy-name" class="form-input" value="${quote.fiscal_levy_name || 'Cassa Previdenziale'}" />
+                  <div class="flex-2">
+                    <input type="text" id="qe-levy-name" class="form-input" value="${esc(quote.fiscal_levy_name || 'Cassa Previdenziale')}" aria-label="Nome cassa previdenziale" />
                   </div>
-                  <div style="flex: 1;">
-                    <input type="number" id="qe-levy-percent" class="form-input" step="0.1" value="${quote.fiscal_levy_percent || 4.0}" />
+                  <div class="flex-1">
+                    <input type="number" id="qe-levy-percent" class="form-input mono" step="0.1" value="${quote.fiscal_levy_percent || 4.0}" aria-label="Percentuale cassa" />
                   </div>
                 </div>
 
-                <!-- IVA -->
-                <div class="form-row" style="align-items: center; margin-top: 8px;">
-                  <div style="flex: 1;">
-                    <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600;">
+                <div class="form-row row-center">
+                  <div class="flex-1">
+                    <label class="checkbox-label text-sm">
                       <input type="checkbox" id="qe-vat-enabled" ${quote.vat_enabled ? 'checked' : ''} />
-                      Applica IVA
+                      <span>Applica IVA</span>
                     </label>
                   </div>
-                  <div style="flex: 1;">
-                    <input type="number" id="qe-vat-percent" class="form-input" step="0.1" value="${quote.vat_percent || 22.0}" />
+                  <div class="flex-1">
+                    <input type="number" id="qe-vat-percent" class="form-input mono" step="0.1" value="${quote.vat_percent || 22.0}" aria-label="Percentuale IVA" />
                   </div>
                 </div>
               </div>
 
               <!-- Riepilogo Economico Live -->
-              <div class="card" style="padding: 16px; background: #f8fafc;">
-                <div style="font-weight: 700; font-size: 14px; margin-bottom: 12px;">Riepilogo Calcoli Live</div>
-                <div id="qe-live-summary">
-                  <!-- Calcoli calcolati dinamicamente -->
-                </div>
+              <div class="card card-compact card-mb-0 kpi-card-subtle">
+                <div class="card-title mb-3">Riepilogo Calcoli Live</div>
+                <div id="qe-live-summary"></div>
               </div>
             </div>
 
             <!-- Condizioni Contrattuali e Note Interne -->
-            <div class="card" style="padding: 16px;">
+            <div class="card card-compact card-mb-0">
               <div class="form-group">
-                <label class="form-label">Condizioni Contrattuali e di Pagamento (visibili nel PDF)</label>
-                <textarea id="qe-conditions" class="form-textarea" rows="2">${quote.conditions || ''}</textarea>
+                <label class="form-label" for="qe-conditions">Condizioni Contrattuali e di Pagamento (visibili nel PDF)</label>
+                <textarea id="qe-conditions" class="form-textarea" rows="2">${esc(quote.conditions || '')}</textarea>
               </div>
-              <div class="form-group">
-                <label class="form-label">Note Interne (escluse dal PDF)</label>
-                <textarea id="qe-internal-notes" class="form-textarea" rows="2" placeholder="Accordi verbali, dettagli riservati...">${quote.internal_notes || ''}</textarea>
+              <div class="form-group form-group-last">
+                <label class="form-label" for="qe-internal-notes">Note Interne (escluse dal PDF)</label>
+                <textarea id="qe-internal-notes" class="form-textarea" rows="2" placeholder="Accordi verbali, dettagli riservati...">${esc(quote.internal_notes || '')}</textarea>
               </div>
             </div>
           </div>
 
-          <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center;">
-            <div style="display: flex; gap: 8px;">
-              <button type="button" id="qe-print-preview-btn" class="btn btn-secondary">🖨️ Stampa PDF</button>
-              <button type="button" id="qe-digital-preview-btn" class="btn btn-secondary">💻 PDF Digitale</button>
+          <div class="modal-footer modal-footer-split">
+            <div class="cluster-sm">
+              <button type="button" id="qe-print-preview-btn" class="btn btn-secondary">${icon('download', 14)} <span>Stampa PDF</span></button>
+              <button type="button" id="qe-digital-preview-btn" class="btn btn-secondary">${icon('external', 14)} <span>PDF Digitale</span></button>
             </div>
-            <div style="display: flex; gap: 8px;">
+            <div class="cluster-sm">
               <button type="button" class="btn btn-secondary" id="qe-cancel-btn">Annulla</button>
               <button type="submit" class="btn btn-primary" id="qe-save-btn">Salva Preventivo</button>
             </div>
@@ -488,102 +506,103 @@ export async function openQuoteEditorModal(initialData, parentContainer, router)
   const manualRecipientPane = div.querySelector('#qe-manual-recipient-pane');
   const autosaveIndicator = div.querySelector('#draft-autosave-indicator');
 
-  // Toggle manual recipient pane
   clientSelect.addEventListener('change', () => {
-    manualRecipientPane.style.display = clientSelect.value ? 'none' : 'block';
+    manualRecipientPane.hidden = Boolean(clientSelect.value);
     triggerAutosave();
   });
 
-  // Funzione rendering voci
+  function renderItemTotalHtml(item) {
+    const itemTotal = calculateItemTotal(item);
+    const grossVal = (Number(item.quantity) || 1) * (Number(item.unit_price) || 0);
+    return `
+      <span class="mono font-bold text-md ${item.is_freebie ? 'text-success' : 'text-primary'}">
+        ${item.is_freebie ? 'Omaggio (0,00 €)' : formatCurrency(itemTotal)}
+      </span>
+      ${(!item.is_freebie && item.discount_percent > 0) ? `
+        <div class="text-xs text-danger mono">Sconto ${item.discount_percent}% su ${formatCurrency(grossVal)}</div>
+      ` : ''}
+    `;
+  }
+
   function renderItemsList() {
     itemsContainer.innerHTML = '';
     items.forEach((item, index) => {
       const itemEl = document.createElement('div');
       itemEl.className = 'quote-item-editor-card';
-      itemEl.style.cssText = 'border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; background: #ffffff;';
-
-      const itemTotal = calculateItemTotal(item);
-      const grossVal = (Number(item.quantity) || 1) * (Number(item.unit_price) || 0);
 
       itemEl.innerHTML = `
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-          <span style="font-weight: 700; font-size: 13px; color: var(--accent);">Voce #${index + 1}</span>
-          <div style="display: flex; gap: 6px;">
+        <div class="row-between mb-2">
+          <span class="font-semibold text-sm text-accent mono">Voce #${index + 1}</span>
+          <div class="cluster-sm">
             <button type="button" class="btn btn-sm btn-secondary qe-duplicate-item" data-index="${index}" title="Duplica voce">
-              📋 Duplica
+              Duplica
             </button>
-            <button type="button" class="btn btn-sm btn-danger qe-remove-item" data-index="${index}" title="Elimina voce">
-              ✕
+            <button type="button" class="btn btn-sm btn-danger btn-icon qe-remove-item" data-index="${index}" title="Elimina voce" aria-label="Elimina voce">
+              ${icon('close', 13)}
             </button>
           </div>
         </div>
 
         <div class="form-row">
-          <div class="form-group" style="flex: 3;">
+          <div class="form-group flex-3">
             <label class="form-label">Descrizione *</label>
-            <input type="text" class="form-input it-desc" data-index="${index}" value="${item.description || ''}" required placeholder="Nome del servizio o prodotto" />
+            <input type="text" class="form-input it-desc" data-index="${index}" value="${esc(item.description || '')}" required placeholder="Nome del servizio o prodotto" />
           </div>
-          <div class="form-group" style="flex: 1;">
+          <div class="form-group flex-1">
             <label class="form-label">Q.tà</label>
-            <input type="number" class="form-input it-qty" data-index="${index}" step="0.5" min="0.1" value="${item.quantity || 1}" />
+            <input type="number" class="form-input mono it-qty" data-index="${index}" step="0.5" min="0.1" value="${item.quantity ?? 1}" />
           </div>
-          <div class="form-group" style="flex: 1;">
+          <div class="form-group flex-1">
             <label class="form-label">U.M.</label>
-            <input type="text" class="form-input it-unit" data-index="${index}" value="${item.unit || 'pz'}" />
+            <input type="text" class="form-input it-unit" data-index="${index}" value="${esc(item.unit || 'pz')}" />
           </div>
-          <div class="form-group" style="flex: 1.5;">
+          <div class="form-group flex-1">
             <label class="form-label">Prezzo Unit. (€)</label>
-            <input type="number" class="form-input it-price" data-index="${index}" step="0.01" value="${item.unit_price || 0}" />
+            <input type="number" class="form-input mono it-price" data-index="${index}" step="0.01" value="${item.unit_price ?? 0}" />
           </div>
-          <div class="form-group" style="flex: 1;">
+          <div class="form-group flex-1">
             <label class="form-label">Sconto (%)</label>
-            <input type="number" class="form-input it-discount" data-index="${index}" min="0" max="100" value="${item.discount_percent || 0}" />
+            <input type="number" class="form-input mono it-discount" data-index="${index}" min="0" max="100" value="${item.discount_percent ?? 0}" />
           </div>
         </div>
 
-        <!-- Prezzo finale evidente e nota sconto -->
-        <div style="display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; background: #f8fafc; border-radius: var(--radius); margin-bottom: 8px;">
-          <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer;">
+        <div class="quote-item-total-bar">
+          <label class="checkbox-label text-sm">
             <input type="checkbox" class="it-freebie" data-index="${index}" ${item.is_freebie ? 'checked' : ''} />
-            🎁 Voce omaggio
+            <span>Voce omaggio</span>
           </label>
-          <div style="text-align: right;">
-            <span style="font-size: 15px; font-weight: 800; color: ${item.is_freebie ? 'var(--success)' : 'var(--text-main)'};">
-              ${item.is_freebie ? 'Omaggio (0,00 €)' : formatCurrency(itemTotal)}
-            </span>
-            ${(!item.is_freebie && item.discount_percent > 0) ? `
-              <div style="font-size: 11px; color: var(--danger);">Sconto del ${item.discount_percent}% su totale di ${formatCurrency(grossVal)}</div>
-            ` : ''}
+          <div class="text-right it-total-readout" data-total-index="${index}">
+            ${renderItemTotalHtml(item)}
           </div>
         </div>
 
         <div class="form-row">
-          <div class="form-group" style="flex: 1;">
+          <div class="form-group flex-1 form-group-last">
             <label class="form-label">Dettagli visibili nel PDF</label>
-            <textarea class="form-textarea it-details" data-index="${index}" rows="1" placeholder="Specifiche tecniche visibili al cliente">${item.visible_details || ''}</textarea>
+            <textarea class="form-textarea it-details" data-index="${index}" rows="1" placeholder="Specifiche tecniche visibili al cliente">${esc(item.visible_details || '')}</textarea>
           </div>
-          <div class="form-group" style="flex: 1;">
+          <div class="form-group flex-1 form-group-last">
             <label class="form-label">Note interne (escluse dal PDF)</label>
-            <textarea class="form-textarea it-notes" data-index="${index}" rows="1" placeholder="Appunti privati o fornitore">${item.internal_notes || ''}</textarea>
+            <textarea class="form-textarea it-notes" data-index="${index}" rows="1" placeholder="Appunti privati o fornitore">${esc(item.internal_notes || '')}</textarea>
           </div>
         </div>
 
-        <!-- Sezione Allegati Tecnici / Mockup collegati a QUESTA voce -->
-        <div style="margin-top: 8px; border-top: 1px dashed var(--border); padding-top: 8px;">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-            <span style="font-size: 12px; font-weight: 600; color: var(--text-muted);">Allegati Tecnici / Mockup / Schema Architettura (${(item.images || []).length})</span>
-            <label class="btn btn-sm btn-secondary" style="cursor: pointer;">
-              📎 Aggiungi Allegato/Mockup
-              <input type="file" class="it-img-upload" data-index="${index}" accept="image/jpeg,image/png,image/webp" multiple style="display: none;" />
+        <div class="quote-attachments-bar">
+          <div class="row-between mb-2">
+            <span class="text-xs font-semibold text-tertiary">Allegati Tecnici / Mockup (${(item.images || []).length})</span>
+            <label class="btn btn-sm btn-secondary row-click">
+              ${icon('upload', 13)}
+              <span>Aggiungi Allegato</span>
+              <input type="file" class="it-img-upload sr-only" data-index="${index}" accept="image/jpeg,image/png,image/webp" multiple />
             </label>
           </div>
 
-          <div class="it-images-gallery" style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <div class="it-images-gallery cluster-sm">
             ${(item.images || []).map((img, imgIdx) => `
-              <div style="width: 100px; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; background: #ffffff;">
-                <img src="${img.file_url}" style="width: 100%; height: 75px; object-fit: cover;" alt="Foto" />
-                <input type="text" class="form-input it-img-caption" data-item-idx="${index}" data-img-idx="${imgIdx}" value="${img.caption || ''}" placeholder="Didascalia" style="font-size: 10px; padding: 2px 4px; border: none; border-top: 1px solid var(--border);" />
-                <button type="button" class="btn btn-sm btn-danger it-img-delete" data-item-idx="${index}" data-img-idx="${imgIdx}" style="width: 100%; border-radius: 0; padding: 2px; font-size: 10px;">Rimuovi</button>
+              <div class="quote-thumb-card">
+                <img src="${esc(img.file_url)}" alt="Allegato voce" />
+                <input type="text" class="form-input quote-thumb-caption it-img-caption" data-item-idx="${index}" data-img-idx="${imgIdx}" value="${esc(img.caption || '')}" placeholder="Didascalia" />
+                <button type="button" class="btn btn-sm btn-danger quote-thumb-del it-img-delete" data-item-idx="${index}" data-img-idx="${imgIdx}">Rimuovi</button>
               </div>
             `).join('')}
           </div>
@@ -597,8 +616,16 @@ export async function openQuoteEditorModal(initialData, parentContainer, router)
     updateLiveSummary();
   }
 
+  function refreshItemTotalInPlace(idx) {
+    const readout = itemsContainer.querySelector(`[data-total-index="${idx}"]`);
+    if (readout && items[idx]) {
+      readout.innerHTML = renderItemTotalHtml(items[idx]);
+    }
+    updateLiveSummary();
+    triggerAutosave();
+  }
+
   function attachItemsEvents() {
-    // Inputs cambio valori voce
     itemsContainer.querySelectorAll('.it-desc').forEach(el => {
       el.addEventListener('input', (e) => {
         items[e.target.dataset.index].description = e.target.value;
@@ -607,9 +634,9 @@ export async function openQuoteEditorModal(initialData, parentContainer, router)
     });
     itemsContainer.querySelectorAll('.it-qty').forEach(el => {
       el.addEventListener('input', (e) => {
-        items[e.target.dataset.index].quantity = parseFloat(e.target.value) || 1;
-        renderItemsList();
-        triggerAutosave();
+        const idx = Number(e.target.dataset.index);
+        items[idx].quantity = parseFloat(e.target.value) || 1;
+        refreshItemTotalInPlace(idx);
       });
     });
     itemsContainer.querySelectorAll('.it-unit').forEach(el => {
@@ -620,23 +647,23 @@ export async function openQuoteEditorModal(initialData, parentContainer, router)
     });
     itemsContainer.querySelectorAll('.it-price').forEach(el => {
       el.addEventListener('input', (e) => {
-        items[e.target.dataset.index].unit_price = parseFloat(e.target.value) || 0;
-        renderItemsList();
-        triggerAutosave();
+        const idx = Number(e.target.dataset.index);
+        items[idx].unit_price = parseFloat(e.target.value) || 0;
+        refreshItemTotalInPlace(idx);
       });
     });
     itemsContainer.querySelectorAll('.it-discount').forEach(el => {
       el.addEventListener('input', (e) => {
-        items[e.target.dataset.index].discount_percent = parseFloat(e.target.value) || 0;
-        renderItemsList();
-        triggerAutosave();
+        const idx = Number(e.target.dataset.index);
+        items[idx].discount_percent = parseFloat(e.target.value) || 0;
+        refreshItemTotalInPlace(idx);
       });
     });
     itemsContainer.querySelectorAll('.it-freebie').forEach(el => {
       el.addEventListener('change', (e) => {
-        items[e.target.dataset.index].is_freebie = e.target.checked;
-        renderItemsList();
-        triggerAutosave();
+        const idx = Number(e.target.dataset.index);
+        items[idx].is_freebie = e.target.checked;
+        refreshItemTotalInPlace(idx);
       });
     });
     itemsContainer.querySelectorAll('.it-details').forEach(el => {
@@ -652,7 +679,7 @@ export async function openQuoteEditorModal(initialData, parentContainer, router)
       });
     });
 
-    // Duplica voce (Crea copia indipendente)
+    // Duplica voce
     itemsContainer.querySelectorAll('.qe-duplicate-item').forEach(btn => {
       btn.addEventListener('click', (e) => {
         const idx = parseInt(e.currentTarget.dataset.index, 10);
@@ -717,7 +744,6 @@ export async function openQuoteEditorModal(initialData, parentContainer, router)
       });
     });
 
-    // Didascalia immagine
     itemsContainer.querySelectorAll('.it-img-caption').forEach(input => {
       input.addEventListener('input', (e) => {
         const itemIdx = e.target.dataset.itemIdx;
@@ -727,7 +753,6 @@ export async function openQuoteEditorModal(initialData, parentContainer, router)
       });
     });
 
-    // Cancella immagine
     itemsContainer.querySelectorAll('.it-img-delete').forEach(btn => {
       btn.addEventListener('click', (e) => {
         const itemIdx = e.target.dataset.itemIdx;
@@ -745,31 +770,33 @@ export async function openQuoteEditorModal(initialData, parentContainer, router)
     const totals = calculateQuoteTotals(dummyQuote, items);
 
     summaryContainer.innerHTML = `
-      <div style="display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 13px;">
-        <span>Subtotale voci:</span>
-        <strong>${formatCurrency(totals.itemsSubtotal)}</strong>
-      </div>
-      ${dummyQuote.global_discount_percent > 0 ? `
-        <div style="display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 13px; color: var(--danger);">
-          <span>Sconto Globale (${dummyQuote.global_discount_percent}%):</span>
-          <strong>-${formatCurrency(totals.globalDiscountAmount)}</strong>
+      <div class="stack-xs">
+        <div class="row-between text-base">
+          <span class="text-secondary">Subtotale voci:</span>
+          <strong class="mono">${formatCurrency(totals.itemsSubtotal)}</strong>
         </div>
-      ` : ''}
-      ${totals.fiscalLevyAmount > 0 ? `
-        <div style="display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 13px;">
-          <span>${dummyQuote.fiscal_levy_name} (${dummyQuote.fiscal_levy_percent}%):</span>
-          <strong>+${formatCurrency(totals.fiscalLevyAmount)}</strong>
+        ${dummyQuote.global_discount_percent > 0 ? `
+          <div class="row-between text-base text-danger">
+            <span>Sconto Globale (${dummyQuote.global_discount_percent}%):</span>
+            <strong class="mono">-${formatCurrency(totals.globalDiscountAmount)}</strong>
+          </div>
+        ` : ''}
+        ${totals.fiscalLevyAmount > 0 ? `
+          <div class="row-between text-base">
+            <span class="text-secondary">${esc(dummyQuote.fiscal_levy_name)} (${dummyQuote.fiscal_levy_percent}%):</span>
+            <strong class="mono">+${formatCurrency(totals.fiscalLevyAmount)}</strong>
+          </div>
+        ` : ''}
+        ${totals.vatAmount > 0 ? `
+          <div class="row-between text-base">
+            <span class="text-secondary">IVA (${dummyQuote.vat_percent}%):</span>
+            <strong class="mono">+${formatCurrency(totals.vatAmount)}</strong>
+          </div>
+        ` : ''}
+        <div class="quote-calc-total-row">
+          <span>${totals.hasManualAgreedTotal ? 'Totale Concordato:' : 'Totale Calcolato:'}</span>
+          <span class="mono">${formatCurrency(totals.agreedBaseTotal)}</span>
         </div>
-      ` : ''}
-      ${totals.vatAmount > 0 ? `
-        <div style="display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 13px;">
-          <span>IVA (${dummyQuote.vat_percent}%):</span>
-          <strong>+${formatCurrency(totals.vatAmount)}</strong>
-        </div>
-      ` : ''}
-      <div style="display: flex; justify-content: space-between; padding-top: 8px; margin-top: 8px; border-top: 2px solid var(--border); font-size: 16px; font-weight: 800; color: var(--accent);">
-        <span>${totals.hasManualAgreedTotal ? 'Totale Concordato:' : 'Totale Calcolato:'}</span>
-        <span>${formatCurrency(totals.agreedBaseTotal)}</span>
       </div>
     `;
   }
@@ -804,7 +831,6 @@ export async function openQuoteEditorModal(initialData, parentContainer, router)
     };
   }
 
-  // Salvataggio automatico bozza su IndexedDB (debounced)
   let autosaveTimeout = null;
   function triggerAutosave() {
     if (autosaveIndicator) autosaveIndicator.textContent = 'Salvataggio bozza...';
@@ -814,13 +840,12 @@ export async function openQuoteEditorModal(initialData, parentContainer, router)
       await saveQuoteDraft(draftKey, { quote: currentQuoteData, items });
       if (autosaveIndicator) {
         autosaveIndicator.textContent = `Bozza salvata ${new Date().toLocaleTimeString()}`;
-        autosaveIndicator.className = 'badge badge-green';
+        autosaveIndicator.className = 'badge badge-green mono';
       }
     }, 600);
   }
 
-  // Listeners campi globali per aggiornare summary e autosave
-  div.querySelectorAll('#qe-global-discount, #qe-agreed-total, #qe-levy-enabled, #qe-levy-percent, #qe-vat-enabled, #qe-vat-percent, #qe-show-total-pdf').forEach(el => {
+  div.querySelectorAll('#qe-global-discount, #qe-agreed-total, #qe-levy-enabled, #qe-levy-name, #qe-levy-percent, #qe-vat-enabled, #qe-vat-percent, #qe-show-total-pdf').forEach(el => {
     el.addEventListener('input', () => {
       updateLiveSummary();
       triggerAutosave();
@@ -831,7 +856,6 @@ export async function openQuoteEditorModal(initialData, parentContainer, router)
     });
   });
 
-  // Aggiungi nuova voce
   div.querySelector('#qe-add-item-btn').addEventListener('click', () => {
     items.push({
       id: generateId(),
@@ -849,7 +873,6 @@ export async function openQuoteEditorModal(initialData, parentContainer, router)
     triggerAutosave();
   });
 
-  // Scarta bozza
   div.querySelector('#discard-draft-btn')?.addEventListener('click', async () => {
     if (confirm('Vuoi davvero scartare la bozza locale e ripristinare i dati originali?')) {
       await deleteQuoteDraft(draftKey);
@@ -858,7 +881,6 @@ export async function openQuoteEditorModal(initialData, parentContainer, router)
     }
   });
 
-  // Safe backdrop click
   const closeModal = () => div.remove();
   div.querySelector('#close-quote-editor-btn').addEventListener('click', closeModal);
   div.querySelector('#qe-cancel-btn').addEventListener('click', closeModal);
@@ -868,13 +890,10 @@ export async function openQuoteEditorModal(initialData, parentContainer, router)
     mouseDownOnBackdrop = (e.target === overlay);
   });
   overlay.addEventListener('mouseup', (e) => {
-    if (mouseDownOnBackdrop && e.target === overlay) {
-      closeModal();
-    }
+    if (mouseDownOnBackdrop && e.target === overlay) closeModal();
     mouseDownOnBackdrop = false;
   });
 
-  // Anteprime PDF
   div.querySelector('#qe-print-preview-btn').addEventListener('click', () => {
     const qData = collectFormData();
     const cl = qData.client_id ? store.getById('clients', qData.client_id) : null;
@@ -887,7 +906,6 @@ export async function openQuoteEditorModal(initialData, parentContainer, router)
     openPdfPrintWindow({ quote: qData, items, extraServices: [], client: cl, mode: 'digitale' });
   });
 
-  // Submit salvataggio definitivo
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const finalQuoteData = collectFormData();
@@ -896,7 +914,6 @@ export async function openQuoteEditorModal(initialData, parentContainer, router)
       return;
     }
 
-    // Se non è stato impostato un totale manuale, calcola quello matematico e salvalo
     if (finalQuoteData.agreed_total === null || isNaN(finalQuoteData.agreed_total)) {
       const computed = calculateQuoteTotals(finalQuoteData, items);
       finalQuoteData.agreed_total = computed.computedMathematicalTotal;
@@ -909,9 +926,7 @@ export async function openQuoteEditorModal(initialData, parentContainer, router)
         extraServices: initialData?.extraServices || [],
       });
 
-      // Cancella la bozza locale ora che è salvato online/nel db
       await deleteQuoteDraft(draftKey);
-
       closeModal();
       rerenderAfterQuoteChange(parentContainer, router);
     } catch (err) {
@@ -920,6 +935,5 @@ export async function openQuoteEditorModal(initialData, parentContainer, router)
     }
   });
 
-  // Avvio iniziale render voci
   renderItemsList();
 }

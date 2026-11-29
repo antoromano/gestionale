@@ -1,6 +1,5 @@
 // src/modules/brain.js
-// Interfaccia Utente "Second Brain" — Architettura Cognitiva Tri-Layer Ibrida
-// Livello 1: Archivio Semantico (pgvector) | Livello 2: Fatti Atomici & Evoluzione Temporale (Mem0) | Livello 3: Knowledge Graph Relazionale
+// Interfaccia Utente "Second Brain" — Architettura Cognitiva Tri-Layer Ibrida (macOS Native Productivity Craft)
 
 import { store } from '../services/store.js';
 import {
@@ -21,7 +20,7 @@ import {
 } from '../services/brain.js';
 import { formatDateTime, escapeHtml } from '../utils/formatters.js';
 import { icon } from '../utils/icons.js';
-import { mountForceGraph3D, mountNeuralOrb3D, attachSpringTiltCards } from '../utils/three-scenes.js';
+import { mountForceGraph3D } from '../utils/three-scenes.js';
 import { openFormModal } from '../utils/form-modal.js';
 import { showToast } from '../utils/toast.js';
 import { mountBrainChat } from './brain-chat.js';
@@ -39,7 +38,6 @@ const NODE_TYPE_OPTIONS = Object.entries(NODE_TYPE_META).map(([value, meta]) => 
 
 let activeTab = 'ask'; // 'ask' | 'sources' | 'memories' | 'facts' | 'graph'
 let activeGraph3DInstance = null;
-let activeOrb3DInstance = null;
 let selectedDomainCapture = 'work';
 let memoryDomainFilter = 'all';
 let memoryTagFilter = '';
@@ -50,14 +48,18 @@ let lastIngestFeedback = null;
 let expandedHistoryKey = null; // "subject::fact_key"
 
 export function renderBrain(container, router) {
-  // Sincronizza eventuali clienti già presenti nello store al primo caricamento
   const allClients = store.getAll('clients');
   const existingNodes = store.getAll('brain_nodes');
   if (allClients.length > 0 && existingNodes.length === 0) {
     allClients.forEach(c => syncClientToBrain(c));
   }
 
-  // Le "note" sono le memorie scritte a mano; i pezzi dei documenti importati si vedono nella scheda Fonti
+  // Preserve memory search focus across live keystrokes
+  const activeEl = document.activeElement;
+  const restoreMemSearch = activeEl?.id === 'brain-mem-search';
+  const selStart = restoreMemSearch ? activeEl.selectionStart : null;
+  const selEnd = restoreMemSearch ? activeEl.selectionEnd : null;
+
   const memories = store.getAll('brain_memories').filter(m => !m.document_id);
   const documents = store.getAll('brain_documents');
   const activeFacts = store.getActiveFacts();
@@ -75,7 +77,7 @@ export function renderBrain(container, router) {
   container.innerHTML = `
     <details class="ux-guide-callout">
       <summary>
-        <span>${icon('info', 14)} Come funziona il Second Brain</span>
+        <span>${icon('info', 14)} <span>Come funziona il Second Brain</span></span>
       </summary>
       <div class="callout-body">
         <strong>Chiedi</strong>: fai una domanda e rispondo usando solo quello che so di te, mostrando le fonti.
@@ -86,11 +88,12 @@ export function renderBrain(container, router) {
       </div>
     </details>
 
-    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 16px;">
-      <div class="segmented-tabs">
+    <div class="row-between mb-4">
+      <div class="segmented-tabs" role="tablist" aria-label="Sezioni Second Brain">
         ${tabs.map(t => `
           <button type="button" class="segmented-tab-btn brain-tab-btn ${activeTab === t.id ? 'active' : ''}" data-tab="${t.id}">
-            ${t.label}${t.count !== null ? ` <span class="badge badge-gray mono" style="padding:0 6px;font-size:10px;">${t.count}</span>` : ''}
+            <span>${t.label}</span>
+            ${t.count !== null ? `<span class="badge badge-gray badge-sm mono">${t.count}</span>` : ''}
           </button>`).join('')}
       </div>
     </div>
@@ -104,52 +107,64 @@ export function renderBrain(container, router) {
     </div>
   `;
 
+  if (restoreMemSearch) {
+    const memSearch = container.querySelector('#brain-mem-search');
+    if (memSearch) {
+      memSearch.focus();
+      if (selStart !== null && selEnd !== null) {
+        try { memSearch.setSelectionRange(selStart, selEnd); } catch (_) { /* ignore */ }
+      }
+    }
+  }
+
   if (activeTab === 'ask') mountBrainChat(container.querySelector('#brain-chat-root'), router);
   if (activeTab === 'sources') mountBrainSources(container.querySelector('#brain-sources-root'), router, () => renderBrain(container, router));
 
   bindBrainEvents(container, router);
 }
 
-/** Scheda "Aggiungi una nota": l'IA legge il testo e propone fatti e collegamenti, che confermi prima di salvare. */
 function renderIngestCard() {
   return `
-    <div class="card" style="margin-bottom: 18px;">
-      <div class="card-header" style="margin-bottom: 12px;">
-        <div style="display: flex; align-items: center; gap: 10px;">
-          <div id="brain-neural-orb-canvas" style="width: 44px; height: 44px; border-radius: 10px; background: #09090b; display: flex; align-items: center; justify-content: center; flex-shrink: 0; overflow: hidden; border: 1px solid rgba(99,102,241,0.3);"></div>
+    <div class="card">
+      <div class="card-header">
+        <div class="cluster-md">
+          <div class="ai-inspector-glyph" aria-hidden="true">${icon('brain', 16)}</div>
           <div>
             <div class="card-title">Aggiungi una nota</div>
-            <div style="font-size: 11.5px; color: var(--text-muted);">Scrivi un appunto: ne ricavo i fatti da ricordare e te li mostro prima di salvare.</div>
+            <div class="text-xs text-tertiary">Scrivi un appunto: ne ricavo i fatti da ricordare e te li mostro prima di salvare.</div>
           </div>
         </div>
       </div>
 
-      <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px;">
+      <div class="cluster-sm mb-3">
         ${Object.entries(BRAIN_DOMAINS).map(([key, meta]) => `
-          <button type="button" class="btn btn-sm brain-domain-pill ${selectedDomainCapture === key ? 'btn-primary' : 'btn-secondary'}" data-domain="${key}" style="font-size: 11px; padding: 4px 10px;">
-            ${meta.icon} ${meta.label}
+          <button type="button" class="btn btn-sm brain-domain-pill ${selectedDomainCapture === key ? 'btn-primary' : 'btn-secondary'}" data-domain="${key}">
+            <span>${meta.icon}</span>
+            <span>${escapeHtml(meta.label)}</span>
           </button>
         `).join('')}
       </div>
 
       <form id="brain-ingest-form">
-        <div class="form-row" style="margin-bottom: 10px;">
-          <div style="flex: 2;">
+        <div class="form-row mb-2">
+          <div class="flex-2">
             <input type="text" id="brain-ingest-title" class="form-input" placeholder="Titolo breve (facoltativo)" />
           </div>
-          <div style="flex: 1;">
+          <div class="flex-1">
             <input type="text" id="brain-ingest-tags" class="form-input" placeholder="Etichette, separate da virgola" />
           </div>
         </div>
-        <div class="form-group" style="margin-bottom: 12px;">
+        <div class="form-group">
           <textarea id="brain-ingest-text" class="form-textarea" rows="3" required placeholder="Es: 'TechCorp usa Next.js e Supabase, canone 450€/mese.' oppure 'Da oggi obiettivo 2450 kcal al giorno.'"></textarea>
         </div>
-        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+        <div class="row-between">
           <button type="button" id="brain-voice-dictate-btn" class="btn btn-sm btn-secondary">
-            ${icon('mic', 13)} <span>Dettatura Vocale</span>
+            ${icon('mic', 13)}
+            <span>Dettatura Vocale</span>
           </button>
           <button type="submit" id="brain-ingest-submit-btn" class="btn btn-ai">
-            ${icon('sparkles', 14)} <span>Memorizza</span>
+            ${icon('sparkles', 14)}
+            <span>Memorizza</span>
           </button>
         </div>
       </form>
@@ -159,24 +174,22 @@ function renderIngestCard() {
   `;
 }
 
-/**
- * Anteprima prima del salvataggio: l'utente vede cosa è stato capito e conferma (o toglie voci) PRIMA che si salvi.
- * Dice sempre quale motore ha lavorato: se l'IA non ha funzionato lo scrive in chiaro.
- */
 function openBrainPreview({ args, proposal, onSaved }) {
   const host = document.createElement('div');
   const facts = proposal.facts || [];
   const edges = proposal.edges || [];
-  const engineBox = `<div class="notice ok">✅ Letto dall'IA${proposal.model ? ` (${escapeHtml(proposal.model)})` : ''}. Controlla e conferma.</div>`;
+  const engineBox = `<div class="notice ok">Letto dall'IA${proposal.model ? ` (${escapeHtml(proposal.model)})` : ''}. Controlla e conferma.</div>`;
 
   host.innerHTML = `
     <div class="modal-overlay" id="brain-preview-overlay">
       <div class="modal-dialog">
-        <div class="modal-header"><div class="modal-title">Cosa ho capito</div>
-          <button type="button" class="btn btn-sm btn-secondary" data-bp-close aria-label="Chiudi">✕</button></div>
+        <div class="modal-header">
+          <div class="modal-title">Cosa ho capito</div>
+          <button type="button" class="btn btn-sm btn-secondary btn-icon" data-bp-close aria-label="Chiudi">${icon('close', 14)}</button>
+        </div>
         <div class="modal-body">
           ${engineBox}
-          <p class="muted" style="margin: 10px 0;">Riassunto: <strong>${escapeHtml(proposal.summary || '—')}</strong></p>
+          <p class="muted mb-2">Riassunto: <strong class="text-primary">${escapeHtml(proposal.summary || '—')}</strong></p>
           <h4 class="section-h">Fatti da ricordare (${facts.length})</h4>
           ${facts.length === 0 ? '<p class="muted">Nessun fatto trovato. Il testo verrà salvato comunque come nota.</p>' : `
             <ul class="check-list">
@@ -199,8 +212,18 @@ function openBrainPreview({ args, proposal, onSaved }) {
       </div>
     </div>`;
   document.body.appendChild(host);
+
+  const overlay = host.querySelector('#brain-preview-overlay');
   const close = () => host.remove();
   host.querySelectorAll('[data-bp-close]').forEach(b => b.addEventListener('click', close));
+
+  let downOnBackdrop = false;
+  overlay.addEventListener('mousedown', (e) => { downOnBackdrop = (e.target === overlay); });
+  overlay.addEventListener('mouseup', (e) => {
+    if (downOnBackdrop && e.target === overlay) close();
+    downOnBackdrop = false;
+  });
+
   host.querySelector('[data-bp-save]').addEventListener('click', async (ev) => {
     const btn = ev.currentTarget;
     btn.disabled = true;
@@ -226,26 +249,24 @@ function openBrainPreview({ args, proposal, onSaved }) {
 
 function renderIngestFeedbackBanner(fb) {
   return `
-    <div style="margin-top: 14px; padding: 12px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: var(--radius); font-size: 12px;">
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-        <strong style="color: #166534;">✓ Salvato${fb.engine === 'local' ? ' (senza IA)' : ''}</strong>
-        <button type="button" id="close-ingest-fb-btn" style="background: none; border: none; cursor: pointer; color: #166534; font-weight: bold;">✕</button>
+    <div class="callout-box callout-success mt-3">
+      <div class="row-between mb-2">
+        <strong>Salvato${fb.engine === 'local' ? ' (senza IA)' : ''}</strong>
+        <button type="button" id="close-ingest-fb-btn" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi">${icon('close', 13)}</button>
       </div>
-      <div style="color: #15803d; margin-bottom: 6px;">
-        <strong>Memoria #1:</strong> "${fb.memory.title}" (${BRAIN_DOMAINS[fb.memory.domain]?.label || fb.memory.domain})
+      <div class="text-sm mb-2">
+        <strong>Memoria:</strong> "${escapeHtml(fb.memory.title)}" (${escapeHtml(BRAIN_DOMAINS[fb.memory.domain]?.label || fb.memory.domain)})
       </div>
       ${fb.facts.length > 0 ? `
-        <div style="margin-bottom: 6px;">
-          <strong style="color: #166534;">📌 Fatti Atomici Estratti/Aggiornati (${fb.facts.length}):</strong>
-          <div style="display: flex; flex-direction: column; gap: 3px; margin-top: 3px;">
+        <div class="mb-2">
+          <div class="font-semibold text-xs mb-2">Fatti Atomici Estratti/Aggiornati (${fb.facts.length})</div>
+          <div class="stack-xs">
             ${fb.facts.map(f => `
-              <div style="background: #ffffff; padding: 4px 8px; border-radius: 4px; border: 1px solid #dcfce7;">
-                <strong>[${f.subject}]</strong> <code>${f.fact_key}</code> = <strong>${f.fact_value}</strong>
+              <div class="surface-box-white text-sm text-primary">
+                <strong>[${escapeHtml(f.subject)}]</strong> <code class="code-key-chip">${escapeHtml(f.fact_key)}</code> = <strong>${escapeHtml(f.fact_value)}</strong>
                 ${f.action === 'superseded' && f.previousFact ? `
-                  <span class="badge badge-yellow" style="font-size: 10px; margin-left: 6px;">
-                    Evoluzione stato: era "${f.previousFact.fact_value}"
-                  </span>
-                ` : `<span class="badge badge-green" style="font-size: 10px; margin-left: 6px;">${f.action === 'unchanged' ? 'Confermato' : 'Nuovo Fatto'}</span>`}
+                  <span class="badge badge-yellow badge-sm">Era "${escapeHtml(f.previousFact.fact_value)}"</span>
+                ` : `<span class="badge badge-green badge-sm">${f.action === 'unchanged' ? 'Confermato' : 'Nuovo'}</span>`}
               </div>
             `).join('')}
           </div>
@@ -253,12 +274,12 @@ function renderIngestFeedbackBanner(fb) {
       ` : ''}
       ${fb.edges.length > 0 ? `
         <div>
-          <strong style="color: #166534;">🕸️ Relazioni Grafo Aggiunte (${fb.edges.length}):</strong>
-          <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 3px;">
+          <div class="font-semibold text-xs mb-2">Relazioni Grafo Aggiunte (${fb.edges.length})</div>
+          <div class="cluster-xs">
             ${fb.edges.map(e => {
               const src = store.getById('brain_nodes', e.source_node_id);
               const tgt = store.getById('brain_nodes', e.target_node_id);
-              return `<span class="badge badge-blue" style="font-size: 10px;">[${src?.label || '?'}] ──(${e.relation_type})──&gt; [${tgt?.label || '?'}]</span>`;
+              return `<span class="badge badge-blue badge-sm mono">[${escapeHtml(src?.label || '?')}] → (${escapeHtml(e.relation_type)}) → [${escapeHtml(tgt?.label || '?')}]</span>`;
             }).join('')}
           </div>
         </div>
@@ -267,11 +288,7 @@ function renderIngestFeedbackBanner(fb) {
   `;
 }
 
-/**
- * TAB 1: Fatti Attivi & Evoluzione Temporale (Mem0 View)
- */
-function renderFactsTab(activeFacts, allFacts) {
-  // Raggruppa i fatti attivi per Soggetto
+function renderFactsTab(activeFacts) {
   const groupedBySubject = {};
   activeFacts.forEach(f => {
     const subj = f.subject || 'Generale';
@@ -281,22 +298,22 @@ function renderFactsTab(activeFacts, allFacts) {
 
   return `
     ${Object.keys(groupedBySubject).length === 0 ? `
-      <div class="card" style="text-align: center; padding: 40px; color: var(--text-muted);">
+      <div class="card empty-state">
         Nessun fatto salvato. Aggiungi una nota, importa una fonte o salva una regola dalla chat.
       </div>
     ` : `
       <div class="grid-2">
         ${Object.entries(groupedBySubject).map(([subject, factsList]) => `
-          <div class="card" style="margin-bottom: 0;">
-            <div class="card-header" style="border-bottom: 1px solid var(--border); padding-bottom: 10px;">
-              <div style="display: flex; align-items: center; gap: 8px;">
-                <span style="font-size: 18px;">${subject.toLowerCase() === 'antonio' ? '👤' : (subject.toLowerCase() === 'allenamento' ? '🏋️' : '🏢')}</span>
-                <div class="card-title">${subject}</div>
+          <div class="card card-mb-0">
+            <div class="card-header card-header-bordered">
+              <div class="card-title">
+                ${subject.toLowerCase() === 'antonio' || subject.toLowerCase() === 'io' ? icon('user', 16) : (subject.toLowerCase() === 'allenamento' ? icon('body', 16) : icon('building', 16))}
+                <span>${escapeHtml(subject)}</span>
               </div>
-              <span class="badge badge-green">${factsList.length} fatti attivi</span>
+              <span class="badge badge-green mono">${factsList.length} fatti attivi</span>
             </div>
 
-            <div style="display: flex; flex-direction: column; gap: 10px;">
+            <div class="stack-sm">
               ${factsList.map(f => {
                 const history = store.getFactHistory(f.subject, f.fact_key);
                 const histKey = `${f.subject.toLowerCase()}::${f.fact_key.toLowerCase()}`;
@@ -304,50 +321,49 @@ function renderFactsTab(activeFacts, allFacts) {
 
                 return `
                   <div class="surface-box">
-                    <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
-                      <div>
-                        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-                          <code style="font-size: 12px; font-weight: 700; color: var(--accent-primary); background: var(--accent-subtle); padding: 2px 6px; border-radius: 5px;">${f.fact_key}</code>
-                          <span class="badge badge-gray" style="font-size: 10px;">${f.category}</span>
+                    <div class="row-between-start">
+                      <div class="min-w-0 flex-1">
+                        <div class="cluster-sm">
+                          <code class="code-key-chip">${escapeHtml(f.fact_key)}</code>
+                          <span class="badge badge-gray badge-sm">${escapeHtml(f.category)}</span>
                         </div>
-                        <div style="font-size: 14px; font-weight: 650; color: var(--text-primary); margin-top: 6px;">
+                        <div class="font-semibold text-base text-primary mt-2">
                           ${escapeHtml(f.fact_value)}
                         </div>
-                        <div style="font-size: 11px; color: var(--text-tertiary); margin-top: 3px;">
+                        <div class="text-xs text-tertiary mt-1 mono">
                           Attivo dal: ${formatDateTime(f.valid_from || f.created_at)}
                         </div>
                       </div>
 
                       <div class="row-actions">
-                        <button type="button" class="btn btn-sm btn-secondary btn-icon fact-edit-btn" data-id="${f.id}" title="Modifica">✏️</button>
+                        <button type="button" class="btn btn-sm btn-secondary btn-icon fact-edit-btn" data-id="${f.id}" title="Modifica" aria-label="Modifica">${icon('edit', 13)}</button>
                         <button
                           type="button"
                           class="btn btn-sm ${history.length > 1 ? 'btn-primary' : 'btn-secondary'} fact-history-btn"
-                          data-histkey="${histKey}"
+                          data-histkey="${escapeHtml(histKey)}"
                           title="Vedi evoluzione storica nel tempo"
                         >
-                          🕒 Storico (${history.length})
+                          ${icon('clock', 12)}
+                          <span class="mono">${history.length}</span>
                         </button>
-                        <button type="button" class="btn btn-sm btn-secondary btn-icon fact-invalidate-btn" data-id="${f.id}" title="Non vale più: lo sposto nello storico">⏸</button>
-                        <button type="button" class="btn btn-sm btn-danger btn-icon fact-delete-btn" data-id="${f.id}" title="Elimina del tutto (era sbagliato)">🗑️</button>
+                        <button type="button" class="btn btn-sm btn-secondary btn-icon fact-invalidate-btn" data-id="${f.id}" title="Non vale più: sposta nello storico" aria-label="Archivia nello storico">⏸</button>
+                        <button type="button" class="btn btn-sm btn-danger btn-icon fact-delete-btn" data-id="${f.id}" title="Elimina del tutto" aria-label="Elimina">${icon('trash', 13)}</button>
                       </div>
                     </div>
 
                     ${isHistoryOpen ? `
-                      <div style="margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border);">
-                        <div style="font-size: 11px; font-weight: 700; color: var(--text-muted); margin-bottom: 6px;">
-                          ⏳ EVOLUZIONE TEMPORALE DELLO STATO (${history.length} versioni):
-                        </div>
-                        <div style="display: flex; flex-direction: column; gap: 6px;">
+                      <div class="mt-3 pt-3 border-top-subtle">
+                        <div class="section-h section-h-first">Evoluzione temporale (${history.length} versioni)</div>
+                        <div class="stack-xs">
                           ${history.map((h, idx) => `
-                            <div style="font-size: 11px; padding: 6px 8px; border-radius: 4px; background: ${h.is_active ? '#dcfce7' : '#ffffff'}; border: 1px solid ${h.is_active ? '#86efac' : 'var(--border)'}; display: flex; justify-content: space-between; align-items: center;">
-                              <div>
-                                <span class="badge ${h.is_active ? 'badge-green' : 'badge-gray'}" style="font-size: 9px; margin-right: 6px;">
+                            <div class="list-row ${h.is_active ? '' : 'list-row-subtle'} text-xs">
+                              <div class="cluster-sm min-w-0 flex-1">
+                                <span class="badge ${h.is_active ? 'badge-green' : 'badge-gray'} badge-sm">
                                   ${h.is_active ? 'ATTIVO ORA' : `STORICO v${history.length - idx}`}
                                 </span>
-                                <strong>${h.fact_value}</strong>
+                                <strong class="text-primary">${escapeHtml(h.fact_value)}</strong>
                               </div>
-                              <div style="color: var(--text-muted); font-size: 10px;">
+                              <div class="text-tertiary mono">
                                 ${formatDateTime(h.valid_from || h.created_at)}
                                 ${h.valid_to ? ` → ${formatDateTime(h.valid_to)}` : ''}
                               </div>
@@ -367,11 +383,7 @@ function renderFactsTab(activeFacts, allFacts) {
   `;
 }
 
-/**
- * TAB 2: Archivio Semantico (Memorie & Note)
- */
 function renderMemoriesTab(memories) {
-  // Estrae tutti i tag unici per filtro rapido
   const allTags = Array.from(
     new Set(memories.flatMap(m => Array.isArray(m.tags) ? m.tags : []))
   );
@@ -389,36 +401,34 @@ function renderMemoriesTab(memories) {
   });
 
   return `
-    <div class="card" style="margin-bottom: 20px; padding: 14px 18px;">
+    <div class="card filter-bar-card">
       <div class="filter-toolbar">
         <div class="filter-toolbar-left">
           <input
-            type="text"
+            type="search"
             id="brain-mem-search"
-            class="form-input"
-            style="max-width: 260px;"
+            class="form-input max-w-input"
             placeholder="Cerca nelle note..."
-            value="${memorySearchText}"
+            value="${escapeHtml(memorySearchText)}"
+            aria-label="Cerca nelle note"
           />
-          <select id="brain-mem-domain-filter" class="form-select" style="max-width: 200px;">
+          <select id="brain-mem-domain-filter" class="form-select max-w-input" aria-label="Filtra dominio">
             <option value="all" ${memoryDomainFilter === 'all' ? 'selected' : ''}>Tutti i domini</option>
             ${Object.entries(BRAIN_DOMAINS).map(([k, v]) => `
-              <option value="${k}" ${memoryDomainFilter === k ? 'selected' : ''}>${v.icon} ${v.label}</option>
+              <option value="${k}" ${memoryDomainFilter === k ? 'selected' : ''}>${v.icon} ${escapeHtml(v.label)}</option>
             `).join('')}
           </select>
-          <select id="brain-mem-tag-filter" class="form-select" style="max-width: 180px;">
+          <select id="brain-mem-tag-filter" class="form-select max-w-narrow" aria-label="Filtra tag">
             <option value="">Tutti i tag</option>
-            ${allTags.map(t => `<option value="${t}" ${memoryTagFilter === t ? 'selected' : ''}>#${t}</option>`).join('')}
+            ${allTags.map(t => `<option value="${escapeHtml(t)}" ${memoryTagFilter === t ? 'selected' : ''}>#${escapeHtml(t)}</option>`).join('')}
           </select>
         </div>
-        <div class="muted">
-          ${filtered.length} note
-        </div>
+        <div class="muted mono">${filtered.length} note</div>
       </div>
     </div>
 
     ${filtered.length === 0 ? `
-      <div class="card" style="text-align: center; padding: 40px; color: var(--text-muted);">
+      <div class="card empty-state">
         Nessuna nota trovata.
       </div>
     ` : `
@@ -426,33 +436,33 @@ function renderMemoriesTab(memories) {
         ${filtered.map(m => {
           const domMeta = BRAIN_DOMAINS[m.domain] || BRAIN_DOMAINS.work;
           return `
-            <div class="card" style="margin-bottom: 0; display: flex; flex-direction: column; justify-content: space-between;">
+            <div class="card kpi-card">
               <div>
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                  <span class="badge ${domMeta.badge}">${domMeta.icon} ${domMeta.label}</span>
-                  <div style="display: flex; align-items: center; gap: 6px;">
-                    ${m.embedding_source === 'local' || !m.embedding ? '<span class="badge badge-yellow" style="font-size: 10px;" title="Ricerca per significato non attiva su questa nota: ricalcola da Impostazioni → Avanzate">solo parole</span>' : ''}
-                    <button type="button" class="btn btn-sm btn-secondary edit-memory-btn" data-id="${m.id}" style="padding: 2px 6px;" title="Modifica">✏️</button>
-                    <button type="button" class="btn btn-sm btn-danger delete-memory-btn" data-id="${m.id}" style="padding: 2px 6px;" title="Sposta nel cestino">🗑️</button>
+                <div class="row-between mb-2">
+                  <span class="badge ${domMeta.badge}">${domMeta.icon} ${escapeHtml(domMeta.label)}</span>
+                  <div class="row-actions">
+                    ${m.embedding_source === 'local' || !m.embedding ? '<span class="badge badge-yellow badge-sm" title="Ricerca per significato non attiva su questa nota: ricalcola da Impostazioni → Avanzate">solo parole</span>' : ''}
+                    <button type="button" class="btn btn-sm btn-secondary btn-icon edit-memory-btn" data-id="${m.id}" title="Modifica" aria-label="Modifica">${icon('edit', 13)}</button>
+                    <button type="button" class="btn btn-sm btn-danger btn-icon delete-memory-btn" data-id="${m.id}" title="Sposta nel cestino" aria-label="Sposta nel cestino">${icon('trash', 13)}</button>
                   </div>
                 </div>
 
-                <div style="font-weight: 700; font-size: 15px; margin-bottom: 6px; color: var(--text-main);">
+                <div class="font-semibold text-md text-primary mb-2">
                   ${escapeHtml(m.title || 'Nota')}
                 </div>
 
-                <div style="font-size: 13px; color: var(--text-muted); line-height: 1.55; margin-bottom: 12px; white-space: pre-wrap;">${escapeHtml(m.content)}</div>
+                <div class="text-base text-secondary pre-wrap mb-3">${escapeHtml(m.content)}</div>
               </div>
 
               <div>
                 ${Array.isArray(m.tags) && m.tags.length > 0 ? `
-                  <div style="display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 8px;">
-                    ${m.tags.map(t => `<span class="badge badge-gray" style="font-size: 10px;">#${t}</span>`).join('')}
+                  <div class="cluster-xs mb-2">
+                    ${m.tags.map(t => `<span class="badge badge-gray badge-sm">#${escapeHtml(t)}</span>`).join('')}
                   </div>
                 ` : ''}
-                <div style="font-size: 11px; color: var(--text-muted); border-top: 1px solid var(--border-light); padding-top: 6px; display: flex; justify-content: space-between;">
-                  <span>Fonte: ${m.source_type || 'manual'}</span>
-                  <span>${formatDateTime(m.created_at)}</span>
+                <div class="row-between pt-3 border-top-subtle text-xs text-tertiary">
+                  <span>Fonte: ${escapeHtml(m.source_type || 'manual')}</span>
+                  <span class="mono">${formatDateTime(m.created_at)}</span>
                 </div>
               </div>
             </div>
@@ -463,14 +473,10 @@ function renderMemoriesTab(memories) {
   `;
 }
 
-/**
- * TAB 3: Mappa Knowledge Graph (Nodi colorati per tipo + Relazioni 1-Hop e 2-Hop + Aggiunta manuale)
- */
 function renderGraphTab(nodes, edges) {
   const filteredNodes = nodes.filter(n => graphTypeFilter === 'all' || n.node_type === graphTypeFilter);
   const selectedNode = selectedGraphNodeId ? nodes.find(n => n.id === selectedGraphNodeId) : (filteredNodes[0] || null);
 
-  // Calcola connessioni dirette (1-Hop) e indirette (2-Hop) per il nodo selezionato
   let directEdges = [];
   let indirectEdges = [];
   if (selectedNode) {
@@ -495,44 +501,43 @@ function renderGraphTab(nodes, edges) {
   }
 
   return `
-    <!-- SCENA 3D THREE.JS: KNOWLEDGE GRAPH RELAZIONALE 3D FORCE-DIRECTED -->
-    <div class="card" style="margin-bottom: 18px; padding: 0; overflow: hidden; background: #09090b; border: 1px solid #27272a;">
-      <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid #27272a; flex-wrap: wrap; gap: 10px;">
-        <div style="display: flex; align-items: center; gap: 8px;">
-          <span style="color: #818cf8; display: inline-flex;">${icon('cube', 16)}</span>
-          <span style="font-weight: 600; font-size: 13px; color: #f4f4f5; letter-spacing: -0.01em;">Mappa Spaziale 3D • Force-Directed Knowledge Graph (Three.js Physics)</span>
-          <span class="badge mono" style="background: rgba(99,102,241,0.18); color: #a5b4fc; border: 1px solid rgba(99,102,241,0.3); font-size: 10px;">Coulomb + Hooke 3D</span>
+    <div class="card brain-graph-stage">
+      <div class="brain-graph-header">
+        <div class="cluster-sm">
+          ${icon('network', 15)}
+          <span class="font-semibold">Mappa Spaziale 3D • Knowledge Graph Relazionale</span>
         </div>
-        <div style="font-size: 11px; color: #a1a1aa; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
-          <span>Trascina per ruotare • Scroll per zoom • Clicca una sfera 3D per ispezionare</span>
-        </div>
+        <span class="brain-stage-pill mono">${filteredNodes.length} nodi • ${edges.length} relazioni</span>
       </div>
-      <div id="brain-graph-3d-canvas" style="width: 100%; height: 360px; position: relative;"></div>
+      <div id="brain-graph-3d-canvas" class="brain-graph-canvas"></div>
     </div>
 
     <div class="grid-2">
-      <!-- Colonna Sinistra: Mappa Nodi Colorati per Tipo -->
-      <div class="card" style="margin-bottom: 0;">
+      <!-- Mappa Nodi -->
+      <div class="card card-mb-0">
         <div class="card-header">
-          <div class="card-title">🟢 Nodi del Grafo (${filteredNodes.length})</div>
-          <select id="brain-graph-type-filter" class="form-select" style="max-width: 180px;">
+          <div class="card-title">
+            <span>Nodi del Grafo</span>
+            <span class="badge badge-gray mono">${filteredNodes.length}</span>
+          </div>
+          <select id="brain-graph-type-filter" class="form-select max-w-narrow" aria-label="Filtra tipo nodo">
             <option value="all" ${graphTypeFilter === 'all' ? 'selected' : ''}>Tutti i tipi</option>
             ${Object.entries(NODE_TYPE_META).map(([k, v]) => `
-              <option value="${k}" ${graphTypeFilter === k ? 'selected' : ''}>${v.icon} ${v.label}</option>
+              <option value="${k}" ${graphTypeFilter === k ? 'selected' : ''}>${v.icon} ${escapeHtml(v.label)}</option>
             `).join('')}
           </select>
         </div>
 
-        <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 12px;">
-          Clicca su un nodo per esplorare tutte le sue relazioni dirette (1° Hop) e indirette (2° Hop).
+        <div class="text-xs text-tertiary mb-3">
+          Clicca su un nodo per esplorare le relazioni dirette (1° Hop) e indirette (2° Hop).
         </div>
 
         ${filteredNodes.length === 0 ? `
-          <div style="text-align: center; padding: 30px; color: var(--text-muted);">
+          <div class="empty-state empty-state-compact">
             Nessun nodo nella mappa. Per aggiungerne a mano: Impostazioni → Avanzate.
           </div>
         ` : `
-          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <div class="cluster-sm">
             ${filteredNodes.map(n => {
               const meta = NODE_TYPE_META[n.node_type] || NODE_TYPE_META.concept;
               const isSelected = selectedNode && selectedNode.id === n.id;
@@ -541,26 +546,12 @@ function renderGraphTab(nodes, edges) {
               return `
                 <button
                   type="button"
-                  class="graph-node-chip"
+                  class="graph-node-chip ${isSelected ? 'is-selected' : ''}"
                   data-id="${n.id}"
-                  style="
-                    display: inline-flex;
-                    align-items: center;
-                    gap: 6px;
-                    padding: 8px 12px;
-                    border-radius: 9999px;
-                    background: ${meta.bg};
-                    color: ${meta.color};
-                    border: 2px solid ${isSelected ? meta.color : 'transparent'};
-                    font-weight: 700;
-                    font-size: 12px;
-                    cursor: pointer;
-                    box-shadow: ${isSelected ? '0 0 0 3px rgba(37,99,235,0.2)' : 'none'};
-                  "
                 >
                   <span>${meta.icon}</span>
-                  <span>${n.label}</span>
-                  <span style="font-size: 10px; opacity: 0.75;">(${connCount})</span>
+                  <span>${escapeHtml(n.label)}</span>
+                  <span class="text-xs text-tertiary mono">(${connCount})</span>
                 </button>
               `;
             }).join('')}
@@ -568,49 +559,46 @@ function renderGraphTab(nodes, edges) {
         `}
       </div>
 
-      <!-- Colonna Destra: Ispettore Relazioni del Nodo Selezionato (1-Hop & 2-Hop) -->
-      <div class="card" style="margin-bottom: 0;">
+      <!-- Ispettore Relazioni del Nodo Selezionato -->
+      <div class="card card-mb-0">
         ${!selectedNode ? `
-          <div style="text-align: center; padding: 40px; color: var(--text-muted);">
+          <div class="empty-state">
             Seleziona un nodo a sinistra per visualizzare la rete di relazioni.
           </div>
         ` : `
-          <div class="card-header" style="border-bottom: 1px solid var(--border); padding-bottom: 10px;">
+          <div class="card-header card-header-bordered">
             <div>
-              <span class="badge" style="background: ${(NODE_TYPE_META[selectedNode.node_type] || NODE_TYPE_META.concept).bg}; color: ${(NODE_TYPE_META[selectedNode.node_type] || NODE_TYPE_META.concept).color};">
-                ${(NODE_TYPE_META[selectedNode.node_type] || NODE_TYPE_META.concept).icon} ${(NODE_TYPE_META[selectedNode.node_type] || NODE_TYPE_META.concept).label}
+              <span class="badge badge-gray">
+                ${(NODE_TYPE_META[selectedNode.node_type] || NODE_TYPE_META.concept).icon} ${escapeHtml((NODE_TYPE_META[selectedNode.node_type] || NODE_TYPE_META.concept).label)}
               </span>
-              <div class="card-title" style="font-size: 18px; margin-top: 4px;">${selectedNode.label}</div>
+              <div class="text-lg font-bold text-primary mt-1">${escapeHtml(selectedNode.label)}</div>
             </div>
-            <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 6px;">
+            <div class="stack-xs">
               <div class="row-actions">
-                <button type="button" class="btn btn-sm btn-secondary graph-node-edit-btn" data-id="${selectedNode.id}" title="Rinomina o cambia tipo">✏️ Modifica</button>
-                <button type="button" class="btn btn-sm btn-danger graph-node-delete-btn" data-id="${selectedNode.id}" title="Elimina il nodo e i suoi collegamenti">🗑️ Elimina</button>
+                <button type="button" class="btn btn-sm btn-secondary graph-node-edit-btn" data-id="${selectedNode.id}" title="Rinomina o cambia tipo">${icon('edit', 13)} <span>Modifica</span></button>
+                <button type="button" class="btn btn-sm btn-danger graph-node-delete-btn" data-id="${selectedNode.id}" title="Elimina il nodo e i suoi collegamenti">${icon('trash', 13)} <span>Elimina</span></button>
               </div>
-              <div style="font-size: 11px; color: var(--text-muted);">${directEdges.length} dirette • ${indirectEdges.length} indirette</div>
+              <div class="text-xs text-tertiary text-right mono">${directEdges.length} dirette • ${indirectEdges.length} indirette</div>
             </div>
           </div>
 
-          <!-- Relazioni Dirette (1-Hop) -->
-          <div style="margin-bottom: 16px;">
-            <div style="font-size: 12px; font-weight: 700; color: var(--text-main); margin-bottom: 8px;">
-              🔗 Connessioni Dirette (1° Hop)
-            </div>
+          <div class="mb-4">
+            <div class="section-h section-h-first">Connessioni Dirette (1° Hop)</div>
             ${directEdges.length === 0 ? `
-              <div style="font-size: 12px; color: var(--text-muted); font-style: italic;">Nessuna connessione diretta</div>
+              <div class="text-sm text-tertiary italic">Nessuna connessione diretta</div>
             ` : `
-              <div style="display: flex; flex-direction: column; gap: 6px;">
+              <div class="stack-xs">
                 ${directEdges.map(e => `
-                  <div class="surface-box" style="padding: 8px 10px; display: flex; justify-content: space-between; align-items: center;">
-                    <div style="font-size: 12.5px;">
-                      <strong>[${e.source_label}]</strong>
-                      <span class="mono" style="color: var(--accent-primary); font-weight: 700; margin: 0 6px;">──(${e.relation_type})──&gt;</span>
-                      <strong>[${e.target_label}]</strong>
+                  <div class="list-row list-row-subtle">
+                    <div class="text-sm min-w-0 flex-1">
+                      <strong>[${escapeHtml(e.source_label)}]</strong>
+                      <span class="mono text-accent font-semibold"> → (${escapeHtml(e.relation_type)}) → </span>
+                      <strong>[${escapeHtml(e.target_label)}]</strong>
                     </div>
                     <div class="row-actions">
-                      <span class="badge badge-gray" style="font-size: 10px;">peso: ${e.weight}</span>
-                      <button type="button" class="btn btn-sm btn-secondary btn-icon graph-edge-edit-btn" data-id="${e.id}" title="Modifica collegamento">✏️</button>
-                      <button type="button" class="btn btn-sm btn-danger btn-icon graph-edge-delete-btn" data-id="${e.id}" title="Elimina collegamento">🗑️</button>
+                      <span class="badge badge-gray badge-sm mono">peso: ${e.weight}</span>
+                      <button type="button" class="btn btn-sm btn-secondary btn-icon graph-edge-edit-btn" data-id="${e.id}" title="Modifica collegamento" aria-label="Modifica">${icon('edit', 13)}</button>
+                      <button type="button" class="btn btn-sm btn-danger btn-icon graph-edge-delete-btn" data-id="${e.id}" title="Elimina collegamento" aria-label="Elimina">${icon('trash', 13)}</button>
                     </div>
                   </div>
                 `).join('')}
@@ -618,26 +606,23 @@ function renderGraphTab(nodes, edges) {
             `}
           </div>
 
-          <!-- Correlazioni Indirette (2-Hop) -->
           <div>
-            <div style="font-size: 12px; font-weight: 700; color: var(--ai-primary); margin-bottom: 8px;">
-              🛰️ Correlazioni Indirette Scoperte (2° Hop)
-            </div>
+            <div class="section-h section-h-first text-ai">Correlazioni Indirette Scoperte (2° Hop)</div>
             ${indirectEdges.length === 0 ? `
-              <div style="font-size: 12px; color: var(--text-muted); font-style: italic;">Nessuna correlazione a 2 hop da questo nodo</div>
+              <div class="text-sm text-tertiary italic">Nessuna correlazione a 2 hop da questo nodo</div>
             ` : `
-              <div style="display: flex; flex-direction: column; gap: 6px;">
+              <div class="stack-xs">
                 ${indirectEdges.map(e => `
-                  <div class="callout-box callout-ai" style="padding: 8px 10px; display: flex; justify-content: space-between; align-items: center;">
-                    <div style="font-size: 12.5px; color: var(--text-primary);">
-                      <strong>[${e.source_label}]</strong>
-                      <span class="mono" style="color: var(--ai-primary); font-weight: 700; margin: 0 6px;">──(${e.relation_type})──&gt;</span>
-                      <strong>[${e.target_label}]</strong>
+                  <div class="list-row">
+                    <div class="text-sm min-w-0 flex-1">
+                      <strong>[${escapeHtml(e.source_label)}]</strong>
+                      <span class="mono text-ai font-semibold"> → (${escapeHtml(e.relation_type)}) → </span>
+                      <strong>[${escapeHtml(e.target_label)}]</strong>
                     </div>
                     <div class="row-actions">
-                      <span class="badge badge-purple" style="font-size: 10px;">2° Hop</span>
-                      <button type="button" class="btn btn-sm btn-secondary btn-icon graph-edge-edit-btn" data-id="${e.id}" title="Modifica collegamento">✏️</button>
-                      <button type="button" class="btn btn-sm btn-danger btn-icon graph-edge-delete-btn" data-id="${e.id}" title="Elimina collegamento">🗑️</button>
+                      <span class="badge badge-purple badge-sm mono">2° Hop</span>
+                      <button type="button" class="btn btn-sm btn-secondary btn-icon graph-edge-edit-btn" data-id="${e.id}" title="Modifica collegamento" aria-label="Modifica">${icon('edit', 13)}</button>
+                      <button type="button" class="btn btn-sm btn-danger btn-icon graph-edge-delete-btn" data-id="${e.id}" title="Elimina collegamento" aria-label="Elimina">${icon('trash', 13)}</button>
                     </div>
                   </div>
                 `).join('')}
@@ -651,35 +636,14 @@ function renderGraphTab(nodes, edges) {
 }
 
 function bindBrainEvents(container, router) {
-  attachSpringTiltCards(container);
+  // Dispose previous WebGL instance properly (.dispose, not .destroy)
+  activeGraph3DInstance?.dispose?.();
+  activeGraph3DInstance = null;
 
-  // Monta il Nucleo Cognitivo 3D (Neural Orb) nell'header Second Brain
-  if (activeOrb3DInstance?.destroy) {
-    activeOrb3DInstance.destroy();
-    activeOrb3DInstance = null;
-  }
-  const orbCanvasEl = container.querySelector('#brain-neural-orb-canvas');
-  if (orbCanvasEl) {
-    activeOrb3DInstance = mountNeuralOrb3D(orbCanvasEl, { size: 44, initialState: 'idle' });
-  }
-
-  // Reattività fisica del Nucleo 3D quando l'utente digita
-  const ingestTxt = container.querySelector('#brain-ingest-text');
-  let orbIdleTimer = null;
-  const pulseOrb = () => {
-    activeOrb3DInstance?.setEnergy('active');
-    if (orbIdleTimer) clearTimeout(orbIdleTimer);
-    orbIdleTimer = setTimeout(() => activeOrb3DInstance?.setEnergy('idle'), 1200);
-  };
-  ingestTxt?.addEventListener('input', pulseOrb);
-
-  // Monta il Knowledge Graph 3D Force-Directed quando il Tab 3 è attivo
-  if (activeGraph3DInstance?.destroy) {
-    activeGraph3DInstance.destroy();
-    activeGraph3DInstance = null;
-  }
   const graph3DCanvas = container.querySelector('#brain-graph-3d-canvas');
-  if (graph3DCanvas && activeTab === 'graph') {
+  const reducedMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+
+  if (graph3DCanvas && activeTab === 'graph' && !reducedMotion) {
     const { nodes, edges } = store.getBrainGraph();
     const filteredNodes = nodes.filter(n => graphTypeFilter === 'all' || n.node_type === graphTypeFilter);
     const activeSel = selectedGraphNodeId || (filteredNodes[0]?.id ?? null);
@@ -692,9 +656,10 @@ function bindBrainEvents(container, router) {
         renderBrain(container, router);
       },
     });
+  } else if (graph3DCanvas && activeTab === 'graph') {
+    graph3DCanvas.innerHTML = '<div class="empty-state text-tertiary">Animazione 3D disattivata per preferenza Movimento Ridotto. Usa la lista nodi sottostante.</div>';
   }
 
-  // Scelta rapida dominio cattura
   container.querySelectorAll('.brain-domain-pill').forEach(btn => {
     btn.addEventListener('click', () => {
       selectedDomainCapture = btn.getAttribute('data-domain');
@@ -702,7 +667,6 @@ function bindBrainEvents(container, router) {
     });
   });
 
-  // Dettatura vocale Web Speech API
   const voiceBtn = container.querySelector('#brain-voice-dictate-btn');
   if (voiceBtn) {
     voiceBtn.addEventListener('click', () => {
@@ -714,22 +678,21 @@ function bindBrainEvents(container, router) {
       const recognition = new SpeechRecognition();
       recognition.lang = 'it-IT';
       recognition.interimResults = false;
-      voiceBtn.textContent = '🔴 In ascolto...';
+      voiceBtn.innerHTML = `${icon('mic', 13)} <span>In ascolto...</span>`;
       recognition.onresult = (event) => {
         const transcript = event.results[0][0].transcript;
         const txtEl = container.querySelector('#brain-ingest-text');
         if (txtEl) {
-          txtEl.value = (txtEl.value ? txtEl.value + ' ' : '') + transcript;
+          txtEl.value = (txtEl.value ? `${txtEl.value} ` : '') + transcript;
         }
       };
       recognition.onend = () => {
-        voiceBtn.textContent = '🎙️ Dettatura Vocale';
+        voiceBtn.innerHTML = `${icon('mic', 13)} <span>Dettatura Vocale</span>`;
       };
       recognition.start();
     });
   }
 
-  // Submit Cattura Cognitiva Rapida
   const ingestForm = container.querySelector('#brain-ingest-form');
   if (ingestForm) {
     ingestForm.addEventListener('submit', async (e) => {
@@ -744,7 +707,7 @@ function bindBrainEvents(container, router) {
       const submitBtn = container.querySelector('#brain-ingest-submit-btn');
       if (submitBtn) {
         submitBtn.disabled = true;
-        submitBtn.textContent = '⏳ Leggo il testo…';
+        submitBtn.innerHTML = `${icon('sparkles', 14)} <span>Leggo il testo…</span>`;
       }
 
       try {
@@ -752,7 +715,7 @@ function bindBrainEvents(container, router) {
         const proposal = await proposeKnowledge(args);
         if (submitBtn) {
           submitBtn.disabled = false;
-          submitBtn.textContent = 'Memorizza';
+          submitBtn.innerHTML = `${icon('sparkles', 14)} <span>Memorizza</span>`;
         }
         openBrainPreview({
           args,
@@ -763,22 +726,20 @@ function bindBrainEvents(container, router) {
           },
         });
       } catch (err) {
-        alert('❌ L\'IA non ha risposto, non ho salvato nulla.\n\n' + err.message + '\n\nIl testo è ancora nella casella. Controlla Impostazioni → Verifica IA.');
+        alert('L\'IA non ha risposto, non ho salvato nulla.\n\n' + err.message + '\n\nIl testo è ancora nella casella. Controlla Impostazioni → Verifica IA.');
         if (submitBtn) {
           submitBtn.disabled = false;
-          submitBtn.textContent = 'Memorizza';
+          submitBtn.innerHTML = `${icon('sparkles', 14)} <span>Memorizza</span>`;
         }
       }
     });
   }
 
-  // Chiudi feedback banner
   container.querySelector('#close-ingest-fb-btn')?.addEventListener('click', () => {
     lastIngestFeedback = null;
     renderBrain(container, router);
   });
 
-  // Cambio Tab
   container.querySelectorAll('.brain-tab-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       activeTab = btn.getAttribute('data-tab');
@@ -786,7 +747,7 @@ function bindBrainEvents(container, router) {
     });
   });
 
-  // --- Fatti: modifica, storico, disattiva, elimina ---
+  // Fatti
   container.querySelectorAll('.fact-edit-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const f = store.getById('brain_facts', btn.getAttribute('data-id'));
@@ -843,7 +804,7 @@ function bindBrainEvents(container, router) {
     });
   });
 
-  // --- Eventi Tab 2: Archivio Memorie ---
+  // Memorie
   container.querySelector('#brain-mem-search')?.addEventListener('input', (e) => {
     memorySearchText = e.target.value;
     renderBrain(container, router);
@@ -870,7 +831,7 @@ function bindBrainEvents(container, router) {
           { id: 'tags', label: 'Etichette (separate da virgola)', value: (m.tags || []).join(', ') },
         ],
         onSubmit: async (v) => {
-          await updateMemory(m.id, v); // se il testo cambia si ricalcola la ricerca per significato
+          await updateMemory(m.id, v);
           renderBrain(container, router);
         },
       });
@@ -884,7 +845,7 @@ function bindBrainEvents(container, router) {
     });
   });
 
-  // --- Eventi Tab 3: Knowledge Graph ---
+  // Knowledge Graph
   container.querySelector('#brain-graph-type-filter')?.addEventListener('change', (e) => {
     graphTypeFilter = e.target.value;
     selectedGraphNodeId = null;

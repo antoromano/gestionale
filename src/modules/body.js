@@ -1,6 +1,6 @@
 // src/modules/body.js
-// Sezione "Body": Matrice Diario Intelligente (Ispirata al Quaderno a Colonne), Biometria, Kcal & Macronutrienti,
-// Semaforo Frequenza 2-3 Giorni, Varianti a Parole Complete, Dettagli RPE/Buffer e Integrazione Nativa Second Brain
+// Sezione "Body" — Matrice Diario Intelligente (Spreadsheet-grade sticky headers), Biometria, Kcal & Macronutrienti,
+// Semaforo Frequenza 2-3 Giorni, Varianti a Parole Complete, Dettagli RPE e Integrazione Second Brain.
 
 import { showToast } from '../utils/toast.js';
 import { store } from '../services/store.js';
@@ -10,9 +10,8 @@ import {
   calculateBodyTrends,
 } from '../utils/body-parser.js';
 import { analyzeBodyWithSecondBrain, ingestKnowledge } from '../services/brain.js';
-import { openAiModal } from './ai-assistant.js';
 import { icon } from '../utils/icons.js';
-import { mountBodyRecoveryCore3D, attachSpringTiltCards } from '../utils/three-scenes.js';
+import { mountBodyRecoveryCore3D } from '../utils/three-scenes.js';
 
 let activeSubView = 'matrix'; // 'matrix' | 'progressions'
 let activeBody3DInstance = null;
@@ -22,12 +21,18 @@ let daysWindowLimit = 14;
 let brainInsightReport = null;
 
 const FEELING_META = {
-  ottimo: { label: 'Ottimo / Esplosivo', icon: '🔥', badge: 'badge-green' },
-  buono: { label: 'Buono', icon: '✅', badge: 'badge-blue' },
-  normale: { label: 'Normale', icon: '👍', badge: 'badge-gray' },
-  faticoso: { label: 'Faticoso / Pesante', icon: '😓', badge: 'badge-yellow' },
-  dolore_fastidio: { label: 'Fastidio / Tensione', icon: '⚠️', badge: 'badge-red' },
+  ottimo: { label: 'Ottimo / Esplosivo', badge: 'badge-green', short: 'Ottimo' },
+  buono: { label: 'Buono', badge: 'badge-blue', short: 'Buono' },
+  normale: { label: 'Normale', badge: 'badge-gray', short: 'Normale' },
+  faticoso: { label: 'Faticoso / Pesante', badge: 'badge-yellow', short: 'Faticoso' },
+  dolore_fastidio: { label: 'Fastidio / Tensione', badge: 'badge-red', short: 'Fastidio' },
 };
+
+const esc = (v) => String(v ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;');
 
 export function renderBody(container, router) {
   const columns = store.getBodyColumns();
@@ -50,49 +55,39 @@ export function renderBody(container, router) {
     }
   }
 
-  // Costruisce l'elenco di date da mostrare nella Matrice (ordinate dalla più recente in alto, oppure cronologiche)
   const matrixDates = buildMatrixDateRows(dailyLogs, workoutEntries, daysWindowLimit);
 
   container.innerHTML = `
-    <!-- GUIDA COLLASSABILE (PROGRESSIVE DISCLOSURE) -->
     <details class="ux-guide-callout">
       <summary>
-        <span>${icon('info', 14)} Come funziona la Matrice Diario Intelligente & Notazione Rapida</span>
+        <span>${icon('info', 14)} <span>Come funziona la Matrice Diario Intelligente & Notazione Rapida</span></span>
         <span class="badge badge-gray mono">Frequenza 2-3gg • Parole Complete</span>
       </summary>
       <div class="callout-body">
-        La <strong>Matrice Diario</strong> unisce la velocità del quaderno cartaceo con la chiarezza digitale:
-        digita i numeri delle serie in modo compatto (es. <code class="mono">20(10,10,10,10)</code> per 4 serie da 10 con 20 kg) e usa i chip per inserire varianti a <strong>parole complete</strong> (<em>Presa Larga</em>, <em>Anelli</em>, <em>Pseudo Planche</em>, <em>Singolo Arto</em>). Il semaforo in cima a ogni colonna e il <strong>Poliedro 3D di Recupero</strong> indicano i gruppi freschi nella finestra ottimale di <strong>2-3 giorni</strong>.
+        La <strong>Matrice Diario</strong> unisce la rapidità del quaderno a colonne con il calcolo automatico dei volumi:
+        digita le serie in formato compatto (es. <code class="code-inline">20(10,10,10,10)</code> per 4 serie da 10 con 20 kg) e usa i pulsanti rapidi per aggiungere varianti a <strong>parole complete</strong> (<em>Presa Larga</em>, <em>Anelli</em>, <em>Pseudo Planche</em>, <em>Singolo Arto</em>). Il badge su ogni colonna indica i gruppi muscolari pronti nella finestra di <strong>2-3 giorni</strong>.
       </div>
     </details>
 
-    <!-- 1. DASHBOARD BIOMETRICA SINTETICA + POLIEDRO 3D DI RECUPERO MUSCOLARE -->
+    <!-- 1. Dashboard Biometrica Sintetica -->
     <div class="kpi-grid">
-      <!-- Peso Medio 7gg -->
-      <div class="kpi-card kpi-card-3d">
-        <div class="kpi-label" style="display: flex; align-items: center; gap: 5px;">
-          ${icon('scale', 13)} <span>Peso Medio 7gg</span>
-        </div>
-        <div style="display: flex; align-items: baseline; gap: 8px; margin-top: 6px;">
-          <div class="kpi-value" style="margin-top: 0;">
+      <div class="kpi-card">
+        <div class="kpi-label">${icon('scale', 13)} <span>Peso Medio 7gg</span></div>
+        <div class="cluster-sm mt-1">
+          <div class="kpi-value">
             ${trends.avgWeight7d !== null ? `${trends.avgWeight7d} kg` : '—'}
           </div>
           ${trends.weightDelta7d !== 0 ? `
-            <span class="badge mono ${trends.weightDelta7d > 0 ? 'badge-blue' : 'badge-green'}" style="font-size: 10px;">
+            <span class="badge badge-sm mono ${trends.weightDelta7d > 0 ? 'badge-blue' : 'badge-green'}">
               ${trends.weightDelta7d > 0 ? `+${trends.weightDelta7d}` : trends.weightDelta7d} kg
             </span>
           ` : ''}
         </div>
-        <div class="kpi-sub">
-          Media mobile anti-oscillazione idrica
-        </div>
+        <div class="kpi-sub">Media mobile anti-oscillazione idrica</div>
       </div>
 
-      <!-- Media Sonno -->
-      <div class="kpi-card kpi-card-3d">
-        <div class="kpi-label" style="display: flex; align-items: center; gap: 5px;">
-          ${icon('moon', 13)} <span>Media Sonno (7gg)</span>
-        </div>
+      <div class="kpi-card">
+        <div class="kpi-label">${icon('moon', 13)} <span>Media Sonno (7gg)</span></div>
         <div class="kpi-value purple">
           ${trends.avgSleep7d !== null ? `${trends.avgSleep7d} h` : '—'}
         </div>
@@ -101,40 +96,33 @@ export function renderBody(container, router) {
         </div>
       </div>
 
-      <!-- Media Kcal & Macronutrienti -->
-      <div class="kpi-card kpi-card-3d">
-        <div class="kpi-label" style="display: flex; align-items: center; gap: 5px;">
-          ${icon('flame', 13)} <span>Media Kcal & Macro (7gg)</span>
-        </div>
+      <div class="kpi-card">
+        <div class="kpi-label">${icon('flame', 13)} <span>Media Kcal & Macro (7gg)</span></div>
         <div class="kpi-value positive">
           ${trends.avgCalories7d !== null ? `${trends.avgCalories7d} kcal` : '—'}
         </div>
-        <div class="mono" style="font-size: 11px; color: var(--text-primary); font-weight: 600; margin-top: 5px; display: flex; gap: 5px; flex-wrap: wrap;">
-          <span class="badge badge-blue" style="font-size: 10px;">P: ${trends.avgProtein7d ?? '—'}g</span>
-          <span class="badge badge-yellow" style="font-size: 10px;">C: ${trends.avgCarbs7d ?? '—'}g</span>
-          <span class="badge badge-gray" style="font-size: 10px;">G: ${trends.avgFat7d ?? '—'}g</span>
+        <div class="cluster-xs mt-1 mono">
+          <span class="badge badge-blue badge-sm">P: ${trends.avgProtein7d ?? '—'}g</span>
+          <span class="badge badge-yellow badge-sm">C: ${trends.avgCarbs7d ?? '—'}g</span>
+          <span class="badge badge-gray badge-sm">G: ${trends.avgFat7d ?? '—'}g</span>
         </div>
       </div>
 
-      <!-- Poliedro 3D di Recupero & Esercizi Consigliati Oggi (Finestra 2-3gg) -->
-      <div class="kpi-card kpi-card-3d" style="padding: 12px 14px; flex-direction: row; align-items: center; gap: 12px;">
-        <div id="body-recovery-3d-canvas" title="Poliedro 3D di Recupero Muscolare (Three.js) — Clicca su un satellite per registrare" style="width: 108px; height: 88px; border-radius: 10px; background: #18181b; flex-shrink: 0; overflow: hidden; border: 1px solid var(--border-strong);"></div>
-        <div style="min-width: 0; flex: 1;">
-          <div class="kpi-label" style="display: flex; align-items: center; gap: 4px;">
-            ${icon('target', 12)} <span>Target 2-3gg Oggi</span>
-          </div>
-          <div style="display: flex; gap: 4px; flex-wrap: wrap; margin-top: 6px;">
+      <div class="kpi-card body-recovery-card">
+        <div id="body-recovery-3d-canvas" class="body-recovery-canvas" title="Stato Recupero Muscolare — Clicca su un satellite per registrare"></div>
+        <div class="min-w-0 flex-1">
+          <div class="kpi-label">${icon('target', 12)} <span>Target 2-3gg Oggi</span></div>
+          <div class="cluster-xs mt-2">
             ${recommendedTodayCols.length === 0 ? `
-              <span style="font-size: 11.5px; color: var(--success); font-weight: 600;">Tutti i gruppi in recupero attivo</span>
+              <span class="text-xs text-success font-semibold">Tutti i gruppi in recupero attivo</span>
             ` : recommendedTodayCols.slice(0, 4).map(({ col, rec }) => `
               <button
                 type="button"
-                class="badge ${rec.badgeClass} quick-train-recommended-btn"
-                data-col="${col.id}"
-                style="border: none; cursor: pointer; font-size: 10px; padding: 2px 7px;"
-                title="${rec.label} — Clicca per registrare sessione oggi"
+                class="badge ${rec.badgeClass} badge-sm row-click quick-train-recommended-btn"
+                data-col="${esc(col.id)}"
+                title="${esc(rec.label)} — Clicca per registrare sessione oggi"
               >
-                ${col.name} (<span class="mono">${rec.daysSinceLast !== null ? `${rec.daysSinceLast}gg` : 'Nuovo'}</span>)
+                ${esc(col.name)} (<span class="mono">${rec.daysSinceLast !== null ? `${rec.daysSinceLast}gg` : 'Nuovo'}</span>)
               </button>
             `).join('')}
           </div>
@@ -142,81 +130,84 @@ export function renderBody(container, router) {
       </div>
     </div>
 
-    <!-- 2. BARRA COMANDI & SEGMENTED CONTROL (MATRICE DIARIO vs PROGRESSIONI ESERCIZIO) -->
-    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px;">
-      <div class="segmented-tabs">
+    <!-- 2. Barra Comandi & Segmented Control -->
+    <div class="row-between mb-4">
+      <div class="segmented-tabs" role="tablist" aria-label="Viste Body">
         <button
           type="button"
           class="segmented-tab-btn body-view-switch-btn ${activeSubView === 'matrix' ? 'active' : ''}"
           data-view="matrix"
         >
-          ${icon('body', 14)} <span>Matrice Diario Intelligente</span>
+          ${icon('body', 14)}
+          <span>Matrice Diario Intelligente</span>
         </button>
         <button
           type="button"
           class="segmented-tab-btn body-view-switch-btn ${activeSubView === 'progressions' ? 'active' : ''}"
           data-view="progressions"
         >
-          ${icon('reports', 14)} <span>Progressioni & Record per Esercizio</span>
+          ${icon('reports', 14)}
+          <span>Progressioni & Record</span>
         </button>
       </div>
 
-      <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+      <div class="cluster-sm">
         <button type="button" id="body-log-today-btn" class="btn btn-sm btn-primary">
-          + Registra Oggi (Biometria & Workout)
+          ${icon('plus', 13)}
+          <span>Registra Oggi</span>
         </button>
         <button type="button" id="body-brain-analyze-btn" class="btn btn-sm btn-ai">
-          ${icon('sparkles', 14)} <span>Analizza con il Second Brain</span>
+          ${icon('sparkles', 14)}
+          <span>Analizza con Second Brain</span>
         </button>
         <button type="button" id="body-manage-cols-btn" class="btn btn-sm btn-secondary">
-          ${icon('sliders', 14)} <span>Colonne & Varianti</span>
+          ${icon('sliders', 14)}
+          <span>Colonne & Varianti</span>
         </button>
         ${dailyLogs.length === 0 && workoutEntries.length === 0 ? `
-          <button type="button" id="body-seed-demo-btn" class="btn btn-sm btn-secondary" title="Carica 6 giorni di esempio fedeli al tuo quaderno cartaceo">
+          <button type="button" id="body-seed-demo-btn" class="btn btn-sm btn-secondary" title="Carica giorni di esempio">
             Carica Esempio Diario
           </button>
         ` : ''}
       </div>
     </div>
 
-    ${brainInsightReport ? `<div style="margin-bottom: 16px;">${renderBrainInsightBox(brainInsightReport)}</div>` : ''}
+    ${brainInsightReport ? `<div class="mb-4">${renderBrainInsightBox(brainInsightReport)}</div>` : ''}
 
-    <!-- 3. CONTENUTO PRINCIPALE: MATRICE DIARIO OPPURE PROGRESSIONI -->
+    <!-- 3. Contenuto Principale -->
     <div id="body-main-view-container">
       ${activeSubView === 'matrix'
         ? renderMatrixDiaryView(matrixDates, columns, dailyLogs, workoutEntries, recoveryByCol, trends)
         : renderProgressionsView(columns, workoutEntries, trends)}
     </div>
 
-    <!-- Contenitore Modali Body -->
     <div id="body-modal-container"></div>
   `;
 
   bindBodyEvents(container, router, columns);
 }
 
-/**
- * Renderizza il box di analisi generato dal Second Brain
- */
 function renderBrainInsightBox(report) {
   return `
-    <div style="margin-top: 14px; padding: 14px 16px; background: linear-gradient(135deg, #faf5ff 0%, #eff6ff 100%); border: 1px solid #d8b4fe; border-radius: var(--radius);">
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-        <div style="font-weight: 800; font-size: 13px; color: #5b21b6; display: flex; align-items: center; gap: 6px;">
-          <span>🧠</span>
-          <span>Report Cognitivo Second Brain (Correlazione Sonno • Nutrizione • Progressioni)</span>
+    <div class="callout-box callout-ai">
+      <div class="row-between mb-2">
+        <div class="cluster-sm font-semibold text-base text-ai">
+          ${icon('brain', 15)}
+          <span>Report Cognitivo Second Brain (Sonno • Nutrizione • Progressioni)</span>
         </div>
-        <div style="display: flex; gap: 6px;">
-          <button type="button" id="save-body-insight-to-brain-btn" class="btn btn-sm btn-primary" style="font-size: 11px; padding: 3px 10px;">
-            💾 Salva Report nel Second Brain
+        <div class="cluster-sm">
+          <button type="button" id="save-body-insight-to-brain-btn" class="btn btn-sm btn-primary">
+            Salva nel Second Brain
           </button>
-          <button type="button" id="close-body-insight-btn" class="btn btn-sm btn-secondary" style="padding: 2px 8px;">✕</button>
+          <button type="button" id="close-body-insight-btn" class="btn btn-sm btn-secondary btn-icon" aria-label="Chiudi report">${icon('close', 13)}</button>
         </div>
       </div>
-      <div style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--text-main); line-height: 1.55;">
+      <div class="stack-xs">
         ${report.insights.map(line => `
-          <div style="background: rgba(255,255,255,0.85); padding: 6px 10px; border-radius: 6px; border: 1px solid #e9d5ff;">
-            ${line.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/`(.+?)`/g, '<code style="background:#f1f5f9;padding:1px 5px;border-radius:4px;">$1</code>')}
+          <div class="surface-box-white text-sm text-primary">
+            ${line
+              .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+              .replace(/`(.+?)`/g, '<code class="code-inline">$1</code>')}
           </div>
         `).join('')}
       </div>
@@ -224,9 +215,6 @@ function renderBrainInsightBox(report) {
   `;
 }
 
-/**
- * VISTA 1: MATRICE DIARIO INTELLIGENTE (Colonne = Esercizi Base; Righe = Giorni)
- */
 function renderMatrixDiaryView(matrixDates, columns, dailyLogs, workoutEntries, recoveryByCol, trends) {
   const logsByDate = new Map(dailyLogs.map(l => [String(l.date).split('T')[0], l]));
   const entriesByDateCol = new Map();
@@ -239,18 +227,18 @@ function renderMatrixDiaryView(matrixDates, columns, dailyLogs, workoutEntries, 
     (trends.weightMovingAverageSeries || []).map(item => [item.date, item.movingAvg7d])
   );
 
+  const todayIso = new Date().toISOString().split('T')[0];
+
   return `
-    <div class="card" style="padding: 0; overflow: hidden;">
-      <div style="padding: 14px 18px; border-bottom: 1px solid var(--border-default); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; background: var(--surface-sidebar);">
+    <div class="card card-flush">
+      <div class="body-matrix-bar">
         <div>
-          <span style="font-weight: 700; font-size: 14.5px; color: var(--text-primary);">📓 Matrice Diario Quotidiano</span>
-          <span style="font-size: 12.5px; color: var(--text-tertiary); margin-left: 8px;">
-            Clicca su qualsiasi cella per inserire o modificare serie, varianti a parole complete (es. <em>Presa Larga</em>, <em>Singolo Arto</em>) e note RPE.
-          </span>
+          <span class="font-semibold text-md text-primary">Matrice Diario Quotidiano</span>
+          <span class="text-sm text-tertiary"> — Clicca una cella per inserire serie, varianti e note RPE.</span>
         </div>
-        <div style="display: flex; align-items: center; gap: 8px;">
-          <label style="font-size: 12.5px; color: var(--text-tertiary);">Giorni mostrati:</label>
-          <select id="body-days-window-select" class="form-select" style="width: auto; padding: 5px 10px; font-size: 12.5px;">
+        <div class="cluster-sm">
+          <label class="text-sm text-secondary" for="body-days-window-select">Finestra:</label>
+          <select id="body-days-window-select" class="form-select w-auto">
             <option value="7" ${daysWindowLimit === 7 ? 'selected' : ''}>Ultimi 7 giorni</option>
             <option value="14" ${daysWindowLimit === 14 ? 'selected' : ''}>Ultimi 14 giorni</option>
             <option value="30" ${daysWindowLimit === 30 ? 'selected' : ''}>Ultimi 30 giorni</option>
@@ -258,40 +246,29 @@ function renderMatrixDiaryView(matrixDates, columns, dailyLogs, workoutEntries, 
         </div>
       </div>
 
-      <div style="overflow: auto; max-height: 70vh;">
-        <table class="data-table" style="min-width: 1180px; border-collapse: separate; border-spacing: 0;">
+      <div class="body-matrix-scroll">
+        <table class="data-table body-matrix-table">
           <thead>
             <tr>
-              <th style="position: sticky; top: 0; left: 0; z-index: 20; background: var(--surface-subtle); min-width: 115px; border-right: 1px solid var(--border-default); border-bottom: 1px solid var(--border-default);">
-                DATA
-              </th>
-              <th style="position: sticky; top: 0; z-index: 15; background: var(--surface-sidebar); min-width: 78px; text-align: center; border-right: 1px solid var(--border-default); border-bottom: 1px solid var(--border-default);">
-                SONNO
-              </th>
-              <th style="position: sticky; top: 0; z-index: 15; background: var(--surface-sidebar); min-width: 155px; border-right: 1px solid var(--border-default); border-bottom: 1px solid var(--border-default);">
-                KCAL & MACRO
-              </th>
-              <th style="position: sticky; top: 0; z-index: 15; background: var(--surface-sidebar); min-width: 95px; text-align: center; border-right: 2px solid var(--border-strong); border-bottom: 1px solid var(--border-default);">
-                PESO
-              </th>
+              <th class="sticky-corner">DATA</th>
+              <th class="bio-col-sleep">SONNO</th>
+              <th class="bio-col-macro">KCAL & MACRO</th>
+              <th class="bio-col-weight">PESO</th>
               ${columns.map(col => {
                 const rec = recoveryByCol[col.id];
                 return `
-                  <th style="position: sticky; top: 0; z-index: 15; min-width: 148px; vertical-align: top; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); background: #ffffff;">
-                    <div style="display: flex; flex-direction: column; gap: 4px;">
+                  <th class="exercise-col-th">
+                    <div class="stack-xs">
                       <div
                         class="matrix-col-header-link"
-                        data-col="${col.id}"
-                        style="font-weight: 700; font-size: 12px; color: var(--text-main); cursor: pointer; display: flex; align-items: center; justify-content: space-between; text-transform: none; letter-spacing: -0.01em;"
-                        title="Clicca per aprire lo storico e le progressioni di ${col.name}"
+                        data-col="${esc(col.id)}"
+                        title="Apri storico e progressioni di ${esc(col.name)}"
                       >
-                        <span>${col.name}</span>
-                        <span style="color: var(--accent); opacity: 0.8;">↗</span>
+                        <span>${esc(col.name)}</span>
+                        <span class="text-accent">${icon('external', 11)}</span>
                       </div>
                       <div>
-                        <span class="badge ${rec.badgeClass}" style="font-size: 9.5px; font-weight: 600; text-transform: none;">
-                          ${rec.shortBadge}
-                        </span>
+                        <span class="badge ${rec.badgeClass} badge-sm">${esc(rec.shortBadge)}</span>
                       </div>
                     </div>
                   </th>
@@ -302,66 +279,48 @@ function renderMatrixDiaryView(matrixDates, columns, dailyLogs, workoutEntries, 
           <tbody>
             ${matrixDates.map(dateStr => {
               const log = logsByDate.get(dateStr);
-              const isToday = dateStr === new Date().toISOString().split('T')[0];
+              const isToday = dateStr === todayIso;
               const isRest = Boolean(log?.is_rest_day);
               const movAvg = movingAvgByDate.get(dateStr);
 
               return `
-                <tr style="background: ${isToday ? '#f5f3ff' : (isRest ? '#fafafa' : '#ffffff')};">
-                  <!-- Colonna DATA (Sticky Left) -->
+                <tr class="${isToday ? 'is-today-row' : (isRest ? 'is-rest-row' : '')}">
                   <td
-                    class="matrix-bio-cell mono"
+                    class="matrix-bio-cell sticky-date-cell mono"
                     data-date="${dateStr}"
-                    style="position: sticky; left: 0; z-index: 10; background: ${isToday ? '#ede9fe' : '#fafafa'}; font-weight: 600; font-size: 12px; cursor: pointer; border-right: 1px solid var(--border); white-space: nowrap;"
-                    title="Clicca per modificare Biometria, Sonno e Kcal del ${dateStr}"
+                    title="Modifica Biometria, Sonno e Kcal del ${dateStr}"
                   >
                     <div>${formatShortItalianDate(dateStr)}</div>
-                    ${isToday ? `<span class="badge badge-blue" style="font-size: 9px;">OGGI</span>` : ''}
-                    ${isRest ? `<span class="badge badge-gray" style="font-size: 9px;">Riposo</span>` : ''}
+                    ${isToday ? '<span class="badge badge-blue badge-sm mt-1">OGGI</span>' : ''}
+                    ${isRest ? '<span class="badge badge-gray badge-sm mt-1">Riposo</span>' : ''}
                   </td>
 
-                  <!-- Colonna SONNO -->
-                  <td
-                    class="matrix-bio-cell mono"
-                    data-date="${dateStr}"
-                    style="text-align: center; cursor: pointer; border-right: 1px solid var(--border); font-size: 12px;"
-                  >
+                  <td class="matrix-bio-cell text-center mono" data-date="${dateStr}">
                     ${log?.sleep_hours ? `
-                      <span style="font-weight: 600; color: ${Number(log.sleep_hours) >= 7.5 ? 'var(--success)' : 'var(--text-main)'};">
+                      <span class="font-semibold ${Number(log.sleep_hours) >= 7.5 ? 'text-success' : 'text-primary'}">
                         ${log.sleep_hours}h
                       </span>
-                    ` : `<span style="color: #d4d4d8;">—</span>`}
+                    ` : '<span class="text-tertiary">—</span>'}
                   </td>
 
-                  <!-- Colonna NUTRIZIONE (KCAL & MACRO) -->
-                  <td
-                    class="matrix-bio-cell mono"
-                    data-date="${dateStr}"
-                    style="cursor: pointer; border-right: 1px solid var(--border); font-size: 12px;"
-                  >
+                  <td class="matrix-bio-cell mono" data-date="${dateStr}">
                     ${log?.calories_kcal || log?.protein_g ? `
-                      <div style="font-weight: 600; color: var(--text-main);">${log.calories_kcal ? `${log.calories_kcal} kcal` : ''}</div>
+                      <div class="font-semibold text-primary">${log.calories_kcal ? `${log.calories_kcal} kcal` : ''}</div>
                       ${(log.protein_g || log.carbs_g || log.fat_g) ? `
-                        <div style="font-size: 10px; color: var(--text-muted); margin-top: 1px;">
+                        <div class="text-xs text-tertiary">
                           P:${log.protein_g || 0}g • C:${log.carbs_g || 0}g • G:${log.fat_g || 0}g
                         </div>
                       ` : ''}
-                    ` : `<span style="color: #d4d4d8; font-size: 11px;">+ Kcal</span>`}
+                    ` : '<span class="text-xs text-tertiary">+ Kcal</span>'}
                   </td>
 
-                  <!-- Colonna PESO -->
-                  <td
-                    class="matrix-bio-cell mono"
-                    data-date="${dateStr}"
-                    style="text-align: center; cursor: pointer; border-right: 2px solid #d4d4d8; font-size: 12px;"
-                  >
+                  <td class="matrix-bio-cell bio-weight-cell mono" data-date="${dateStr}">
                     ${log?.body_weight_kg ? `
-                      <div style="font-weight: 700; color: var(--text-main);">${Number(log.body_weight_kg).toFixed(1)} kg</div>
-                      ${movAvg ? `<div style="font-size: 9.5px; color: var(--text-muted);">avg7: ${movAvg}</div>` : ''}
-                    ` : `<span style="color: #d4d4d8;">—</span>`}
+                      <div class="font-bold text-primary">${Number(log.body_weight_kg).toFixed(1)} kg</div>
+                      ${movAvg ? `<div class="text-xs text-tertiary">avg7: ${movAvg}</div>` : ''}
+                    ` : '<span class="text-tertiary">—</span>'}
                   </td>
 
-                  <!-- Celle Esercizi della Matrice -->
                   ${columns.map(col => {
                     const entry = entriesByDateCol.get(`${dateStr}::${col.id}`);
                     return renderMatrixWorkoutCell(dateStr, col, entry);
@@ -376,22 +335,15 @@ function renderMatrixDiaryView(matrixDates, columns, dailyLogs, workoutEntries, 
   `;
 }
 
-/**
- * Renderizza una singola cella di allenamento nella Matrice
- * Mostra i numeri compatti + i badge con PAROLE COMPLETE per variante e Singolo Arto
- */
 function renderMatrixWorkoutCell(dateStr, col, entry) {
   if (!entry || !entry.raw_notation) {
     return `
       <td
-        class="matrix-workout-cell"
+        class="matrix-workout-cell is-empty"
         data-date="${dateStr}"
-        data-col="${col.id}"
-        style="cursor: pointer; border-right: 1px solid var(--border); text-align: center; vertical-align: middle; color: #cbd5e1; transition: background 0.12s;"
-        title="Clicca per inserire ${col.name} (${dateStr})"
-      >
-        <span style="font-size: 14px; opacity: 0.45;">+</span>
-      </td>
+        data-col="${esc(col.id)}"
+        title="Inserisci ${esc(col.name)} (${dateStr})"
+      >+</td>
     `;
   }
 
@@ -403,53 +355,42 @@ function renderMatrixWorkoutCell(dateStr, col, entry) {
 
   return `
     <td
-      class="matrix-workout-cell"
+      class="matrix-workout-cell is-filled"
       data-date="${dateStr}"
-      data-col="${col.id}"
-      style="cursor: pointer; border-right: 1px solid var(--border); vertical-align: top; padding: 8px 10px; background: #f0fdf4;"
+      data-col="${esc(col.id)}"
       title="Clicca per modificare o vedere i dettagli completi"
     >
-      <div style="display: flex; flex-direction: column; gap: 5px;">
+      <div class="stack-xs">
         ${blocks.map(b => {
           if (b.type === 'cardio') {
-            return `
-              <div style="font-size: 12px; font-weight: 700; color: #0369a1;">
-                🏃 ${b.display_label}
-              </div>
-            `;
+            return `<div class="text-sm font-semibold text-accent">${esc(b.display_label)}</div>`;
           }
           return `
-            <div style="line-height: 1.35;">
-              <!-- Badge Parole Complete per Variante e Singolo Arto -->
-              <div style="display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 2px;">
-                ${b.variant_name && b.variant_name !== 'Standard' ? `
-                  <span class="badge" style="background: #ede9fe; color: #5b21b6; font-size: 9px; padding: 1px 6px;">
-                    ${b.variant_name}
-                  </span>
-                ` : ''}
-                ${b.unilateral ? `
-                  <span class="badge" style="background: #fef3c7; color: #b45309; font-size: 9px; padding: 1px 6px;">
-                    Singolo Arto
-                  </span>
-                ` : ''}
-              </div>
+            <div>
+              ${((b.variant_name && b.variant_name !== 'Standard') || b.unilateral) ? `
+                <div class="cluster-xs mb-2">
+                  ${b.variant_name && b.variant_name !== 'Standard' ? `
+                    <span class="badge badge-purple badge-sm">${esc(b.variant_name)}</span>
+                  ` : ''}
+                  ${b.unilateral ? `
+                    <span class="badge badge-yellow badge-sm">Singolo Arto</span>
+                  ` : ''}
+                </div>
+              ` : ''}
 
-              <!-- Carico e Serie (JetBrains Mono Tabular) -->
-              <div class="mono" style="font-size: 12px; color: var(--text-main);">
-                ${b.load_kg > 0 ? `<strong style="color: var(--success); font-size: 12.5px;">${b.load_kg}kg</strong>` : ''}
-                <span>(${(b.sets || []).join(',')})</span>
+              <div class="mono text-sm text-primary">
+                ${b.load_kg > 0 ? `<strong class="text-success">${b.load_kg}kg</strong> ` : ''}<span>(${(b.sets || []).join(',')})</span>
               </div>
             </div>
           `;
-        }).join('<div style="border-top: 1px dashed #bbf7d0; margin: 2px 0;"></div>')}
+        }).join('<div class="workout-block-sep"></div>')}
 
-        <!-- Metadati extra (RPE, Recupero, Note) -->
         ${(entry.rpe || entry.rest_seconds || entry.detailed_notes || entry.feeling === 'dolore_fastidio') ? `
-          <div class="mono" style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 2px; font-size: 10px; color: var(--text-muted);">
-            ${entry.rpe ? `<span class="badge badge-gray" style="font-size: 9px; padding: 1px 4px;">RPE ${entry.rpe}</span>` : ''}
+          <div class="cluster-xs mono text-xs text-tertiary">
+            ${entry.rpe ? `<span class="badge badge-gray badge-sm">RPE ${entry.rpe}</span>` : ''}
             ${entry.rest_seconds ? `<span>${entry.rest_seconds}s</span>` : ''}
-            ${feelingMeta && entry.feeling !== 'buono' ? `<span title="${feelingMeta.label}">${feelingMeta.icon}</span>` : ''}
-            ${entry.detailed_notes ? `<span title="${entry.detailed_notes}">📝</span>` : ''}
+            ${feelingMeta && entry.feeling === 'dolore_fastidio' ? `<span class="badge badge-red badge-sm">${feelingMeta.short}</span>` : ''}
+            ${entry.detailed_notes ? `<span class="text-accent" title="${esc(entry.detailed_notes)}">nota</span>` : ''}
           </div>
         ` : ''}
       </div>
@@ -457,13 +398,10 @@ function renderMatrixWorkoutCell(dateStr, col, entry) {
   `;
 }
 
-/**
- * VISTA 2: PROGRESSIONI & ANALISI STORICA PER ESERCIZIO
- */
 function renderProgressionsView(columns, workoutEntries, trends) {
   const activeCol = columns.find(c => c.id === selectedProgressionColumnId) || columns[0];
   if (!activeCol) {
-    return `<div class="card">Nessuna colonna esercizio configurata.</div>`;
+    return `<div class="card empty-state">Nessuna colonna esercizio configurata.</div>`;
   }
 
   const colProg = trends.exerciseProgressions[activeCol.id] || {
@@ -475,7 +413,6 @@ function renderProgressionsView(columns, workoutEntries, trends) {
     history: [],
   };
 
-  // Filtra per variante se selezionata
   const filteredHistory = colProg.history.filter(item => {
     if (selectedProgressionVariant === 'all') return true;
     if (selectedProgressionVariant === 'Singolo Arto') {
@@ -492,91 +429,86 @@ function renderProgressionsView(columns, workoutEntries, trends) {
   );
 
   return `
-    <!-- Selettore Esercizio e Filtro Variante -->
-    <div class="card" style="margin-bottom: 18px;">
-      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
-        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+    <div class="card filter-bar-card">
+      <div class="row-between">
+        <div class="cluster-sm">
           ${columns.map(c => `
             <button
               type="button"
               class="btn btn-sm ${c.id === activeCol.id ? 'btn-primary' : 'btn-secondary'} prog-col-select-btn"
-              data-col="${c.id}"
+              data-col="${esc(c.id)}"
             >
-              ${c.name}
+              ${esc(c.name)}
             </button>
           `).join('')}
         </div>
 
-        <div style="display: flex; align-items: center; gap: 8px;">
-          <label style="font-size: 12px; font-weight: 600;">Filtra Variante:</label>
-          <select id="prog-variant-filter" class="form-select" style="width: auto; font-size: 12px; padding: 5px 10px;">
+        <div class="cluster-sm">
+          <label class="text-sm font-medium text-secondary" for="prog-variant-filter">Variante:</label>
+          <select id="prog-variant-filter" class="form-select w-auto">
             <option value="all" ${selectedProgressionVariant === 'all' ? 'selected' : ''}>Tutte le varianti</option>
-            <option value="Singolo Arto" ${selectedProgressionVariant === 'Singolo Arto' ? 'selected' : ''}>🦿 Solo Singolo Arto</option>
+            <option value="Singolo Arto" ${selectedProgressionVariant === 'Singolo Arto' ? 'selected' : ''}>Solo Singolo Arto</option>
             ${allVariantsUsed.map(v => `
-              <option value="${v}" ${selectedProgressionVariant === v ? 'selected' : ''}>${v}</option>
+              <option value="${esc(v)}" ${selectedProgressionVariant === v ? 'selected' : ''}>${esc(v)}</option>
             `).join('')}
           </select>
         </div>
       </div>
     </div>
 
-    <!-- Personal Records dell'Esercizio Selezionato -->
-    <div class="grid-4" style="margin-bottom: 18px;">
-      <div class="card" style="margin-bottom: 0; padding: 14px;">
-        <div style="font-size: 11px; color: var(--text-muted); font-weight: 700;">🏆 MASSIMO SOVRACCARICO</div>
-        <div style="font-size: 22px; font-weight: 800; color: #16a34a; margin-top: 4px;">${colProg.max_load_kg} kg</div>
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Massimo Sovraccarico</div>
+        <div class="kpi-value positive">${colProg.max_load_kg} kg</div>
       </div>
-      <div class="card" style="margin-bottom: 0; padding: 14px;">
-        <div style="font-size: 11px; color: var(--text-muted); font-weight: 700;">🔥 MIGLIOR SERIE SINGOLA</div>
-        <div style="font-size: 22px; font-weight: 800; color: var(--accent); margin-top: 4px;">${colProg.max_single_set_reps} rep</div>
+      <div class="kpi-card">
+        <div class="kpi-label">Miglior Serie Singola</div>
+        <div class="kpi-value accent">${colProg.max_single_set_reps} rep</div>
       </div>
-      <div class="card" style="margin-bottom: 0; padding: 14px;">
-        <div style="font-size: 11px; color: var(--text-muted); font-weight: 700;">📊 VOLUME MAX SESSIONE</div>
-        <div style="font-size: 22px; font-weight: 800; color: #7c3aed; margin-top: 4px;">${colProg.max_total_reps} rep totali</div>
+      <div class="kpi-card">
+        <div class="kpi-label">Volume Max Sessione</div>
+        <div class="kpi-value purple">${colProg.max_total_reps} rep</div>
       </div>
-      <div class="card" style="margin-bottom: 0; padding: 14px;">
-        <div style="font-size: 11px; color: var(--text-muted); font-weight: 700;">🗓️ SESSIONI REGISTRATE</div>
-        <div style="font-size: 22px; font-weight: 800; color: var(--text-main); margin-top: 4px;">${colProg.sessions_count}</div>
+      <div class="kpi-card">
+        <div class="kpi-label">Sessioni Registrate</div>
+        <div class="kpi-value">${colProg.sessions_count}</div>
       </div>
     </div>
 
-    <!-- Timeline Storica delle Sessioni -->
     <div class="card">
       <div class="card-header">
-        <div class="card-title">📈 Evoluzione Storica • ${activeCol.name} (${filteredHistory.length} sessioni)</div>
+        <div class="card-title">
+          ${icon('activity', 16)}
+          <span>Evoluzione Storica • ${esc(activeCol.name)}</span>
+          <span class="badge badge-gray mono">${filteredHistory.length} sessioni</span>
+        </div>
       </div>
 
       ${filteredHistory.length === 0 ? `
-        <div style="text-align: center; padding: 36px; color: var(--text-muted);">
-          Nessuna sessione registrata per <strong>${activeCol.name}</strong> con il filtro selezionato.
+        <div class="empty-state">
+          Nessuna sessione registrata per <strong>${esc(activeCol.name)}</strong> con il filtro selezionato.
         </div>
       ` : `
-        <div style="display: flex; flex-direction: column; gap: 10px;">
+        <div class="stack-sm">
           ${[...filteredHistory].reverse().map(sess => {
             const fMeta = FEELING_META[sess.feeling] || FEELING_META.buono;
             return `
-              <div class="prog-session-row row-click" data-date="${sess.date}" data-col="${activeCol.id}" title="Clicca per aprire e modificare questa sessione" style="padding: 12px 14px; background: #f8fafc; border: 1px solid var(--border); border-radius: var(--radius); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
-                <div>
-                  <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                    <span style="font-weight: 800; font-size: 13px; color: var(--text-main);">📅 ${formatShortItalianDate(sess.date)} (${sess.date})</span>
-                    ${sess.blocks.map(b => `
-                      <span class="badge badge-blue" style="font-size: 11px;">
-                        ${b.display_label}
-                      </span>
-                    `).join('')}
+              <div class="list-row list-row-interactive prog-session-row" data-date="${sess.date}" data-col="${esc(activeCol.id)}" title="Clicca per aprire e modificare questa sessione">
+                <div class="min-w-0 flex-1">
+                  <div class="cluster-sm">
+                    <span class="font-semibold text-base text-primary mono">${formatShortItalianDate(sess.date)} (${sess.date})</span>
+                    ${sess.blocks.map(b => `<span class="badge badge-blue mono">${esc(b.display_label)}</span>`).join('')}
                   </div>
                   ${sess.detailed_notes ? `
-                    <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">
-                      📝 <em>${sess.detailed_notes}</em>
-                    </div>
+                    <div class="text-sm text-secondary italic mt-1">${esc(sess.detailed_notes)}</div>
                   ` : ''}
                 </div>
 
-                <div style="display: flex; align-items: center; gap: 8px; font-size: 12px;">
-                  <span class="badge badge-gray">${sess.total_sets} serie • ${sess.total_reps} rep tot</span>
-                  ${sess.rpe ? `<span class="badge badge-yellow">RPE ${sess.rpe}</span>` : ''}
-                  ${sess.rest_seconds ? `<span class="badge badge-gray">Recupero ${sess.rest_seconds}s</span>` : ''}
-                  <span class="badge ${fMeta.badge}">${fMeta.icon} ${fMeta.label}</span>
+                <div class="cluster-sm">
+                  <span class="badge badge-gray mono">${sess.total_sets} serie • ${sess.total_reps} rep</span>
+                  ${sess.rpe ? `<span class="badge badge-yellow mono">RPE ${sess.rpe}</span>` : ''}
+                  ${sess.rest_seconds ? `<span class="badge badge-gray mono">${sess.rest_seconds}s</span>` : ''}
+                  <span class="badge ${fMeta.badge}">${fMeta.short}</span>
                 </div>
               </div>
             `;
@@ -587,16 +519,12 @@ function renderProgressionsView(columns, workoutEntries, trends) {
   `;
 }
 
-/**
- * MODAL 1: Inserimento / Modifica Cella d'Allenamento nella Matrice (con Varianti a Parole Complete + Singolo Arto + Dettagli RPE/Recupero)
- */
 export function openWorkoutCellModal(dateStr, col, existingEntry, parentContainer, router) {
   const modalContainer = parentContainer.querySelector('#body-modal-container') || document.body;
   const variants = Array.isArray(col.available_variants) && col.available_variants.length > 0
     ? col.available_variants
     : ['Standard'];
 
-  // Trova l'ultima sessione eseguita su questa colonna per mostrarla come riferimento
   const allColEntries = store.getAll('body_workout_entries')
     .filter(e => e.column_id === col.id && e.date !== dateStr && e.raw_notation)
     .sort((a, b) => String(b.date).localeCompare(String(a.date)));
@@ -605,112 +533,104 @@ export function openWorkoutCellModal(dateStr, col, existingEntry, parentContaine
   const modalHtml = `
     <div class="modal-overlay" id="body-cell-modal-overlay">
       <div class="modal-dialog">
-        <div class="modal-header" style="background: #0f172a; color: #ffffff;">
+        <div class="modal-header">
           <div>
-            <div class="modal-title" style="color: #ffffff;">🏋️ ${col.name} — ${formatShortItalianDate(dateStr)}</div>
-            <div style="font-size: 11px; color: #94a3b8;">
-              ${previousSession ? `Ultima sessione (${previousSession.date}): <strong>${previousSession.raw_notation}</strong>` : 'Prima sessione registrata per questa colonna'}
+            <div class="modal-title">${esc(col.name)} — ${formatShortItalianDate(dateStr)}</div>
+            <div class="modal-subtitle">
+              ${previousSession ? `Ultima sessione (<span class="mono">${previousSession.date}</span>): <strong class="mono text-secondary">${esc(previousSession.raw_notation)}</strong>` : 'Prima sessione registrata per questa colonna'}
             </div>
           </div>
-          <button type="button" class="btn btn-sm btn-secondary" id="close-cell-modal-btn" style="background: rgba(255,255,255,0.1); color: #fff; border: none;">✕</button>
+          <button type="button" class="btn btn-sm btn-secondary btn-icon" id="close-cell-modal-btn" aria-label="Chiudi">${icon('close', 14)}</button>
         </div>
 
         <form id="body-cell-form">
           <div class="modal-body">
-            <!-- Selettore Rapido Variante con Parole Complete + Toggle Singolo Arto -->
-            <div style="margin-bottom: 14px;">
-              <label class="form-label">1. Scegli Variante a Parole Complete (aggiunge alla notazione):</label>
-              <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px;">
+            <div class="mb-3">
+              <label class="form-label">1. Scegli Variante a Parole Complete (aggiunge alla notazione)</label>
+              <div class="cluster-sm mb-2">
                 ${variants.map(v => `
                   <button
                     type="button"
                     class="btn btn-sm btn-secondary variant-chip-btn"
-                    data-variant="${v}"
-                    style="font-size: 11px; padding: 4px 10px;"
+                    data-variant="${esc(v)}"
                   >
-                    ${v}
+                    ${esc(v)}
                   </button>
                 `).join('')}
               </div>
 
-              <label style="display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; color: #b45309; background: #fef3c7; padding: 6px 12px; border-radius: var(--radius); cursor: pointer;">
+              <label class="unilateral-toggle-pill">
                 <input type="checkbox" id="cell-unilateral-toggle" />
-                🦿 Modalità Singolo Arto / Monopodalico
+                <span>Modalità Singolo Arto / Monopodalico</span>
               </label>
             </div>
 
-            <!-- Input Notazione Veloce -->
             <div class="form-group">
-              <label class="form-label">
+              <label class="form-label" for="cell-raw-notation">
                 2. Notazione Serie & Carico *
-                <span style="font-weight: 400; color: var(--text-muted);">
-                  (es. <code>20(10,10,10,10)</code> oppure <code>Presa Larga (15,15)</code> o <code>Singolo Arto 10(12,12,12)</code>)
+                <span class="text-tertiary font-medium">
+                  (es. <code class="code-inline">20(10,10,10,10)</code> oppure <code class="code-inline">Presa Larga (15,15)</code>)
                 </span>
               </label>
               <input
                 type="text"
                 id="cell-raw-notation"
-                class="form-input"
-                style="font-size: 15px; font-family: monospace; font-weight: 700;"
+                class="form-input mono font-bold text-md"
                 placeholder="${col.category === 'cardio' ? 'es. 1h Basket oppure 30 min Plio Jump' : 'es. 20(10,10,10,10) + Presa Larga (15,15)'}"
-                value="${existingEntry?.raw_notation || ''}"
+                value="${esc(existingEntry?.raw_notation || '')}"
               />
             </div>
 
-            <!-- Anteprima Live del Parser -->
-            <div id="cell-live-preview" style="padding: 10px 12px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: var(--radius); margin-bottom: 16px; font-size: 12px; color: #166534;">
+            <div id="cell-live-preview" class="callout-box callout-success mb-3">
               Digita la notazione per vedere l'interpretazione in tempo reale...
             </div>
 
-            <!-- Dettagli Arricchiti (quelli che non entravano nel quaderno cartaceo) -->
-            <div style="background: #f8fafc; border: 1px solid var(--border); border-radius: var(--radius); padding: 12px;">
-              <div style="font-weight: 700; font-size: 12px; color: var(--text-main); margin-bottom: 10px;">
-                ✨ Dettagli Tecnici & Sensazioni (Extra Digitali)
-              </div>
+            <div class="surface-box">
+              <div class="font-semibold text-sm text-primary mb-2">Dettagli Tecnici & Sensazioni</div>
 
               <div class="form-row">
-                <div class="form-group" style="flex: 1;">
-                  <label class="form-label">RPE / Intensità (1-10)</label>
-                  <input type="number" id="cell-rpe" class="form-input" step="0.5" min="1" max="10" placeholder="es. 8.5 (Buffer 1-2)" value="${existingEntry?.rpe || ''}" />
+                <div class="form-group flex-1">
+                  <label class="form-label" for="cell-rpe">RPE / Intensità (1-10)</label>
+                  <input type="number" id="cell-rpe" class="form-input mono" step="0.5" min="1" max="10" placeholder="es. 8.5" value="${existingEntry?.rpe || ''}" />
                 </div>
 
-                <div class="form-group" style="flex: 1;">
-                  <label class="form-label">Recupero tra le serie (sec)</label>
-                  <input type="number" id="cell-rest" class="form-input" step="15" placeholder="es. 120" value="${existingEntry?.rest_seconds || ''}" />
+                <div class="form-group flex-1">
+                  <label class="form-label" for="cell-rest">Recupero tra le serie (sec)</label>
+                  <input type="number" id="cell-rest" class="form-input mono" step="15" placeholder="es. 120" value="${existingEntry?.rest_seconds || ''}" />
                 </div>
 
-                <div class="form-group" style="flex: 1.2;">
-                  <label class="form-label">Sensazione Muscolare</label>
+                <div class="form-group flex-1">
+                  <label class="form-label" for="cell-feeling">Sensazione Muscolare</label>
                   <select id="cell-feeling" class="form-select">
                     ${Object.entries(FEELING_META).map(([k, v]) => `
-                      <option value="${k}" ${(existingEntry?.feeling || 'buono') === k ? 'selected' : ''}>${v.icon} ${v.label}</option>
+                      <option value="${k}" ${(existingEntry?.feeling || 'buono') === k ? 'selected' : ''}>${v.label}</option>
                     `).join('')}
                   </select>
                 </div>
               </div>
 
-              <div class="form-group" style="margin-bottom: 0;">
-                <label class="form-label">Note Tecniche / Controllo / Articolazioni</label>
+              <div class="form-group form-group-last">
+                <label class="form-label" for="cell-notes">Note Tecniche / Controllo / Articolazioni</label>
                 <input
                   type="text"
                   id="cell-notes"
                   class="form-input"
                   placeholder="es. Ottima esplosività, fermo 1s in basso, nessun fastidio..."
-                  value="${existingEntry?.detailed_notes || ''}"
+                  value="${esc(existingEntry?.detailed_notes || '')}"
                 />
               </div>
             </div>
           </div>
 
-          <div class="modal-footer" style="justify-content: space-between;">
+          <div class="modal-footer modal-footer-split">
             <div>
               ${existingEntry ? `
-                <button type="button" id="delete-cell-entry-btn" class="btn btn-danger">🗑️ Svuota Cella</button>
+                <button type="button" id="delete-cell-entry-btn" class="btn btn-danger">${icon('trash', 14)} <span>Svuota Cella</span></button>
               ` : ''}
             </div>
-            <div style="display: flex; gap: 8px;">
+            <div class="cluster-sm">
               <button type="button" class="btn btn-secondary" id="cancel-cell-modal-btn">Annulla</button>
-              <button type="submit" class="btn btn-primary">✓ Salva nella Matrice & Second Brain</button>
+              <button type="submit" class="btn btn-primary">Salva nella Matrice</button>
             </div>
           </div>
         </form>
@@ -722,6 +642,7 @@ export function openWorkoutCellModal(dateStr, col, existingEntry, parentContaine
   div.innerHTML = modalHtml;
   modalContainer.appendChild(div);
 
+  const overlay = div.querySelector('#body-cell-modal-overlay');
   const rawInput = div.querySelector('#cell-raw-notation');
   const previewBox = div.querySelector('#cell-live-preview');
   const uniToggle = div.querySelector('#cell-unilateral-toggle');
@@ -735,13 +656,13 @@ export function openWorkoutCellModal(dateStr, col, existingEntry, parentContaine
     const parsed = parseWorkoutNotation(val, col.category);
     uniToggle.checked = parsed.has_unilateral;
     previewBox.innerHTML = `
-      <div><strong>Interpretazione Parser:</strong> ${parsed.summary_label || val}</div>
-      <div style="font-size: 11px; margin-top: 3px;">
-        Serie totali: <strong>${parsed.total_sets}</strong> •
-        Ripetizioni totali: <strong>${parsed.total_reps}</strong> •
+      <div><strong>Interpretazione Parser:</strong> ${esc(parsed.summary_label || val)}</div>
+      <div class="text-xs mt-1 mono">
+        Serie: <strong>${parsed.total_sets}</strong> •
+        Ripetizioni: <strong>${parsed.total_reps}</strong> •
         Carico max: <strong>${parsed.max_load_kg} kg</strong>
         ${parsed.tonnage_kg > 0 ? ` • Tonnellaggio: <strong>${parsed.tonnage_kg} kg</strong>` : ''}
-        ${parsed.has_unilateral ? ` • <span class="badge badge-yellow" style="font-size:10px;">🦿 Singolo Arto</span>` : ''}
+        ${parsed.has_unilateral ? ' • <span class="badge badge-yellow badge-sm">Singolo Arto</span>' : ''}
       </div>
     `;
   };
@@ -749,7 +670,6 @@ export function openWorkoutCellModal(dateStr, col, existingEntry, parentContaine
   updatePreview();
   rawInput.addEventListener('input', updatePreview);
 
-  // Click su chip variante -> inserisce la variante a parole complete
   div.querySelectorAll('.variant-chip-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const vName = btn.getAttribute('data-variant');
@@ -764,7 +684,6 @@ export function openWorkoutCellModal(dateStr, col, existingEntry, parentContaine
     });
   });
 
-  // Toggle Singolo Arto
   uniToggle.addEventListener('change', () => {
     const cur = rawInput.value.trim();
     if (uniToggle.checked) {
@@ -784,6 +703,13 @@ export function openWorkoutCellModal(dateStr, col, existingEntry, parentContaine
   const closeModal = () => div.remove();
   div.querySelector('#close-cell-modal-btn').addEventListener('click', closeModal);
   div.querySelector('#cancel-cell-modal-btn').addEventListener('click', closeModal);
+
+  let mouseDownOnBackdrop = false;
+  overlay.addEventListener('mousedown', (e) => { mouseDownOnBackdrop = (e.target === overlay); });
+  overlay.addEventListener('mouseup', (e) => {
+    if (mouseDownOnBackdrop && e.target === overlay) closeModal();
+    mouseDownOnBackdrop = false;
+  });
 
   div.querySelector('#delete-cell-entry-btn')?.addEventListener('click', () => {
     store.upsertBodyWorkoutEntry({ date: dateStr, column_id: col.id, raw_notation: '' });
@@ -814,9 +740,6 @@ export function openWorkoutCellModal(dateStr, col, existingEntry, parentContaine
   });
 }
 
-/**
- * MODAL 2: Registrazione Biometria, Sonno, Kcal & Macronutrienti della Giornata
- */
 export function openDailyBioModal(dateStr, parentContainer, router) {
   const modalContainer = parentContainer.querySelector('#body-modal-container') || document.body;
   const existing = store.getAll('body_daily_logs').find(l => l.date === dateStr) || null;
@@ -824,78 +747,73 @@ export function openDailyBioModal(dateStr, parentContainer, router) {
   const modalHtml = `
     <div class="modal-overlay" id="body-bio-modal-overlay">
       <div class="modal-dialog">
-        <div class="modal-header" style="background: #1e293b; color: #ffffff;">
+        <div class="modal-header">
           <div>
-            <div class="modal-title" style="color: #ffffff;">📊 Biometria, Sonno & Nutrizione — ${formatShortItalianDate(dateStr)}</div>
-            <div style="font-size: 11px; color: #94a3b8;">Sincronizzato automaticamente con i Fatti Atomici (Mem0) del Second Brain</div>
+            <div class="modal-title">Biometria, Sonno & Nutrizione — ${formatShortItalianDate(dateStr)}</div>
+            <div class="modal-subtitle">Sincronizzato automaticamente con i Fatti Atomici del Second Brain</div>
           </div>
-          <button type="button" class="btn btn-sm btn-secondary" id="close-bio-modal-btn" style="background: rgba(255,255,255,0.1); color: #fff; border: none;">✕</button>
+          <button type="button" class="btn btn-sm btn-secondary btn-icon" id="close-bio-modal-btn" aria-label="Chiudi">${icon('close', 14)}</button>
         </div>
 
         <form id="body-bio-form">
           <div class="modal-body">
             <div class="form-row">
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Data</label>
-                <input type="date" id="bio-date" class="form-input" value="${dateStr}" required />
+              <div class="form-group flex-1">
+                <label class="form-label" for="bio-date">Data</label>
+                <input type="date" id="bio-date" class="form-input mono" value="${esc(dateStr)}" required />
               </div>
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">⚖️ Peso Corporeo (kg)</label>
-                <input type="number" id="bio-weight" class="form-input" step="0.1" placeholder="es. 75.2" value="${existing?.body_weight_kg || ''}" />
+              <div class="form-group flex-1">
+                <label class="form-label" for="bio-weight">Peso Corporeo (kg)</label>
+                <input type="number" id="bio-weight" class="form-input mono" step="0.1" placeholder="es. 75.2" value="${existing?.body_weight_kg || ''}" />
               </div>
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">😴 Ore di Sonno (h)</label>
-                <input type="number" id="bio-sleep" class="form-input" step="0.25" placeholder="es. 7.5" value="${existing?.sleep_hours || ''}" />
+              <div class="form-group flex-1">
+                <label class="form-label" for="bio-sleep">Ore di Sonno (h)</label>
+                <input type="number" id="bio-sleep" class="form-input mono" step="0.25" placeholder="es. 7.5" value="${existing?.sleep_hours || ''}" />
               </div>
             </div>
 
-            <!-- Sezione Kcal e Macronutrienti -->
-            <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: var(--radius); padding: 12px; margin-bottom: 14px;">
-              <div style="font-weight: 700; font-size: 12px; color: #166534; margin-bottom: 8px;">
-                🍽️ Bilancio Calorico & Macronutrienti Giornalieri
-              </div>
+            <div class="surface-box mb-3">
+              <div class="font-semibold text-sm text-primary mb-2">Bilancio Calorico & Macronutrienti Giornalieri</div>
               <div class="form-row">
-                <div class="form-group" style="flex: 1.2; margin-bottom: 0;">
-                  <label class="form-label">Calorie (kcal)</label>
-                  <input type="number" id="bio-kcal" class="form-input" step="10" placeholder="es. 2500" value="${existing?.calories_kcal || ''}" />
+                <div class="form-group flex-1 form-group-last">
+                  <label class="form-label" for="bio-kcal">Calorie (kcal)</label>
+                  <input type="number" id="bio-kcal" class="form-input mono" step="10" placeholder="es. 2500" value="${existing?.calories_kcal || ''}" />
                 </div>
-                <div class="form-group" style="flex: 1; margin-bottom: 0;">
-                  <label class="form-label">Proteine (g)</label>
-                  <input type="number" id="bio-prot" class="form-input" placeholder="es. 165" value="${existing?.protein_g || ''}" />
+                <div class="form-group flex-1 form-group-last">
+                  <label class="form-label" for="bio-prot">Proteine (g)</label>
+                  <input type="number" id="bio-prot" class="form-input mono" placeholder="es. 165" value="${existing?.protein_g || ''}" />
                 </div>
-                <div class="form-group" style="flex: 1; margin-bottom: 0;">
-                  <label class="form-label">Carboidrati (g)</label>
-                  <input type="number" id="bio-carbs" class="form-input" placeholder="es. 285" value="${existing?.carbs_g || ''}" />
+                <div class="form-group flex-1 form-group-last">
+                  <label class="form-label" for="bio-carbs">Carboidrati (g)</label>
+                  <input type="number" id="bio-carbs" class="form-input mono" placeholder="es. 285" value="${existing?.carbs_g || ''}" />
                 </div>
-                <div class="form-group" style="flex: 1; margin-bottom: 0;">
-                  <label class="form-label">Grassi (g)</label>
-                  <input type="number" id="bio-fat" class="form-input" placeholder="es. 75" value="${existing?.fat_g || ''}" />
+                <div class="form-group flex-1 form-group-last">
+                  <label class="form-label" for="bio-fat">Grassi (g)</label>
+                  <input type="number" id="bio-fat" class="form-input mono" placeholder="es. 75" value="${existing?.fat_g || ''}" />
                 </div>
               </div>
             </div>
 
-            <div class="form-row" style="align-items: center;">
-              <div class="form-group" style="flex: 1;">
-                <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; font-size: 13px;">
-                  <input type="checkbox" id="bio-rest-day" ${existing?.is_rest_day ? 'checked' : ''} />
-                  🛌 Segna come Giorno di Riposo (Rest Day)
-                </label>
-              </div>
+            <div class="form-group">
+              <label class="checkbox-label">
+                <input type="checkbox" id="bio-rest-day" ${existing?.is_rest_day ? 'checked' : ''} />
+                <span>Segna come Giorno di Riposo (Rest Day)</span>
+              </label>
             </div>
 
-            <div class="form-group" style="margin-bottom: 0;">
-              <label class="form-label">Note Generali Giornata / Energia</label>
-              <input type="text" id="bio-notes" class="form-input" placeholder="es. Ottima energia durante il giorno, idratazione 3L..." value="${existing?.general_notes || ''}" />
+            <div class="form-group form-group-last">
+              <label class="form-label" for="bio-notes">Note Generali Giornata / Energia</label>
+              <input type="text" id="bio-notes" class="form-input" placeholder="es. Ottima energia durante il giorno, idratazione 3L..." value="${esc(existing?.general_notes || '')}" />
             </div>
           </div>
 
-          <div class="modal-footer" style="justify-content: space-between; flex-wrap: wrap;">
+          <div class="modal-footer modal-footer-split">
             <div>
-              ${existing ? `<button type="button" class="btn btn-danger" id="delete-bio-log-btn" title="Rimuove peso, sonno e macro di questa data">🗑️ Elimina Log Giornaliero</button>` : ''}
+              ${existing ? `<button type="button" class="btn btn-danger" id="delete-bio-log-btn" title="Rimuove peso, sonno e macro di questa data">${icon('trash', 14)} <span>Elimina Log</span></button>` : ''}
             </div>
-            <div style="display: flex; gap: 8px;">
+            <div class="cluster-sm">
               <button type="button" class="btn btn-secondary" id="cancel-bio-modal-btn">Annulla</button>
-              <button type="submit" class="btn btn-primary">✓ Salva Biometria & Macro</button>
+              <button type="submit" class="btn btn-primary">Salva Biometria & Macro</button>
             </div>
           </div>
         </form>
@@ -907,9 +825,17 @@ export function openDailyBioModal(dateStr, parentContainer, router) {
   div.innerHTML = modalHtml;
   modalContainer.appendChild(div);
 
+  const overlay = div.querySelector('#body-bio-modal-overlay');
   const closeModal = () => div.remove();
   div.querySelector('#close-bio-modal-btn').addEventListener('click', closeModal);
   div.querySelector('#cancel-bio-modal-btn').addEventListener('click', closeModal);
+
+  let mouseDownOnBackdrop = false;
+  overlay.addEventListener('mousedown', (e) => { mouseDownOnBackdrop = (e.target === overlay); });
+  overlay.addEventListener('mouseup', (e) => {
+    if (mouseDownOnBackdrop && e.target === overlay) closeModal();
+    mouseDownOnBackdrop = false;
+  });
 
   div.querySelector('#delete-bio-log-btn')?.addEventListener('click', () => {
     if (!confirm(`Eliminare peso, sonno e macro del ${formatShortItalianDate(dateStr)}?`)) return;
@@ -939,33 +865,30 @@ export function openDailyBioModal(dateStr, parentContainer, router) {
   });
 }
 
-/**
- * MODAL 3: Gestione Colonne Esercizi & Varianti a Parole Complete
- */
 function openManageColumnsModal(parentContainer, router) {
   const modalContainer = parentContainer.querySelector('#body-modal-container') || document.body;
   const columns = store.getBodyColumns();
 
   const modalHtml = `
     <div class="modal-overlay" id="body-cols-modal-overlay">
-      <div class="modal-dialog">
+      <div class="modal-dialog modal-lg">
         <div class="modal-header">
-          <div class="modal-title">⚙️ Gestisci Colonne Esercizi & Varianti</div>
-          <button type="button" class="btn btn-sm btn-secondary" id="close-cols-modal-btn">✕</button>
+          <div class="modal-title">Gestisci Colonne Esercizi & Varianti</div>
+          <button type="button" class="btn btn-sm btn-secondary btn-icon" id="close-cols-modal-btn" aria-label="Chiudi">${icon('close', 14)}</button>
         </div>
 
         <div class="modal-body">
-          <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 12px;">
-            Aggiungi una nuova colonna alla tua Matrice oppure arricchisci le varianti a parole complete dei tuoi esercizi base.
+          <div class="text-sm text-secondary mb-3">
+            Aggiungi una nuova colonna alla tua Matrice oppure personalizza le varianti a parole complete dei tuoi esercizi base.
           </div>
 
-          <form id="add-body-col-form" style="background: #f8fafc; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 16px;">
-            <div style="font-weight: 700; font-size: 12px; margin-bottom: 8px;">+ Nuova Colonna Esercizio</div>
+          <form id="add-body-col-form" class="surface-box mb-4">
+            <div class="font-semibold text-sm mb-2">Nuova Colonna Esercizio</div>
             <div class="form-row">
-              <div style="flex: 1.5;">
+              <div class="flex-2">
                 <input type="text" id="new-col-name" class="form-input" required placeholder="Nome (es. Core / Addome o Military Press)" />
               </div>
-              <div style="flex: 1;">
+              <div class="flex-1">
                 <select id="new-col-cat" class="form-select">
                   <option value="pull">Tirata (Pull)</option>
                   <option value="push">Spinta (Push)</option>
@@ -979,44 +902,47 @@ function openManageColumnsModal(parentContainer, router) {
                 <button type="submit" class="btn btn-primary">Aggiungi</button>
               </div>
             </div>
-            <div style="margin-top: 8px;">
+            <div class="mt-2">
               <input type="text" id="new-col-variants" class="form-input" placeholder="Varianti separate da virgola (es. Standard, L-Sit, Dragon Flag, Plank)" />
             </div>
           </form>
 
-          <div style="display: flex; flex-direction: column; gap: 8px;">
+          <div class="stack-sm">
             ${columns.map((col, idx) => `
-              <div class="body-col-row" data-id="${col.id}" style="padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius);">
-                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
-                  <div style="min-width: 0;">
-                    <div style="font-weight: 700; font-size: 13px;">${col.name} <span class="badge badge-gray" style="font-size:10px;">ogni ${col.target_frequency_days || 3}gg</span></div>
-                    <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">
-                      Varianti: ${(col.available_variants || []).join(', ')}
+              <div class="surface-box-white body-col-row" data-id="${esc(col.id)}">
+                <div class="row-between">
+                  <div class="min-w-0 flex-1">
+                    <div class="cluster-sm">
+                      <span class="font-semibold text-base text-primary">${esc(col.name)}</span>
+                      <span class="badge badge-gray badge-sm mono">ogni ${col.target_frequency_days || 3}gg</span>
+                    </div>
+                    <div class="text-xs text-tertiary mt-1">
+                      Varianti: ${esc((col.available_variants || []).join(', '))}
                     </div>
                   </div>
                   <div class="row-actions">
-                    <button type="button" class="btn btn-sm btn-secondary col-move-btn" data-id="${col.id}" data-dir="-1" title="Sposta su" ${idx === 0 ? 'disabled' : ''}>↑</button>
-                    <button type="button" class="btn btn-sm btn-secondary col-move-btn" data-id="${col.id}" data-dir="1" title="Sposta giù" ${idx === columns.length - 1 ? 'disabled' : ''}>↓</button>
-                    <button type="button" class="btn btn-sm btn-secondary col-edit-btn" data-id="${col.id}" title="Modifica nome, frequenza e varianti">✏️</button>
-                    <button type="button" class="btn btn-sm btn-danger col-archive-btn" data-id="${col.id}" title="Archivia: sparisce dalla matrice, lo storico resta">🗑️</button>
+                    <button type="button" class="btn btn-sm btn-secondary btn-icon col-move-btn" data-id="${esc(col.id)}" data-dir="-1" title="Sposta su" ${idx === 0 ? 'disabled' : ''}>↑</button>
+                    <button type="button" class="btn btn-sm btn-secondary btn-icon col-move-btn" data-id="${esc(col.id)}" data-dir="1" title="Sposta giù" ${idx === columns.length - 1 ? 'disabled' : ''}>↓</button>
+                    <button type="button" class="btn btn-sm btn-secondary btn-icon col-edit-btn" data-id="${esc(col.id)}" title="Modifica nome, frequenza e varianti" aria-label="Modifica">${icon('edit', 13)}</button>
+                    <button type="button" class="btn btn-sm btn-danger btn-icon col-archive-btn" data-id="${esc(col.id)}" title="Archivia colonna" aria-label="Archivia">${icon('trash', 13)}</button>
                   </div>
                 </div>
-                <form class="col-edit-form" data-id="${col.id}" style="display: none; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border);">
+                <form class="col-edit-form mt-3 pt-3 border-top-subtle" data-id="${esc(col.id)}" hidden>
                   <div class="form-row">
-                    <div style="flex: 2;">
+                    <div class="flex-2">
                       <label class="form-label">Nome</label>
-                      <input type="text" class="form-input col-edit-name" required value="${String(col.name || '').replace(/"/g, '&quot;')}" />
+                      <input type="text" class="form-input col-edit-name" required value="${esc(col.name || '')}" />
                     </div>
-                    <div style="flex: 1;">
+                    <div class="flex-1">
                       <label class="form-label">Ogni quanti giorni</label>
-                      <input type="number" class="form-input col-edit-freq" min="1" max="60" value="${col.target_frequency_days || 3}" />
+                      <input type="number" class="form-input mono col-edit-freq" min="1" max="60" value="${col.target_frequency_days || 3}" />
                     </div>
                   </div>
-                  <div style="margin-top: 8px;">
+                  <div class="mt-2">
                     <label class="form-label">Varianti (separate da virgola)</label>
-                    <input type="text" class="form-input col-edit-variants" value="${(col.available_variants || []).join(', ').replace(/"/g, '&quot;')}" />
+                    <input type="text" class="form-input col-edit-variants" value="${esc((col.available_variants || []).join(', '))}" />
                   </div>
-                  <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px;">
+                  <div class="row-end mt-2">
                     <button type="button" class="btn btn-sm btn-secondary col-edit-cancel">Annulla</button>
                     <button type="submit" class="btn btn-sm btn-primary">Salva</button>
                   </div>
@@ -1037,16 +963,24 @@ function openManageColumnsModal(parentContainer, router) {
   div.innerHTML = modalHtml;
   modalContainer.appendChild(div);
 
+  const overlay = div.querySelector('#body-cols-modal-overlay');
   const closeModal = () => div.remove();
   div.querySelector('#close-cols-modal-btn').addEventListener('click', closeModal);
   div.querySelector('#done-cols-modal-btn').addEventListener('click', closeModal);
 
-  // Dopo ogni modifica si riapre la finestra aggiornata e si ridisegna la matrice sotto
+  let mouseDownOnBackdrop = false;
+  overlay.addEventListener('mousedown', (e) => { mouseDownOnBackdrop = (e.target === overlay); });
+  overlay.addEventListener('mouseup', (e) => {
+    if (mouseDownOnBackdrop && e.target === overlay) closeModal();
+    mouseDownOnBackdrop = false;
+  });
+
   const reopen = () => {
     closeModal();
     renderBody(parentContainer, router);
     openManageColumnsModal(parentContainer, router);
   };
+
   div.querySelectorAll('.col-move-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       store.moveBodyColumn(btn.getAttribute('data-id'), parseInt(btn.getAttribute('data-dir'), 10));
@@ -1056,11 +990,11 @@ function openManageColumnsModal(parentContainer, router) {
   div.querySelectorAll('.col-edit-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const form = div.querySelector(`.col-edit-form[data-id="${btn.getAttribute('data-id')}"]`);
-      if (form) form.style.display = form.style.display === 'none' ? 'block' : 'none';
+      if (form) form.hidden = !form.hidden;
     });
   });
   div.querySelectorAll('.col-edit-form').forEach(form => {
-    form.querySelector('.col-edit-cancel').addEventListener('click', () => { form.style.display = 'none'; });
+    form.querySelector('.col-edit-cancel').addEventListener('click', () => { form.hidden = true; });
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       store.updateBodyColumn(form.getAttribute('data-id'), {
@@ -1107,15 +1041,14 @@ function openManageColumnsModal(parentContainer, router) {
 }
 
 function bindBodyEvents(container, router, columns) {
-  attachSpringTiltCards(container);
+  // Dispose previous WebGL instance properly (.dispose, not .destroy)
+  activeBody3DInstance?.dispose?.();
+  activeBody3DInstance = null;
 
-  // Monta il Poliedro 3D di Recupero Muscolare (Three.js)
-  if (activeBody3DInstance?.destroy) {
-    activeBody3DInstance.destroy();
-    activeBody3DInstance = null;
-  }
   const recovery3DCanvas = container.querySelector('#body-recovery-3d-canvas');
-  if (recovery3DCanvas) {
+  const reducedMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+
+  if (recovery3DCanvas && !reducedMotion) {
     const workoutEntries = store.getAll('body_workout_entries');
     const recoveryByCol = {};
     for (const col of columns) {
@@ -1134,9 +1067,10 @@ function bindBodyEvents(container, router, columns) {
         openWorkoutCellModal(todayIso, col, existing, container, router);
       },
     });
+  } else if (recovery3DCanvas) {
+    recovery3DCanvas.innerHTML = `<div class="row-center h-full text-tertiary justify-center">${icon('target', 22)}</div>`;
   }
 
-  // Switch vista Matrice / Progressioni
   container.querySelectorAll('.body-view-switch-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       activeSubView = btn.getAttribute('data-view');
@@ -1144,13 +1078,11 @@ function bindBodyEvents(container, router, columns) {
     });
   });
 
-  // Finestra giorni nella matrice
   container.querySelector('#body-days-window-select')?.addEventListener('change', (e) => {
     daysWindowLimit = parseInt(e.target.value, 10) || 14;
     renderBody(container, router);
   });
 
-  // Clic su cella Biometria (Data, Sonno, Kcal, Peso)
   container.querySelectorAll('.matrix-bio-cell').forEach(cell => {
     cell.addEventListener('click', () => {
       const dateStr = cell.getAttribute('data-date');
@@ -1158,7 +1090,6 @@ function bindBodyEvents(container, router, columns) {
     });
   });
 
-  // Clic su cella Esercizio nella Matrice
   container.querySelectorAll('.matrix-workout-cell').forEach(cell => {
     cell.addEventListener('click', () => {
       const dateStr = cell.getAttribute('data-date');
@@ -1172,7 +1103,6 @@ function bindBodyEvents(container, router, columns) {
     });
   });
 
-  // Clic sull'header di una colonna -> apre la vista Progressioni per quell'esercizio
   container.querySelectorAll('.matrix-col-header-link').forEach(el => {
     el.addEventListener('click', () => {
       selectedProgressionColumnId = el.getAttribute('data-col');
@@ -1181,7 +1111,6 @@ function bindBodyEvents(container, router, columns) {
     });
   });
 
-  // Clic su un esercizio consigliato oggi -> apre direttamente la cella di oggi per quell'esercizio
   container.querySelectorAll('.quick-train-recommended-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const colId = btn.getAttribute('data-col');
@@ -1195,13 +1124,11 @@ function bindBodyEvents(container, router, columns) {
     });
   });
 
-  // Pulsante "+ Registra Oggi"
   container.querySelector('#body-log-today-btn')?.addEventListener('click', () => {
     const todayIso = new Date().toISOString().split('T')[0];
     openDailyBioModal(todayIso, container, router);
   });
 
-  // Pulsante "Analizza Andamento con il Second Brain"
   container.querySelector('#body-brain-analyze-btn')?.addEventListener('click', () => {
     brainInsightReport = analyzeBodyWithSecondBrain();
     renderBody(container, router);
@@ -1221,21 +1148,18 @@ function bindBodyEvents(container, router, columns) {
       sourceType: 'body_log',
       tags: ['body', 'performance', 'biometria'],
     });
-    alert('Report biometrico e di progressione salvato nel Second Brain!');
+    showToast('Report biometrico e di progressione salvato nel Second Brain.', 'success');
   });
 
-  // Gestisci Colonne
   container.querySelector('#body-manage-cols-btn')?.addEventListener('click', () => {
     openManageColumnsModal(container, router);
   });
 
-  // Carica dati dimostrativi ispirati al quaderno cartaceo
   container.querySelector('#body-seed-demo-btn')?.addEventListener('click', () => {
     seedNotebookSampleData();
     renderBody(container, router);
   });
 
-  // Eventi Vista Progressioni
   container.querySelectorAll('.prog-col-select-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       selectedProgressionColumnId = btn.getAttribute('data-col');
@@ -1244,7 +1168,6 @@ function bindBodyEvents(container, router, columns) {
     });
   });
 
-  // Ogni sessione dello storico si apre nella finestra di modifica dell'allenamento
   container.querySelectorAll('.prog-session-row').forEach(row => {
     row.addEventListener('click', () => {
       const dateStr = row.getAttribute('data-date');
@@ -1265,14 +1188,12 @@ function buildMatrixDateRows(dailyLogs, workoutEntries, limitDays = 14) {
   const dateSet = new Set();
   const today = new Date();
 
-  // Aggiunge gli ultimi N giorni fino a oggi
   for (let i = 0; i < limitDays; i++) {
     const d = new Date(today);
     d.setDate(today.getDate() - i);
     dateSet.add(d.toISOString().split('T')[0]);
   }
 
-  // Aggiunge eventuali date con log o allenamenti registrati
   dailyLogs.forEach(l => {
     if (l.date) dateSet.add(String(l.date).split('T')[0]);
   });
@@ -1294,9 +1215,6 @@ function formatShortItalianDate(dateIso = '') {
   return `${dayName} ${dd}/${mm}`;
 }
 
-/**
- * Popola 5 giorni di esempio fedeli al quaderno dell'utente (Pull Up, Dips, Push Up, Affondi, Squat/Sissy, Femo, Stacchi, Basket)
- */
 function seedNotebookSampleData() {
   const today = new Date();
   const getOffsetDate = (daysAgo) => {
@@ -1331,4 +1249,3 @@ function seedNotebookSampleData() {
 
   store.upsertBodyDailyLog({ date: d0, sleep_hours: 7.5, body_weight_kg: 75.1, calories_kcal: 2500, protein_g: 165, carbs_g: 285, fat_g: 75 });
 }
-

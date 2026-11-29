@@ -1,13 +1,19 @@
 // src/modules/dashboard.js
-// Dashboard Operativa: Command Bar Quick-Add (Linear/Raycast style), Bento Grid operativa e Micro-Fisica 3D
+// Vista "Oggi" — macOS Native Productivity Craft:
+// Quick-Add Bar, Sintesi KPI Tabulare, Attività Prioritarie, Prossimi Appuntamenti e Lavori in Corso.
 
 import { store } from '../services/store.js';
 import { formatDate, formatDateTime, formatCurrency } from '../utils/formatters.js';
 import { icon } from '../utils/icons.js';
-import { attachSpringTiltCards } from '../utils/three-scenes.js';
 import { openTodoModal } from './todos.js';
 import { openAppointmentModal } from './calendar.js';
 import { openQuoteManagerModal } from './quote-manager.js';
+
+const esc = (v) => String(v ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;');
 
 export function renderDashboard(container, router) {
   const todos = store.getAll('todos');
@@ -16,33 +22,35 @@ export function renderDashboard(container, router) {
   const clients = store.getAll('clients');
 
   const now = new Date();
-  const todayStr = now.toISOString().split('T')[0];
+  const nowIso = now.toISOString();
+  const todayStr = nowIso.split('T')[0];
 
   // 1. To-do aperti, urgenti e scaduti
   const openTodos = todos.filter(t => !t.is_completed);
   const urgentTodos = openTodos.filter(t => t.priority === 'urgente' || t.priority === 'alta');
-  const overdueTodos = openTodos.filter(t => t.due_date && t.due_date < now.toISOString());
+  const overdueTodos = openTodos.filter(t => t.due_date && t.due_date < nowIso);
 
   // 2. Scadenze e appuntamenti futuri o di oggi
-  const upcomingAppointments = appointments
+  const allUpcomingAppointments = appointments
     .filter(a => a.start_time >= todayStr)
-    .sort((a, b) => new Date(a.start_time) - new Date(b.start_time))
-    .slice(0, 6);
+    .sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
+  const upcomingAppointments = allUpcomingAppointments.slice(0, 6);
 
   // 3. Lavori aperti collegati ai clienti o ai preventivi
-  const openJobs = quotes
+  const allOpenJobs = quotes
     .filter(q => q.status === 'accettato' || q.status === 'inviato')
-    .filter(q => q.work_status !== 'Completato' && q.work_status !== 'Consegnato')
-    .slice(0, 6);
+    .filter(q => q.work_status !== 'Completato' && q.work_status !== 'Consegnato');
+  const openJobs = allOpenJobs.slice(0, 6);
 
   container.innerHTML = `
-    <!-- Command Bar Rapida Aggiunta To-do (Linear / Raycast style) -->
+    <!-- Quick-Add Bar Attività Operativa -->
     <div class="quick-todo-card">
-      <div style="font-weight: 600; font-size: 12.5px; color: var(--text-muted); margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center;">
-        <span style="display: inline-flex; align-items: center; gap: 6px; color: var(--text-main);">
+      <div class="quick-todo-header">
+        <span class="cluster-sm text-primary">
           ${icon('todos', 15)}
-          <span>Aggiungi una cosa da fare</span>
+          <span>Nuova attività rapida</span>
         </span>
+        <span class="text-xs text-tertiary">Invio rapido nella lista operativa</span>
       </div>
 
       <form id="quick-todo-form">
@@ -50,17 +58,16 @@ export function renderDashboard(container, router) {
           <input
             type="text"
             id="quick-todo-title"
-            class="form-input"
-            style="flex: 2; min-width: 220px;"
+            class="form-input flex-3"
             placeholder="Cosa devi fare? (es. Revisionare contratto, deploy produzione, inviare bozza...)"
             required
             autocomplete="off"
           />
-          <select id="quick-todo-client" class="form-select" style="flex: 1; max-width: 210px; min-width: 150px;">
+          <select id="quick-todo-client" class="form-select flex-1 max-w-input" aria-label="Cliente associato">
             <option value="">Nessun cliente</option>
-            ${clients.map(c => `<option value="${c.id}">${c.company_name || `${c.first_name} ${c.last_name}`}</option>`).join('')}
+            ${clients.map(c => `<option value="${esc(c.id)}">${esc(c.company_name || `${c.first_name || ''} ${c.last_name || ''}`.trim())}</option>`).join('')}
           </select>
-          <button type="button" id="quick-todo-toggle-details" class="btn btn-secondary" title="Opzioni avanzate">
+          <button type="button" id="quick-todo-toggle-details" class="btn btn-secondary" aria-expanded="false" aria-controls="quick-todo-details-pane" title="Opzioni avanzate">
             ${icon('sliders', 14)}
             <span>Dettagli</span>
           </button>
@@ -70,13 +77,13 @@ export function renderDashboard(container, router) {
           </button>
         </div>
 
-        <div id="quick-todo-details-pane" class="quick-todo-expandable" style="display: none;">
+        <div id="quick-todo-details-pane" class="quick-todo-expandable" hidden>
           <div>
-            <label class="form-label">Scadenza</label>
+            <label class="form-label" for="quick-todo-due">Scadenza</label>
             <input type="datetime-local" id="quick-todo-due" class="form-input mono" />
           </div>
           <div>
-            <label class="form-label">Priorità</label>
+            <label class="form-label" for="quick-todo-priority">Priorità</label>
             <select id="quick-todo-priority" class="form-select">
               <option value="bassa">Bassa</option>
               <option value="media" selected>Media</option>
@@ -85,60 +92,87 @@ export function renderDashboard(container, router) {
             </select>
           </div>
           <div>
-            <label class="form-label">Compenso autonomo (€)</label>
+            <label class="form-label" for="quick-todo-compensation">Compenso autonomo (€)</label>
             <input type="number" id="quick-todo-compensation" class="form-input mono" placeholder="0.00" step="0.01" />
           </div>
-          <div style="grid-column: 1 / -1;">
-            <label class="form-label">Note</label>
+          <div class="grid-span-full">
+            <label class="form-label" for="quick-todo-notes">Note</label>
             <textarea id="quick-todo-notes" class="form-textarea" rows="2" placeholder="Note operative aggiuntive..."></textarea>
           </div>
         </div>
       </form>
     </div>
 
-    <!-- Bento Grid Operativa Principale -->
-    <div class="grid-2">
+    <!-- Sintesi Giornaliera KPI -->
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">${icon('todos', 13)} <span>Da fare aperte</span></div>
+        <div class="kpi-value">${openTodos.length}</div>
+        <div class="kpi-sub">${urgentTodos.length > 0 ? `${urgentTodos.length} ad alta priorità` : 'Priorità sotto controllo'}</div>
+      </div>
+      <div class="kpi-card ${overdueTodos.length > 0 ? 'kpi-card-negative' : ''}">
+        <div class="kpi-label">${icon('clock', 13)} <span>Scadute</span></div>
+        <div class="kpi-value ${overdueTodos.length > 0 ? 'negative' : ''}">${overdueTodos.length}</div>
+        <div class="kpi-sub">${overdueTodos.length > 0 ? 'Richiedono attenzione immediata' : 'Nessuna scadenza superata'}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">${icon('calendar', 13)} <span>Eventi in arrivo</span></div>
+        <div class="kpi-value accent">${allUpcomingAppointments.length}</div>
+        <div class="kpi-sub">${upcomingAppointments[0] ? formatDateTime(upcomingAppointments[0].start_time) : 'Agenda libera'}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">${icon('quotes', 13)} <span>Lavori attivi</span></div>
+        <div class="kpi-value">${allOpenJobs.length}</div>
+        <div class="kpi-sub">Preventivi inviati o in lavorazione</div>
+      </div>
+    </div>
+
+    <!-- Griglia Operativa Principale -->
+    <div class="grid-2 mb-4">
       <!-- Colonna To-do Operativi -->
-      <div class="card kpi-card-3d">
+      <div class="card card-mb-0">
         <div class="card-header">
-          <div class="card-title" style="display: flex; align-items: center; gap: 8px;">
+          <div class="card-title">
             ${icon('todos', 16)}
             <span>Da fare</span>
             <span class="badge badge-gray mono">${openTodos.length}</span>
           </div>
-          <div style="display: flex; gap: 6px;">
+          <div class="cluster-sm">
             ${overdueTodos.length > 0 ? `<span class="badge badge-red mono">${overdueTodos.length} Scaduti</span>` : ''}
             ${urgentTodos.length > 0 ? `<span class="badge badge-yellow mono">${urgentTodos.length} Urgenti</span>` : ''}
           </div>
         </div>
 
         ${openTodos.length === 0 ? `
-          <div style="text-align: center; padding: 32px 16px; color: var(--text-muted); font-size: 13px;">
+          <div class="empty-state">
             Nessun to-do aperto. Tutto in ordine.
           </div>
         ` : `
-          <div style="display: flex; flex-direction: column; gap: 6px;">
+          <div class="stack-sm">
             ${openTodos.slice(0, 8).map(t => {
               const client = t.client_id ? store.getById('clients', t.client_id) : null;
-              const isOverdue = t.due_date && t.due_date < now.toISOString();
+              const clientLabel = client ? (client.company_name || `${client.first_name || ''} ${client.last_name || ''}`.trim()) : '';
+              const isOverdue = t.due_date && t.due_date < nowIso;
               return `
-                <div class="surface-box" style="display: flex; align-items: center; justify-content: space-between; padding: 9px 11px; gap: 10px;">
-                  <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
-                    <input type="checkbox" data-todo-id="${t.id}" class="dashboard-complete-todo" style="width: 16px; height: 16px; cursor: pointer; accent-color: var(--accent-primary);" />
-                    <div style="min-width: 0;">
-                      <div style="font-weight: 600; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-primary);">${t.title}</div>
-                      <div style="font-size: 11.5px; color: var(--text-tertiary); display: flex; gap: 10px; flex-wrap: wrap; margin-top: 2px;">
-                        ${client ? `<span>${client.company_name || `${client.first_name} ${client.last_name}`}</span>` : ''}
-                        ${t.due_date ? `<span class="mono" style="${isOverdue ? 'color: var(--danger); font-weight: 600;' : ''}">${formatDateTime(t.due_date)}</span>` : ''}
-                        ${t.compensation_amount > 0 ? `<span class="mono" style="color: var(--success); font-weight: 600;">${formatCurrency(t.compensation_amount)}</span>` : ''}
+                <div class="list-row">
+                  <div class="cluster-md min-w-0 flex-1">
+                    <input type="checkbox" data-todo-id="${esc(t.id)}" class="dashboard-complete-todo" aria-label="Completa ${esc(t.title)}" />
+                    <div class="min-w-0 flex-1">
+                      <div class="font-semibold text-base truncate text-primary">${esc(t.title)}</div>
+                      <div class="cluster-md text-xs text-tertiary mt-1">
+                        ${clientLabel ? `<span>${esc(clientLabel)}</span>` : ''}
+                        ${t.due_date ? `<span class="mono ${isOverdue ? 'text-danger font-semibold' : ''}">${formatDateTime(t.due_date)}</span>` : ''}
+                        ${t.compensation_amount > 0 ? `<span class="mono text-success font-semibold">${formatCurrency(t.compensation_amount)}</span>` : ''}
                       </div>
                     </div>
                   </div>
                   <div class="row-actions">
                     <span class="badge ${t.priority === 'urgente' ? 'badge-red' : t.priority === 'alta' ? 'badge-yellow' : 'badge-gray'}">
-                      ${t.priority}
+                      ${esc(t.priority)}
                     </span>
-                    <button type="button" class="btn btn-sm btn-secondary btn-icon dashboard-edit-todo" data-todo-id="${t.id}" title="Modifica">✏️</button>
+                    <button type="button" class="btn btn-sm btn-secondary btn-icon dashboard-edit-todo" data-todo-id="${esc(t.id)}" title="Modifica attività" aria-label="Modifica attività">
+                      ${icon('edit', 13)}
+                    </button>
                   </div>
                 </div>
               `;
@@ -148,35 +182,36 @@ export function renderDashboard(container, router) {
       </div>
 
       <!-- Colonna Appuntamenti e Scadenze Imminenti -->
-      <div class="card kpi-card-3d">
+      <div class="card card-mb-0">
         <div class="card-header">
-          <div class="card-title" style="display: flex; align-items: center; gap: 8px;">
+          <div class="card-title">
             ${icon('calendar', 16)}
             <span>Prossimi appuntamenti</span>
           </div>
-          <button class="btn btn-sm btn-secondary" id="go-to-calendar-btn">Vedi Agenda</button>
+          <button type="button" class="btn btn-sm btn-secondary" id="go-to-calendar-btn">Vedi Agenda</button>
         </div>
 
         ${upcomingAppointments.length === 0 ? `
-          <div style="text-align: center; padding: 32px 16px; color: var(--text-muted); font-size: 13px;">
+          <div class="empty-state">
             Nessun appuntamento o rilascio imminente.
           </div>
         ` : `
-          <div style="display: flex; flex-direction: column; gap: 6px;">
+          <div class="stack-sm">
             ${upcomingAppointments.map(a => {
               const client = a.client_id ? store.getById('clients', a.client_id) : null;
+              const clientLabel = client ? (client.company_name || `${client.first_name || ''} ${client.last_name || ''}`.trim()) : '';
               return `
-                <div class="dashboard-appt-row row-click surface-box-interactive" data-id="${a.id}" title="Clicca per modificare">
-                  <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
-                    <div style="font-weight: 600; font-size: 13.5px; color: var(--text-primary);">${a.title}</div>
+                <div class="dashboard-appt-row surface-box-interactive" data-id="${esc(a.id)}" title="Clicca per modificare">
+                  <div class="row-between-start">
+                    <div class="font-semibold text-base text-primary">${esc(a.title)}</div>
                     <span class="badge ${a.is_shooting || a.activity_type === 'deploy' ? 'badge-blue' : 'badge-gray'}">
-                      ${a.activity_type === 'deploy' ? 'Deploy' : (a.is_shooting ? (a.shooting_type || 'Shooting') : 'Incontro')}
+                      ${esc(a.activity_type === 'deploy' ? 'Deploy' : (a.is_shooting ? (a.shooting_type || 'Shooting') : 'Incontro'))}
                     </span>
                   </div>
-                  <div style="font-size: 11.5px; color: var(--text-tertiary); margin-top: 4px; display: flex; gap: 10px; flex-wrap: wrap;">
+                  <div class="cluster-md text-xs text-tertiary mt-1">
                     <span class="mono">${formatDateTime(a.start_time)}</span>
-                    ${a.location ? `<span>${a.location}</span>` : ''}
-                    ${client ? `<span style="font-weight: 500; color: var(--text-primary);">${client.company_name || `${client.first_name} ${client.last_name}`}</span>` : ''}
+                    ${a.location ? `<span>${esc(a.location)}</span>` : ''}
+                    ${clientLabel ? `<span class="font-medium text-primary">${esc(clientLabel)}</span>` : ''}
                   </div>
                 </div>
               `;
@@ -187,37 +222,36 @@ export function renderDashboard(container, router) {
     </div>
 
     <!-- Lavori Aperti Collegati ai Clienti -->
-    <div class="card">
+    <div class="card card-mb-0">
       <div class="card-header">
-        <div class="card-title" style="display: flex; align-items: center; gap: 8px;">
+        <div class="card-title">
           ${icon('quotes', 16)}
           <span>Lavori in corso</span>
           <span class="badge badge-gray mono">${openJobs.length}</span>
         </div>
-        <button class="btn btn-sm btn-secondary" id="go-to-quotes-btn">Vedi Preventivi</button>
+        <button type="button" class="btn btn-sm btn-secondary" id="go-to-quotes-btn">Vedi Preventivi</button>
       </div>
 
       ${openJobs.length === 0 ? `
-        <div style="text-align: center; padding: 20px; color: var(--text-muted); font-size: 13px;">
+        <div class="empty-state empty-state-compact">
           Nessun lavoro attualmente in lavorazione.
         </div>
       ` : `
         <div class="grid-3">
           ${openJobs.map(q => {
             const client = q.client_id ? store.getById('clients', q.client_id) : null;
+            const clientLabel = client ? (client.company_name || `${client.first_name || ''} ${client.last_name || ''}`.trim()) : 'Cliente manuale';
             return `
-              <div class="dashboard-job-card row-click surface-box-interactive" data-id="${q.id}" title="Clicca per aprire pagamenti e lavori" style="padding: 12px 14px;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                  <span class="mono" style="font-size: 11px; font-weight: 600; color: var(--accent-primary);">#${q.quote_number}</span>
-                  <span class="badge badge-blue">${q.work_status || 'In corso'}</span>
+              <div class="dashboard-job-card surface-box-interactive stack-xs" data-id="${esc(q.id)}" title="Apri gestione pagamenti e stato lavori">
+                <div class="row-between">
+                  <span class="mono text-xs font-semibold text-accent">#${esc(q.quote_number)}</span>
+                  <span class="badge badge-blue">${esc(q.work_status || 'In corso')}</span>
                 </div>
-                <div style="font-weight: 600; font-size: 13.75px; margin-bottom: 4px; color: var(--text-primary);">${q.title}</div>
-                <div style="font-size: 12px; color: var(--text-secondary); margin-bottom: 6px;">
-                  ${client ? (client.company_name || `${client.first_name} ${client.last_name}`) : 'Cliente manuale'}
-                </div>
+                <div class="font-semibold text-base text-primary">${esc(q.title)}</div>
+                <div class="text-sm text-secondary">${esc(clientLabel)}</div>
                 ${q.expected_delivery ? `
-                  <div style="font-size: 11px; color: var(--text-tertiary);">
-                    Consegna prevista: <strong class="mono">${formatDate(q.expected_delivery)}</strong>
+                  <div class="text-xs text-tertiary mt-1">
+                    Consegna prevista: <strong class="mono text-secondary">${formatDate(q.expected_delivery)}</strong>
                   </div>
                 ` : ''}
               </div>
@@ -228,15 +262,13 @@ export function renderDashboard(container, router) {
     </div>
   `;
 
-  attachSpringTiltCards(container);
-
-  // Event Listeners
+  // Toggle dettagli quick-add
   const toggleDetailsBtn = container.querySelector('#quick-todo-toggle-details');
   const detailsPane = container.querySelector('#quick-todo-details-pane');
   if (toggleDetailsBtn && detailsPane) {
     toggleDetailsBtn.addEventListener('click', () => {
-      const isHidden = detailsPane.style.display === 'none';
-      detailsPane.style.display = isHidden ? 'grid' : 'none';
+      detailsPane.hidden = !detailsPane.hidden;
+      toggleDetailsBtn.setAttribute('aria-expanded', String(!detailsPane.hidden));
     });
   }
 
@@ -272,7 +304,7 @@ export function renderDashboard(container, router) {
       titleInput.value = '';
       compInput.value = '';
       notesInput.value = '';
-      if (detailsPane) detailsPane.style.display = 'none';
+      if (detailsPane) detailsPane.hidden = true;
 
       renderDashboard(container, router);
     });
@@ -290,7 +322,7 @@ export function renderDashboard(container, router) {
     });
   });
 
-  // Modifica rapida dei to-do, appuntamenti e lavori: si apre il dettaglio senza cambiare pagina
+  // Modifica rapida dei to-do, appuntamenti e lavori senza cambiare vista
   container.querySelectorAll('.dashboard-edit-todo').forEach(btn => {
     btn.addEventListener('click', () => {
       const todo = store.getById('todos', btn.getAttribute('data-todo-id'));
@@ -310,9 +342,6 @@ export function renderDashboard(container, router) {
   });
 
   // Navigazione pulsanti
-  const calBtn = container.querySelector('#go-to-calendar-btn');
-  if (calBtn) calBtn.addEventListener('click', () => router.navigate('calendar'));
-
-  const quotesBtn = container.querySelector('#go-to-quotes-btn');
-  if (quotesBtn) quotesBtn.addEventListener('click', () => router.navigate('quotes'));
+  container.querySelector('#go-to-calendar-btn')?.addEventListener('click', () => router.navigate('calendar'));
+  container.querySelector('#go-to-quotes-btn')?.addEventListener('click', () => router.navigate('quotes'));
 }

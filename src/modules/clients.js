@@ -1,20 +1,24 @@
 // src/modules/clients.js
-// Gestione anagrafica Clienti (persone/aziende) e Scheda Cliente Completa
+// Gestione Anagrafica Clienti e Scheda Cliente Master-Detail (macOS Native Productivity Craft)
 
 import { store } from '../services/store.js';
 import { formatCurrency, formatDate, formatDateTime, formatMonthYear } from '../utils/formatters.js';
-import { calculateQuoteTotals, calculatePaymentBalance } from '../utils/calculations.js';
 import { openTodoModal } from './todos.js';
 import { openAppointmentModal } from './calendar.js';
 import { openQuoteEditorModal, openPdfChoiceModal } from './quotes.js';
 import { openQuoteManagerModal } from './quote-manager.js';
 import { openAiModal } from './ai-assistant.js';
 import { icon } from '../utils/icons.js';
-import { attachSpringTiltCards } from '../utils/three-scenes.js';
 
 let activeClientId = null;
 let clientSearchQuery = '';
 let activeClientTab = 'all'; // 'all' | 'todos' | 'tech' | 'billing' | 'events'
+
+const esc = (v) => String(v ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;');
 
 export function renderClients(container, router) {
   if (activeClientId) {
@@ -22,8 +26,14 @@ export function renderClients(container, router) {
     return;
   }
 
-  router?.setBack?.(null); // siamo nell'elenco: nessuna sottovista aperta
+  router?.setBack?.(null);
   const clients = store.getAll('clients');
+
+  // Preserve search focus across live keystrokes
+  const activeEl = document.activeElement;
+  const restoreSearchFocus = activeEl?.id === 'clients-search-input';
+  const selStart = restoreSearchFocus ? activeEl.selectionStart : null;
+  const selEnd = restoreSearchFocus ? activeEl.selectionEnd : null;
 
   const filtered = clients.filter(c => {
     if (!clientSearchQuery) return true;
@@ -36,59 +46,72 @@ export function renderClients(container, router) {
   });
 
   container.innerHTML = `
-    <div class="card" style="margin-bottom: 20px; padding: 14px 18px;">
+    <div class="card filter-bar-card">
       <div class="filter-toolbar">
-        <div class="filter-toolbar-left" style="max-width: 420px;">
+        <div class="filter-toolbar-left">
           <input
-            type="text"
+            type="search"
             id="clients-search-input"
-            class="form-input"
+            class="form-input max-w-search"
             placeholder="Cerca per nome, azienda, P.IVA, email..."
-            value="${clientSearchQuery}"
+            value="${esc(clientSearchQuery)}"
+            aria-label="Cerca clienti"
           />
+          <span class="text-xs text-tertiary mono">${filtered.length} ${filtered.length === 1 ? 'cliente' : 'clienti'}</span>
         </div>
-        <button id="new-client-btn" class="btn btn-primary">
-          + Nuovo Cliente
+        <button type="button" id="new-client-btn" class="btn btn-primary">
+          ${icon('plus', 14)}
+          <span>Nuovo Cliente</span>
         </button>
       </div>
     </div>
 
     ${filtered.length === 0 ? `
-      <div class="card" style="text-align: center; padding: 40px; color: var(--text-muted);">
-        Nessun cliente registrato. Inizia creandone uno!
+      <div class="card empty-state">
+        ${clientSearchQuery ? 'Nessun cliente corrisponde ai criteri di ricerca.' : 'Nessun cliente registrato. Inizia creandone uno.'}
       </div>
     ` : `
       <div class="grid-3">
         ${filtered.map(c => {
           const isCompany = c.type === 'company';
-          const title = isCompany ? (c.company_name || 'Azienda senza nome') : `${c.first_name || ''} ${c.last_name || ''}`.trim() || 'Senza nome';
-          const sub = isCompany && c.contact_person ? `Ref: ${c.contact_person}` : (!isCompany && c.company_name ? c.company_name : '');
+          const title = isCompany
+            ? (c.company_name || 'Azienda senza nome')
+            : (`${c.first_name || ''} ${c.last_name || ''}`.trim() || 'Senza nome');
+          const sub = isCompany && c.contact_person
+            ? `Ref: ${c.contact_person}`
+            : (!isCompany && c.company_name ? c.company_name : '');
 
           return `
-            <div class="card client-card kpi-card-3d" data-id="${c.id}" style="cursor: pointer; margin-bottom: 0;">
-              <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 8px;">
-                <span class="badge ${isCompany ? 'badge-blue' : 'badge-gray'}">
-                  ${isCompany ? icon('building', 12) : icon('user', 12)}
-                  <span>${isCompany ? 'Azienda' : 'Persona'}</span>
-                </span>
-                <div style="display: flex; gap: 4px;">
-                  <button class="btn btn-sm btn-secondary client-quick-edit-btn" data-id="${c.id}" title="Modifica">${icon('edit', 13)}</button>
-                  <button class="btn btn-sm btn-danger client-quick-trash-btn" data-id="${c.id}" title="Sposta nel cestino">🗑️</button>
+            <div class="card client-card" data-id="${esc(c.id)}">
+              <div>
+                <div class="row-between-start mb-2">
+                  <span class="badge ${isCompany ? 'badge-blue' : 'badge-gray'}">
+                    ${isCompany ? icon('building', 12) : icon('user', 12)}
+                    <span>${isCompany ? 'Azienda' : 'Persona'}</span>
+                  </span>
+                  <div class="row-actions">
+                    <button type="button" class="btn btn-sm btn-secondary btn-icon client-quick-edit-btn" data-id="${esc(c.id)}" title="Modifica cliente" aria-label="Modifica cliente">
+                      ${icon('edit', 13)}
+                    </button>
+                    <button type="button" class="btn btn-sm btn-danger btn-icon client-quick-trash-btn" data-id="${esc(c.id)}" title="Sposta nel cestino" aria-label="Sposta nel cestino">
+                      ${icon('trash', 13)}
+                    </button>
+                  </div>
+                </div>
+
+                <div class="font-semibold text-md text-primary">${esc(title)}</div>
+                ${sub ? `<div class="text-sm text-secondary mt-1">${esc(sub)}</div>` : ''}
+
+                <div class="stack-xs text-sm text-tertiary mt-2">
+                  ${c.email ? `<div class="truncate">${esc(c.email)}</div>` : ''}
+                  ${c.phone ? `<div class="mono">${esc(c.phone)}</div>` : ''}
+                  ${c.city ? `<div>${esc(c.city)}</div>` : ''}
                 </div>
               </div>
 
-              <div style="font-weight: 600; font-size: 15px; letter-spacing: -0.015em; margin-bottom: 2px; color: var(--text-main);">${title}</div>
-              ${sub ? `<div style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">${sub}</div>` : ''}
-
-              <div style="font-size: 12px; color: var(--text-muted); display: flex; flex-direction: column; gap: 4px; margin-top: 8px;">
-                ${c.email ? `<div>${c.email}</div>` : ''}
-                ${c.phone ? `<div class="mono">${c.phone}</div>` : ''}
-                ${c.city ? `<div>${c.city}</div>` : ''}
-              </div>
-
               ${c.tags && c.tags.length > 0 ? `
-                <div style="display: flex; gap: 4px; flex-wrap: wrap; margin-top: 10px;">
-                  ${c.tags.map(t => `<span class="badge badge-gray" style="font-size: 10px;">${t}</span>`).join('')}
+                <div class="cluster-xs mt-3 pt-3 border-top-subtle">
+                  ${c.tags.map(t => `<span class="badge badge-gray badge-sm">${esc(t)}</span>`).join('')}
                 </div>
               ` : ''}
             </div>
@@ -100,8 +123,15 @@ export function renderClients(container, router) {
     <div id="client-modal-container"></div>
   `;
 
-  // Search input
-  container.querySelector('#clients-search-input')?.addEventListener('input', (e) => {
+  const searchInput = container.querySelector('#clients-search-input');
+  if (restoreSearchFocus && searchInput) {
+    searchInput.focus();
+    if (selStart !== null && selEnd !== null) {
+      try { searchInput.setSelectionRange(selStart, selEnd); } catch (_) { /* ignore */ }
+    }
+  }
+
+  searchInput?.addEventListener('input', (e) => {
     clientSearchQuery = e.target.value;
     renderClients(container, router);
   });
@@ -143,12 +173,10 @@ export function renderClients(container, router) {
   container.querySelector('#new-client-btn')?.addEventListener('click', () => {
     openClientModal(null, container, router);
   });
-
-  attachSpringTiltCards(container);
 }
 
 /**
- * Scheda Dettagliata Cliente (il centro operativo)
+ * Scheda Dettagliata Cliente (Master-Detail Operativo)
  */
 function renderClientProfile(container, clientId, router) {
   const profile = store.getClientFullProfile(clientId);
@@ -160,7 +188,9 @@ function renderClientProfile(container, clientId, router) {
 
   const { client, todos, appointments, quotes, payments, maintenance_contracts = [], activeMRR = 0 } = profile;
   const isCompany = client.type === 'company';
-  const displayName = isCompany ? (client.company_name || 'Azienda') : `${client.first_name || ''} ${client.last_name || ''}`.trim() || 'Cliente';
+  const displayName = isCompany
+    ? (client.company_name || 'Azienda')
+    : (`${client.first_name || ''} ${client.last_name || ''}`.trim() || 'Cliente');
 
   // Calcolo finanziario totale cliente
   let totalAgreed = 0;
@@ -172,7 +202,6 @@ function renderClientProfile(container, clientId, router) {
     }
   });
 
-  // Somma to-do autonomi
   todos.forEach(t => {
     if (t.compensation_mode === 'autonomous' || t.compensation_mode === 'extra') {
       totalAgreed += Number(t.compensation_amount) || 0;
@@ -200,171 +229,188 @@ function renderClientProfile(container, clientId, router) {
     else groupedTodos[m].pending.push(t);
   });
 
+  const showTopRow = activeClientTab === 'all' || activeClientTab === 'tech' || activeClientTab === 'billing';
+  const showTechCard = activeClientTab === 'all' || activeClientTab === 'tech';
+  const showBillingCard = activeClientTab === 'all' || activeClientTab === 'billing';
+  const showOpsGrid = activeClientTab !== 'tech';
+  const showTodosCard = activeClientTab === 'all' || activeClientTab === 'todos';
+  const showEventsCard = activeClientTab === 'all' || activeClientTab === 'events';
+
   container.innerHTML = `
-    <!-- Intestazione Scheda Cliente + Striscia KPI in JetBrains Mono -->
-    <div class="card" style="margin-bottom: 16px;">
-      <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 16px;">
-        <div>
-          <button id="back-to-clients-btn" class="btn btn-sm btn-secondary" style="margin-bottom: 10px;">
-            ${icon('arrowLeft', 14)}
-            <span>Clienti</span>
-          </button>
-          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-            <h2 style="font-size: 20px; font-weight: 700; letter-spacing: -0.02em;">${displayName}</h2>
-            <span class="badge ${isCompany ? 'badge-blue' : 'badge-gray'}">${isCompany ? 'Azienda' : 'Privato'}</span>
-            ${client.staging_url ? `<a href="${client.staging_url}" target="_blank" rel="noopener" class="badge badge-gray" style="text-decoration:none;">Staging ↗</a>` : ''}
-            ${client.production_url ? `<a href="${client.production_url}" target="_blank" rel="noopener" class="badge badge-blue" style="text-decoration:none;">Produzione ↗</a>` : ''}
+    <!-- Intestazione Scheda Cliente + Sintesi Economica Tabulare -->
+    <div class="card">
+      <div class="row-between-start">
+        <div class="min-w-0 flex-1">
+          <div class="mb-2">
+            <button type="button" id="back-to-clients-btn" class="btn btn-sm btn-secondary">
+              ${icon('arrowLeft', 14)}
+              <span>Clienti</span>
+            </button>
           </div>
-          <div style="font-size: 12px; color: var(--text-muted); margin-top: 6px; display: flex; gap: 14px; flex-wrap: wrap;">
-            ${client.contact_person ? `<span>Ref: <strong>${client.contact_person}</strong></span>` : ''}
-            ${client.email ? `<span>${client.email}</span>` : ''}
-            ${client.phone ? `<span class="mono">${client.phone}</span>` : ''}
-            ${client.address ? `<span>${client.address}, ${client.postal_code || ''} ${client.city || ''}</span>` : ''}
-            ${client.vat_number ? `<span class="mono">P.IVA: ${client.vat_number}</span>` : ''}
-            ${client.fiscal_code ? `<span class="mono">C.F.: ${client.fiscal_code}</span>` : ''}
-            ${client.sdi_code ? `<span class="mono">SDI: ${client.sdi_code}</span>` : ''}
+          <div class="cluster-sm">
+            <h2 class="text-lg font-bold text-primary">${esc(displayName)}</h2>
+            <span class="badge ${isCompany ? 'badge-blue' : 'badge-gray'}">${isCompany ? 'Azienda' : 'Privato'}</span>
+            ${client.staging_url ? `<a href="${esc(client.staging_url)}" target="_blank" rel="noopener" class="badge badge-gray">Staging ${icon('external', 11)}</a>` : ''}
+            ${client.production_url ? `<a href="${esc(client.production_url)}" target="_blank" rel="noopener" class="badge badge-blue">Produzione ${icon('external', 11)}</a>` : ''}
+          </div>
+          <div class="client-meta-strip">
+            ${client.contact_person ? `<span>Ref: <strong class="text-secondary">${esc(client.contact_person)}</strong></span>` : ''}
+            ${client.email ? `<span>${esc(client.email)}</span>` : ''}
+            ${client.phone ? `<span class="mono">${esc(client.phone)}</span>` : ''}
+            ${client.address ? `<span>${esc(client.address)}${client.postal_code || client.city ? `, ${esc(client.postal_code || '')} ${esc(client.city || '')}` : ''}</span>` : ''}
+            ${client.vat_number ? `<span class="mono">P.IVA: ${esc(client.vat_number)}</span>` : ''}
+            ${client.fiscal_code ? `<span class="mono">C.F.: ${esc(client.fiscal_code)}</span>` : ''}
+            ${client.sdi_code ? `<span class="mono">SDI: ${esc(client.sdi_code)}</span>` : ''}
           </div>
         </div>
 
-        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-          <button id="client-ai-btn" class="btn btn-sm btn-ai">
+        <div class="cluster-sm">
+          <button type="button" id="client-ai-btn" class="btn btn-sm btn-ai">
             ${icon('sparkles', 14)}
             <span>Chiedi all'IA</span>
           </button>
-          <button id="client-edit-profile-btn" class="btn btn-sm btn-secondary">
+          <button type="button" id="client-edit-profile-btn" class="btn btn-sm btn-secondary">
             ${icon('edit', 14)}
             <span>Modifica</span>
           </button>
-          <button id="client-trash-btn" class="btn btn-sm btn-danger">
+          <button type="button" id="client-trash-btn" class="btn btn-sm btn-danger">
             ${icon('trash', 14)}
             <span>Cestina</span>
           </button>
         </div>
       </div>
 
-      <!-- Scheda Sintesi Economica Cliente (JetBrains Mono Tabular) -->
-      <div class="kpi-grid" style="margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border-default); margin-bottom: 0;">
-        <div class="kpi-card kpi-card-3d" style="background: var(--surface-sidebar); padding: 12px 14px;">
+      <div class="kpi-grid mt-4 pt-3 border-top-subtle mb-0">
+        <div class="kpi-card kpi-card-subtle">
           <div class="kpi-label">Totale Concordato</div>
-          <div class="kpi-value" style="font-size: 19px;">${formatCurrency(totalAgreed)}</div>
+          <div class="kpi-value kpi-value-sm">${formatCurrency(totalAgreed)}</div>
         </div>
-        <div class="kpi-card kpi-card-3d" style="background: var(--surface-sidebar); padding: 12px 14px;">
+        <div class="kpi-card kpi-card-subtle">
           <div class="kpi-label">Incassato Effettivo</div>
-          <div class="kpi-value positive" style="font-size: 19px;">${formatCurrency(totalPaid)}</div>
+          <div class="kpi-value kpi-value-sm positive">${formatCurrency(totalPaid)}</div>
         </div>
-        <div class="kpi-card kpi-card-3d" style="background: var(--surface-sidebar); padding: 12px 14px;">
+        <div class="kpi-card kpi-card-subtle">
           <div class="kpi-label">Residuo da Incassare</div>
-          <div class="kpi-value ${residualClient > 0 ? 'negative' : ''}" style="font-size: 19px;">${formatCurrency(residualClient)}</div>
+          <div class="kpi-value kpi-value-sm ${residualClient > 0 ? 'negative' : ''}">${formatCurrency(residualClient)}</div>
         </div>
-        <div class="kpi-card kpi-card-3d" style="background: var(--status-success-bg); border-color: var(--status-success-bd); padding: 12px 14px;">
-          <div class="kpi-label" style="color: var(--status-success-fg);">Canone Ricorrente (MRR)</div>
-          <div class="kpi-value" style="font-size: 19px; color: var(--status-success-fg);">${formatCurrency(activeMRR)}/mese</div>
+        <div class="kpi-card kpi-card-highlight">
+          <div class="kpi-label">Canone Ricorrente (MRR)</div>
+          <div class="kpi-value kpi-value-sm">${formatCurrency(activeMRR)}/mese</div>
         </div>
       </div>
     </div>
 
-    <!-- Segmented Control (Tab a Pillola per navigare senza caos) -->
-    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 16px;">
-      <div class="segmented-tabs">
+    <!-- Segmented Control -->
+    <div class="row-between mb-4">
+      <div class="segmented-tabs" role="tablist" aria-label="Sezioni scheda cliente">
         <button type="button" class="segmented-tab-btn client-tab-btn ${activeClientTab === 'all' ? 'active' : ''}" data-client-tab="all">
           Vista Completa
         </button>
         <button type="button" class="segmented-tab-btn client-tab-btn ${activeClientTab === 'todos' ? 'active' : ''}" data-client-tab="todos">
-          Attività & To-do <span class="badge badge-gray mono" style="padding:0 5px;font-size:10px;">${todos.length}</span>
+          Attività & To-do <span class="badge badge-gray badge-sm mono">${todos.length}</span>
         </button>
         <button type="button" class="segmented-tab-btn client-tab-btn ${activeClientTab === 'tech' ? 'active' : ''}" data-client-tab="tech">
           Ambienti & GitHub
         </button>
         <button type="button" class="segmented-tab-btn client-tab-btn ${activeClientTab === 'billing' ? 'active' : ''}" data-client-tab="billing">
-          Preventivi & Canoni MRR <span class="badge badge-gray mono" style="padding:0 5px;font-size:10px;">${quotes.length + maintenance_contracts.length}</span>
+          Preventivi & Canoni MRR <span class="badge badge-gray badge-sm mono">${quotes.length + maintenance_contracts.length}</span>
         </button>
         <button type="button" class="segmented-tab-btn client-tab-btn ${activeClientTab === 'events' ? 'active' : ''}" data-client-tab="events">
-          Agenda & Rilasci <span class="badge badge-gray mono" style="padding:0 5px;font-size:10px;">${appointments.length}</span>
+          Agenda & Rilasci <span class="badge badge-gray badge-sm mono">${appointments.length}</span>
         </button>
       </div>
     </div>
 
     <!-- Ambienti, Git & Manutenzioni -->
-    <div class="grid-2" style="margin-bottom: 18px; display: ${(activeClientTab === 'all' || activeClientTab === 'tech' || activeClientTab === 'billing') ? 'grid' : 'none'};">
+    <div class="${activeClientTab === 'all' ? 'grid-2' : 'stack-lg'} mb-4" ${showTopRow ? '' : 'hidden'}>
       <!-- Ambienti Dev & GitHub -->
-      <div class="card" style="margin-bottom: 0; display: ${(activeClientTab === 'all' || activeClientTab === 'tech') ? 'block' : 'none'};">
+      <div class="card card-mb-0" ${showTechCard ? '' : 'hidden'}>
         <div class="card-header">
           <div class="card-title">${icon('git', 15)} <span>Ambienti & Repository Git</span></div>
-          <button id="edit-tech-btn" class="btn btn-sm btn-secondary">Modifica</button>
+          <button type="button" id="edit-tech-btn" class="btn btn-sm btn-secondary">Modifica</button>
         </div>
 
-        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px;">
+        <div class="cluster-sm mb-3">
           ${client.staging_url ? `
-            <a href="${client.staging_url}" target="_blank" rel="noopener" class="btn btn-sm btn-secondary" style="display: inline-flex; align-items: center; gap: 4px;">
-              🌐 Apri Staging ↗
+            <a href="${esc(client.staging_url)}" target="_blank" rel="noopener" class="btn btn-sm btn-secondary">
+              <span>Apri Staging</span>
+              ${icon('external', 12)}
             </a>
-          ` : '<span style="font-size: 12px; color: var(--text-muted);">Nessun URL Staging</span>'}
-          
+          ` : '<span class="text-sm text-tertiary">Nessun URL Staging</span>'}
+
           ${client.production_url ? `
-            <a href="${client.production_url}" target="_blank" rel="noopener" class="btn btn-sm btn-primary" style="display: inline-flex; align-items: center; gap: 4px;">
-              🚀 Apri Produzione ↗
+            <a href="${esc(client.production_url)}" target="_blank" rel="noopener" class="btn btn-sm btn-primary">
+              <span>Apri Produzione</span>
+              ${icon('external', 12)}
             </a>
-          ` : '<span style="font-size: 12px; color: var(--text-muted);">Nessun URL Produzione</span>'}
+          ` : '<span class="text-sm text-tertiary">Nessun URL Produzione</span>'}
         </div>
 
         ${client.stack ? `
-          <div style="margin-bottom: 12px;">
-            <div style="font-size: 11px; font-weight: 700; color: var(--text-muted); margin-bottom: 4px;">STACK TECNOLOGICO</div>
-            <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-              ${client.stack.split(',').map(s => `<span class="badge badge-blue" style="font-size: 11px;">${s.trim()}</span>`).join('')}
+          <div class="mb-3">
+            <div class="section-h section-h-first">Stack Tecnologico</div>
+            <div class="cluster-xs">
+              ${client.stack.split(',').map(s => `<span class="badge badge-blue">${esc(s.trim())}</span>`).join('')}
             </div>
           </div>
         ` : ''}
 
         ${client.infra_notes ? `
-          <div style="font-size: 12px; background: #f8fafc; padding: 8px; border-radius: var(--radius); border: 1px solid var(--border); margin-bottom: 12px;">
-            <strong>Infrastruttura:</strong> ${client.infra_notes}
+          <div class="surface-box text-sm text-secondary mb-3">
+            <strong class="text-primary">Infrastruttura:</strong> ${esc(client.infra_notes)}
           </div>
         ` : ''}
 
         <!-- GitHub Live Widget -->
-        <div id="github-widget-container" style="background: #f8fafc; border: 1px solid var(--border); border-radius: var(--radius); padding: 10px;">
+        <div id="github-widget-container" class="surface-box">
           ${client.github_repo ? `
-            <div id="github-widget-content" data-repo="${client.github_repo}">
-              <div style="font-size: 11px; color: var(--text-muted);">Caricamento commits GitHub...</div>
+            <div id="github-widget-content" data-repo="${esc(client.github_repo)}">
+              <div class="text-xs text-tertiary">Caricamento commits GitHub...</div>
             </div>
           ` : `
-            <div style="font-size: 12px; color: var(--text-muted); text-align: center; padding: 6px;">
-              Nessun repository GitHub collegato. Aggiungi il repository (es. <code>utente/progetto</code>) per visualizzare commits e PR aperte.
+            <div class="text-sm text-tertiary text-center">
+              Nessun repository GitHub collegato. Aggiungi il repository (es. <code class="mono">owner/repo</code>) per visualizzare commit e PR aperte.
             </div>
           `}
         </div>
       </div>
 
       <!-- Canoni di Manutenzione Ricorrenti (MRR) -->
-      <div class="card" style="margin-bottom: 0; display: ${(activeClientTab === 'all' || activeClientTab === 'billing') ? 'block' : 'none'};">
+      <div class="card card-mb-0" ${showBillingCard ? '' : 'hidden'}>
         <div class="card-header">
-          <div class="card-title">Canoni di Manutenzione & SLA (<span class="mono">${maintenance_contracts.length}</span>)</div>
-          <button id="add-contract-btn" class="btn btn-sm btn-primary">+ Aggiungi Canone</button>
+          <div class="card-title">
+            <span>Canoni di Manutenzione & SLA</span>
+            <span class="badge badge-gray mono">${maintenance_contracts.length}</span>
+          </div>
+          <button type="button" id="add-contract-btn" class="btn btn-sm btn-primary">${icon('plus', 13)} <span>Aggiungi Canone</span></button>
         </div>
 
         ${maintenance_contracts.length === 0 ? `
-          <div style="text-align: center; padding: 24px; color: var(--text-muted); font-size: 13px;">
-            Nessun canone di manutenzione o SLA registrato.<br>
-            <span style="font-size: 11px;">Aggiungi un canone per tracciare il fatturato ricorrente mensile (MRR).</span>
+          <div class="empty-state empty-state-compact">
+            Nessun canone di manutenzione o SLA registrato.<br />
+            <span class="text-xs text-tertiary">Aggiungi un canone per tracciare il fatturato ricorrente mensile (MRR).</span>
           </div>
         ` : `
-          <div style="display: flex; flex-direction: column; gap: 8px;">
+          <div class="stack-sm">
             ${maintenance_contracts.map((c, idx) => `
-              <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px; background: #fafafa; border: 1px solid var(--border); border-radius: var(--radius);">
-                <div>
-                  <div style="font-weight: 600; font-size: 13px;">${c.title || 'Canone Manutenzione'}</div>
-                  <div style="font-size: 11px; color: var(--text-muted);">
-                    <span class="mono" style="font-weight: 600; color: var(--text-main);">${formatCurrency(c.amount)}</span> / ${c.frequency === 'annual' ? 'anno' : (c.frequency === 'quarterly' ? 'trimestre' : 'mese')}
-                    ${c.billing_day ? ` • Fatturazione il <span class="mono">${c.billing_day}</span> del mese` : ''}
+              <div class="list-row list-row-subtle">
+                <div class="min-w-0 flex-1">
+                  <div class="font-semibold text-base text-primary">${esc(c.title || 'Canone Manutenzione')}</div>
+                  <div class="text-xs text-tertiary mt-1">
+                    <span class="mono font-semibold text-primary">${formatCurrency(c.amount)}</span> / ${c.frequency === 'annual' ? 'anno' : (c.frequency === 'quarterly' ? 'trimestre' : 'mese')}
+                    ${c.billing_day ? ` • Fatturazione il <span class="mono">${esc(c.billing_day)}</span> del mese` : ''}
                   </div>
                 </div>
                 <div class="row-actions">
-                  <button type="button" class="badge ${c.status === 'active' ? 'badge-green' : 'badge-gray'} toggle-contract-btn" data-index="${idx}" title="${c.status === 'active' ? 'Clicca per mettere in pausa' : 'Clicca per riattivare'}" style="cursor: pointer; border: none;">
+                  <button type="button" class="badge ${c.status === 'active' ? 'badge-green' : 'badge-gray'} toggle-contract-btn row-click" data-index="${idx}" title="${c.status === 'active' ? 'Clicca per mettere in pausa' : 'Clicca per riattivare'}">
                     ${c.status === 'active' ? 'Attivo' : 'In pausa'}
                   </button>
-                  <button class="btn btn-sm btn-secondary edit-contract-btn" data-index="${idx}" title="Modifica canone">✏️</button>
-                  <button class="btn btn-sm btn-danger delete-contract-btn" data-index="${idx}" title="Elimina canone">🗑️</button>
+                  <button type="button" class="btn btn-sm btn-secondary btn-icon edit-contract-btn" data-index="${idx}" title="Modifica canone" aria-label="Modifica canone">
+                    ${icon('edit', 13)}
+                  </button>
+                  <button type="button" class="btn btn-sm btn-danger btn-icon delete-contract-btn" data-index="${idx}" title="Elimina canone" aria-label="Elimina canone">
+                    ${icon('trash', 13)}
+                  </button>
                 </div>
               </div>
             `).join('')}
@@ -374,92 +420,109 @@ function renderClientProfile(container, clientId, router) {
     </div>
 
     <!-- Griglia Operativa Cliente -->
-    <div class="${activeClientTab === 'all' ? 'grid-2' : ''}" style="display: ${activeClientTab === 'tech' ? 'none' : (activeClientTab === 'all' ? 'grid' : 'block')};">
+    <div class="${activeClientTab === 'all' ? 'grid-2' : 'stack-lg'}" ${showOpsGrid ? '' : 'hidden'}>
       <!-- Colonna To-do del Cliente raggruppati per Mese -->
-      <div class="card" style="display: ${(activeClientTab === 'all' || activeClientTab === 'todos') ? 'block' : 'none'};">
+      <div class="card card-mb-0" ${showTodosCard ? '' : 'hidden'}>
         <div class="card-header">
-          <div class="card-title">${icon('todos', 15)} <span>To-do & Lavori del Cliente (<span class="mono">${todos.length}</span>)</span></div>
-          <button id="client-add-todo-btn" class="btn btn-sm btn-primary">+ Aggiungi To-do</button>
+          <div class="card-title">
+            ${icon('todos', 15)}
+            <span>To-do & Lavori del Cliente</span>
+            <span class="badge badge-gray mono">${todos.length}</span>
+          </div>
+          <button type="button" id="client-add-todo-btn" class="btn btn-sm btn-primary">${icon('plus', 13)} <span>Aggiungi To-do</span></button>
         </div>
 
         ${Object.keys(groupedTodos).length === 0 ? `
-          <div style="text-align: center; padding: 30px; color: var(--text-muted);">
+          <div class="empty-state">
             Nessun to-do registrato per questo cliente.
           </div>
-        ` : Object.entries(groupedTodos).map(([month, group]) => `
-          <div style="margin-bottom: 18px; border-bottom: 1px solid var(--border); padding-bottom: 12px;">
-            <div style="font-size: 12px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 8px;">${month}</div>
+        ` : `
+          <div class="stack-lg">
+            ${Object.entries(groupedTodos).map(([month, group]) => `
+              <div>
+                <div class="section-h section-h-first">${esc(month)}</div>
 
-            <!-- Da fare -->
-            ${group.pending.length > 0 ? `
-              <div style="display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px;">
-                ${group.pending.map(t => `
-                  <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 9px 11px; background: #ffffff; border: 1px solid var(--border); border-radius: var(--radius);">
-                    <input type="checkbox" class="client-todo-check" data-id="${t.id}" title="Segna come fatto" style="width: 17px; height: 17px; flex-shrink: 0; cursor: pointer;" />
-                    <div style="min-width: 0; flex: 1;">
-                      <div style="font-weight: 600; font-size: 13px;">${t.title}</div>
-                      <div style="font-size: 11px; color: var(--text-muted);">
-                        ${t.due_date ? `Scadenza: <span class="mono">${formatDateTime(t.due_date)}</span> • ` : ''}
-                        ${t.compensation_amount > 0 ? `Compenso: <span class="mono" style="font-weight:600;color:var(--text-main);">${formatCurrency(t.compensation_amount)}</span>` : ''}
+                ${group.pending.length > 0 ? `
+                  <div class="stack-sm mb-2">
+                    ${group.pending.map(t => `
+                      <div class="list-row">
+                        <div class="cluster-md min-w-0 flex-1">
+                          <input type="checkbox" class="client-todo-check" data-id="${esc(t.id)}" title="Segna come fatto" aria-label="Segna come fatto" />
+                          <div class="min-w-0 flex-1">
+                            <div class="font-semibold text-base text-primary">${esc(t.title)}</div>
+                            <div class="text-xs text-tertiary mt-1">
+                              ${t.due_date ? `Scadenza: <span class="mono">${formatDateTime(t.due_date)}</span> ` : ''}
+                              ${t.compensation_amount > 0 ? `• Compenso: <span class="mono font-semibold text-primary">${formatCurrency(t.compensation_amount)}</span>` : ''}
+                            </div>
+                          </div>
+                        </div>
+                        <div class="row-actions">
+                          <span class="badge ${t.priority === 'urgente' ? 'badge-red' : (t.priority === 'alta' ? 'badge-yellow' : 'badge-gray')}">${esc(t.priority)}</span>
+                          <button type="button" class="btn btn-sm btn-secondary btn-icon client-todo-edit" data-id="${esc(t.id)}" title="Modifica" aria-label="Modifica">${icon('edit', 13)}</button>
+                          <button type="button" class="btn btn-sm btn-danger btn-icon client-todo-trash" data-id="${esc(t.id)}" title="Sposta nel cestino" aria-label="Sposta nel cestino">${icon('trash', 13)}</button>
+                        </div>
                       </div>
-                    </div>
-                    <div class="row-actions">
-                      <span class="badge ${t.priority === 'urgente' ? 'badge-red' : 'badge-gray'}">${t.priority}</span>
-                      <button class="btn btn-sm btn-secondary client-todo-edit" data-id="${t.id}" title="Modifica">✏️</button>
-                      <button class="btn btn-sm btn-danger client-todo-trash" data-id="${t.id}" title="Sposta nel cestino">🗑️</button>
-                    </div>
+                    `).join('')}
                   </div>
-                `).join('')}
-              </div>
-            ` : '<div style="font-size: 11px; color: var(--text-muted); margin-bottom: 8px;">Nessuna attività pendente</div>'}
+                ` : '<div class="text-xs text-tertiary mb-2">Nessuna attività pendente</div>'}
 
-            <!-- Fatti -->
-            ${group.completed.length > 0 ? `
-              <div style="display: flex; flex-direction: column; gap: 6px;">
-                ${group.completed.map(t => `
-                  <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 11px; background: #fafafa; border: 1px solid var(--border); border-radius: var(--radius); opacity: 0.8;">
-                    <input type="checkbox" class="client-todo-check" data-id="${t.id}" checked title="Riapri" style="width: 17px; height: 17px; flex-shrink: 0; cursor: pointer;" />
-                    <div style="font-weight: 500; font-size: 13px; text-decoration: line-through; flex: 1; min-width: 0;">${t.title}</div>
-                    <div class="row-actions">
-                      <span class="badge badge-green">Fatto</span>
-                      <button class="btn btn-sm btn-secondary client-todo-edit" data-id="${t.id}" title="Modifica">✏️</button>
-                      <button class="btn btn-sm btn-danger client-todo-trash" data-id="${t.id}" title="Sposta nel cestino">🗑️</button>
-                    </div>
+                ${group.completed.length > 0 ? `
+                  <div class="stack-sm">
+                    ${group.completed.map(t => `
+                      <div class="list-row list-row-completed">
+                        <div class="cluster-md min-w-0 flex-1">
+                          <input type="checkbox" class="client-todo-check" data-id="${esc(t.id)}" checked title="Riapri" aria-label="Riapri attività" />
+                          <div class="font-medium text-base line-through truncate flex-1">${esc(t.title)}</div>
+                        </div>
+                        <div class="row-actions">
+                          <span class="badge badge-green">Fatto</span>
+                          <button type="button" class="btn btn-sm btn-secondary btn-icon client-todo-edit" data-id="${esc(t.id)}" title="Modifica" aria-label="Modifica">${icon('edit', 13)}</button>
+                          <button type="button" class="btn btn-sm btn-danger btn-icon client-todo-trash" data-id="${esc(t.id)}" title="Sposta nel cestino" aria-label="Sposta nel cestino">${icon('trash', 13)}</button>
+                        </div>
+                      </div>
+                    `).join('')}
                   </div>
-                `).join('')}
+                ` : ''}
               </div>
-            ` : ''}
+            `).join('')}
           </div>
-        `).join('')}
+        `}
       </div>
 
-      <!-- Colonna Preventivi & Appuntamenti/Shooting -->
-      <div>
+      <!-- Colonna Preventivi & Appuntamenti -->
+      <div class="stack-lg">
         <!-- Preventivi del Cliente -->
-        <div class="card" style="margin-bottom: 20px; display: ${(activeClientTab === 'all' || activeClientTab === 'billing') ? 'block' : 'none'};">
+        <div class="card card-mb-0" ${showBillingCard ? '' : 'hidden'}>
           <div class="card-header">
-            <div class="card-title">${icon('quotes', 15)} <span>Preventivi (<span class="mono">${quotes.length}</span>)</span></div>
-            <button id="client-create-quote-btn" class="btn btn-sm btn-primary">+ Nuovo Preventivo</button>
+            <div class="card-title">
+              ${icon('quotes', 15)}
+              <span>Preventivi</span>
+              <span class="badge badge-gray mono">${quotes.length}</span>
+            </div>
+            <button type="button" id="client-create-quote-btn" class="btn btn-sm btn-primary">${icon('plus', 13)} <span>Nuovo Preventivo</span></button>
           </div>
 
           ${quotes.length === 0 ? `
-            <div style="text-align: center; padding: 20px; color: var(--text-muted);">
+            <div class="empty-state empty-state-compact">
               Nessun preventivo creato.
             </div>
           ` : `
-            <div style="display: flex; flex-direction: column; gap: 8px;">
+            <div class="stack-sm">
               ${quotes.map(q => `
-                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px; background: #fafafa; border: 1px solid var(--border); border-radius: var(--radius);">
-                  <div style="min-width: 0;">
-                    <div style="font-weight: 600;"><span class="mono">N. ${q.quote_number}</span> - ${q.title} <span class="badge badge-blue">${q.status}</span></div>
-                    <div style="font-size: 11px; color: var(--text-muted);">
-                      Data: <span class="mono">${formatDate(q.issue_date)}</span> • Totale: <strong class="mono" style="color:var(--text-main);">${formatCurrency(q.agreed_total || 0)}</strong>
+                <div class="list-row list-row-subtle">
+                  <div class="min-w-0 flex-1">
+                    <div class="cluster-sm">
+                      <span class="font-semibold text-base text-primary"><span class="mono text-accent">N. ${esc(q.quote_number)}</span> — ${esc(q.title)}</span>
+                      <span class="badge ${q.status === 'accettato' ? 'badge-green' : (q.status === 'rifiutato' ? 'badge-red' : 'badge-blue')}">${esc(q.status)}</span>
+                    </div>
+                    <div class="text-xs text-tertiary mt-1">
+                      Data: <span class="mono">${formatDate(q.issue_date)}</span> • Totale: <strong class="mono text-primary">${formatCurrency(q.agreed_total || 0)}</strong>
                     </div>
                   </div>
                   <div class="row-actions">
-                    <button class="btn btn-sm btn-primary client-quote-manage" data-id="${q.id}" title="Pagamenti e lavori del preventivo">💼 Gestisci</button>
-                    <button class="btn btn-sm btn-secondary client-quote-edit" data-id="${q.id}" title="Modifica preventivo">✏️ Modifica</button>
-                    <button class="btn btn-sm btn-secondary client-quote-pdf" data-id="${q.id}" title="Stampa o salva PDF">📄 PDF</button>
+                    <button type="button" class="btn btn-sm btn-primary client-quote-manage" data-id="${esc(q.id)}" title="Pagamenti e lavori del preventivo">Gestisci</button>
+                    <button type="button" class="btn btn-sm btn-secondary btn-icon client-quote-edit" data-id="${esc(q.id)}" title="Modifica preventivo" aria-label="Modifica preventivo">${icon('edit', 13)}</button>
+                    <button type="button" class="btn btn-sm btn-secondary client-quote-pdf" data-id="${esc(q.id)}" title="Stampa o salva PDF">PDF</button>
                   </div>
                 </div>
               `).join('')}
@@ -468,18 +531,22 @@ function renderClientProfile(container, clientId, router) {
         </div>
 
         <!-- Appuntamenti, Rilasci & Scadenze -->
-        <div class="card" style="display: ${(activeClientTab === 'all' || activeClientTab === 'events') ? 'block' : 'none'};">
+        <div class="card card-mb-0" ${showEventsCard ? '' : 'hidden'}>
           <div class="card-header">
-            <div class="card-title">${icon('calendar', 15)} <span>Appuntamenti, Rilasci & Scadenze (<span class="mono">${appointments.length}</span>)</span></div>
-            <button id="client-add-appt-btn" class="btn btn-sm btn-primary">+ Nuovo Evento</button>
+            <div class="card-title">
+              ${icon('calendar', 15)}
+              <span>Appuntamenti, Rilasci & Scadenze</span>
+              <span class="badge badge-gray mono">${appointments.length}</span>
+            </div>
+            <button type="button" id="client-add-appt-btn" class="btn btn-sm btn-primary">${icon('plus', 13)} <span>Nuovo Evento</span></button>
           </div>
 
           ${appointments.length === 0 ? `
-            <div style="text-align: center; padding: 20px; color: var(--text-muted);">
+            <div class="empty-state empty-state-compact">
               Nessun evento in agenda.
             </div>
           ` : `
-            <div style="display: flex; flex-direction: column; gap: 8px;">
+            <div class="stack-sm">
               ${appointments.map(a => {
                 let badgeHtml = '<span class="badge badge-gray">Incontro</span>';
                 if (a.activity_type === 'deploy') badgeHtml = '<span class="badge badge-blue">Deploy</span>';
@@ -489,13 +556,13 @@ function renderClientProfile(container, clientId, router) {
                 else if (a.is_shooting) badgeHtml = '<span class="badge badge-blue">Shooting</span>';
 
                 return `
-                  <div class="client-appt-row row-click" data-id="${a.id}" title="Clicca per modificare" style="padding: 10px 12px; background: #fafafa; border: 1px solid var(--border); border-radius: var(--radius);">
-                    <div style="display: flex; justify-content: space-between;">
-                      <div style="font-weight: 600;">${a.title}</div>
+                  <div class="client-appt-row surface-box-interactive" data-id="${esc(a.id)}" title="Clicca per modificare">
+                    <div class="row-between">
+                      <div class="font-semibold text-base text-primary">${esc(a.title)}</div>
                       ${badgeHtml}
                     </div>
-                    <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">
-                      <span class="mono">${formatDateTime(a.start_time)}</span> ${a.location ? `• ${a.location}` : ''}
+                    <div class="text-xs text-tertiary mt-1">
+                      <span class="mono">${formatDateTime(a.start_time)}</span> ${a.location ? `• ${esc(a.location)}` : ''}
                     </div>
                   </div>
                 `;
@@ -509,15 +576,13 @@ function renderClientProfile(container, clientId, router) {
     <div id="client-modal-container"></div>
   `;
 
-  // Listener per Segmented Control (Tab)
+  // Segmented Control (Tab)
   container.querySelectorAll('.client-tab-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       activeClientTab = btn.getAttribute('data-client-tab') || 'all';
       renderClientProfile(container, clientId, router);
     });
   });
-
-  attachSpringTiltCards(container);
 
   // Caricamento asincrono GitHub Widget
   const ghWidgetContent = container.querySelector('#github-widget-content');
@@ -601,7 +666,7 @@ function renderClientProfile(container, clientId, router) {
     });
   });
 
-  // Appuntamenti: clic per modificare, pulsante per crearne uno
+  // Appuntamenti
   container.querySelectorAll('.client-appt-row').forEach(row => {
     row.addEventListener('click', () => {
       const appt = store.getById('appointments', row.getAttribute('data-id'));
@@ -612,7 +677,7 @@ function renderClientProfile(container, clientId, router) {
     openAppointmentModal({ client_id: clientId, title: '' }, container, router);
   });
 
-  // Torna alla lista (anche dal pulsante "Indietro" in alto)
+  // Torna alla lista
   const backToList = () => {
     activeClientId = null;
     renderClients(container, router);
@@ -662,134 +727,135 @@ export function openClientModal(client, parentContainer, router) {
       <div class="modal-dialog modal-lg">
         <div class="modal-header">
           <div class="modal-title">${isEdit ? 'Modifica Cliente' : 'Nuovo Cliente'}</div>
-          <button type="button" class="btn btn-sm btn-secondary" id="close-client-modal-btn">✕</button>
+          <button type="button" class="btn btn-sm btn-secondary btn-icon" id="close-client-modal-btn" aria-label="Chiudi">${icon('close', 14)}</button>
         </div>
 
         <form id="client-modal-form">
           <div class="modal-body">
             <div class="form-row">
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Tipologia Cliente *</label>
+              <div class="form-group flex-1">
+                <label class="form-label" for="c-type">Tipologia Cliente *</label>
                 <select id="c-type" class="form-select">
                   <option value="company" ${client?.type === 'company' ? 'selected' : ''}>Azienda / Società</option>
                   <option value="person" ${client?.type === 'person' ? 'selected' : ''}>Persona Fisica / Privato</option>
                 </select>
               </div>
 
-              <div class="form-group" style="flex: 2;">
-                <label class="form-label" id="c-company-label">Ragione Sociale</label>
-                <input type="text" id="c-company-name" class="form-input" value="${client?.company_name || ''}" placeholder="Nome Azienda o Studio" />
+              <div class="form-group flex-2">
+                <label class="form-label" id="c-company-label" for="c-company-name">Ragione Sociale</label>
+                <input type="text" id="c-company-name" class="form-input" value="${esc(client?.company_name || '')}" placeholder="Nome Azienda o Studio" />
               </div>
             </div>
 
             <div class="form-row">
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Nome</label>
-                <input type="text" id="c-first-name" class="form-input" value="${client?.first_name || ''}" placeholder="Mario" />
+              <div class="form-group flex-1">
+                <label class="form-label" for="c-first-name">Nome</label>
+                <input type="text" id="c-first-name" class="form-input" value="${esc(client?.first_name || '')}" placeholder="Mario" />
               </div>
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Cognome</label>
-                <input type="text" id="c-last-name" class="form-input" value="${client?.last_name || ''}" placeholder="Rossi" />
+              <div class="form-group flex-1">
+                <label class="form-label" for="c-last-name">Cognome</label>
+                <input type="text" id="c-last-name" class="form-input" value="${esc(client?.last_name || '')}" placeholder="Rossi" />
               </div>
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Referente Interno</label>
-                <input type="text" id="c-contact-person" class="form-input" value="${client?.contact_person || ''}" placeholder="es. Dott.ssa Bianchi" />
-              </div>
-            </div>
-
-            <div class="form-row">
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Email</label>
-                <input type="email" id="c-email" class="form-input" value="${client?.email || ''}" placeholder="cliente@esempio.it" />
-              </div>
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Telefono</label>
-                <input type="tel" id="c-phone" class="form-input" value="${client?.phone || ''}" placeholder="+39 333 1234567" />
+              <div class="form-group flex-1">
+                <label class="form-label" for="c-contact-person">Referente Interno</label>
+                <input type="text" id="c-contact-person" class="form-input" value="${esc(client?.contact_person || '')}" placeholder="es. Dott.ssa Bianchi" />
               </div>
             </div>
 
             <div class="form-row">
-              <div class="form-group" style="flex: 2;">
-                <label class="form-label">Indirizzo</label>
-                <input type="text" id="c-address" class="form-input" value="${client?.address || ''}" placeholder="Via Roma 10" />
+              <div class="form-group flex-1">
+                <label class="form-label" for="c-email">Email</label>
+                <input type="email" id="c-email" class="form-input" value="${esc(client?.email || '')}" placeholder="cliente@esempio.it" />
               </div>
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">CAP</label>
-                <input type="text" id="c-cap" class="form-input" value="${client?.postal_code || ''}" placeholder="00100" />
-              </div>
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Città</label>
-                <input type="text" id="c-city" class="form-input" value="${client?.city || ''}" placeholder="Roma" />
+              <div class="form-group flex-1">
+                <label class="form-label" for="c-phone">Telefono</label>
+                <input type="tel" id="c-phone" class="form-input mono" value="${esc(client?.phone || '')}" placeholder="+39 333 1234567" />
               </div>
             </div>
 
             <div class="form-row">
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Partita IVA</label>
-                <input type="text" id="c-vat" class="form-input" value="${client?.vat_number || ''}" placeholder="IT12345678901" />
+              <div class="form-group flex-2">
+                <label class="form-label" for="c-address">Indirizzo</label>
+                <input type="text" id="c-address" class="form-input" value="${esc(client?.address || '')}" placeholder="Via Roma 10" />
               </div>
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Codice Fiscale</label>
-                <input type="text" id="c-fiscal-code" class="form-input" value="${client?.fiscal_code || ''}" placeholder="RSSMRA80A01H501U" />
+              <div class="form-group flex-1">
+                <label class="form-label" for="c-cap">CAP</label>
+                <input type="text" id="c-cap" class="form-input mono" value="${esc(client?.postal_code || '')}" placeholder="00100" />
               </div>
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">PEC</label>
-                <input type="email" id="c-pec" class="form-input" value="${client?.pec || ''}" placeholder="azienda@pec.it" />
-              </div>
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Codice Destinatario (SDI)</label>
-                <input type="text" id="c-sdi" class="form-input" value="${client?.sdi_code || ''}" placeholder="M5UXCR1" />
+              <div class="form-group flex-1">
+                <label class="form-label" for="c-city">Città</label>
+                <input type="text" id="c-city" class="form-input" value="${esc(client?.city || '')}" placeholder="Roma" />
               </div>
             </div>
 
             <div class="form-row">
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Tag (separati da virgola)</label>
-                <input type="text" id="c-tags" class="form-input" value="${(client?.tags || []).join(', ')}" placeholder="SaaS, E-Commerce, Mobile App, VIP" />
+              <div class="form-group flex-1">
+                <label class="form-label" for="c-vat">Partita IVA</label>
+                <input type="text" id="c-vat" class="form-input mono" value="${esc(client?.vat_number || '')}" placeholder="IT12345678901" />
               </div>
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Provenienza / Origine</label>
-                <input type="text" id="c-origin" class="form-input" value="${client?.origin || ''}" placeholder="Passaparola, LinkedIn, GitHub, Referral" />
+              <div class="form-group flex-1">
+                <label class="form-label" for="c-fiscal-code">Codice Fiscale</label>
+                <input type="text" id="c-fiscal-code" class="form-input mono" value="${esc(client?.fiscal_code || '')}" placeholder="RSSMRA80A01H501U" />
+              </div>
+              <div class="form-group flex-1">
+                <label class="form-label" for="c-pec">PEC</label>
+                <input type="email" id="c-pec" class="form-input" value="${esc(client?.pec || '')}" placeholder="azienda@pec.it" />
+              </div>
+              <div class="form-group flex-1">
+                <label class="form-label" for="c-sdi">Codice Destinatario (SDI)</label>
+                <input type="text" id="c-sdi" class="form-input mono" value="${esc(client?.sdi_code || '')}" placeholder="M5UXCR1" />
+              </div>
+            </div>
+
+            <div class="form-row">
+              <div class="form-group flex-1">
+                <label class="form-label" for="c-tags">Tag (separati da virgola)</label>
+                <input type="text" id="c-tags" class="form-input" value="${esc((client?.tags || []).join(', '))}" placeholder="SaaS, E-Commerce, Mobile App, VIP" />
+              </div>
+              <div class="form-group flex-1">
+                <label class="form-label" for="c-origin">Provenienza / Origine</label>
+                <input type="text" id="c-origin" class="form-input" value="${esc(client?.origin || '')}" placeholder="Passaparola, LinkedIn, GitHub, Referral" />
               </div>
             </div>
 
             <!-- Dati Tecnici & Ambienti Dev -->
-            <div style="background: #f8fafc; border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; margin-bottom: 14px;">
-              <div style="font-weight: 700; font-size: 13px; color: var(--accent); margin-bottom: 10px; display: flex; align-items: center; gap: 6px;">
-                💻 Ambienti & Repository Git (Configurazione Dev)
+            <div class="surface-box mb-3">
+              <div class="cluster-sm font-semibold text-base text-accent mb-3">
+                ${icon('git', 15)}
+                <span>Ambienti & Repository Git</span>
               </div>
-              
+
               <div class="form-row">
-                <div class="form-group" style="flex: 1;">
-                  <label class="form-label">Ambiente Staging / Test (URL)</label>
-                  <input type="url" id="c-staging-url" class="form-input" value="${client?.staging_url || ''}" placeholder="https://staging.tuocliente.it" />
+                <div class="form-group flex-1">
+                  <label class="form-label" for="c-staging-url">Ambiente Staging / Test (URL)</label>
+                  <input type="url" id="c-staging-url" class="form-input" value="${esc(client?.staging_url || '')}" placeholder="https://staging.tuocliente.it" />
                 </div>
-                <div class="form-group" style="flex: 1;">
-                  <label class="form-label">Ambiente Produzione (URL)</label>
-                  <input type="url" id="c-production-url" class="form-input" value="${client?.production_url || ''}" placeholder="https://www.tuocliente.it" />
+                <div class="form-group flex-1">
+                  <label class="form-label" for="c-production-url">Ambiente Produzione (URL)</label>
+                  <input type="url" id="c-production-url" class="form-input" value="${esc(client?.production_url || '')}" placeholder="https://www.tuocliente.it" />
                 </div>
               </div>
 
               <div class="form-row">
-                <div class="form-group" style="flex: 1;">
-                  <label class="form-label">Repository GitHub (owner/repo)</label>
-                  <input type="text" id="c-github-repo" class="form-input" value="${client?.github_repo || ''}" placeholder="es. antoromano/nome-progetto" />
+                <div class="form-group flex-1">
+                  <label class="form-label" for="c-github-repo">Repository GitHub (owner/repo)</label>
+                  <input type="text" id="c-github-repo" class="form-input mono" value="${esc(client?.github_repo || '')}" placeholder="es. antoromano/nome-progetto" />
                 </div>
-                <div class="form-group" style="flex: 1;">
-                  <label class="form-label">Stack Tecnologico</label>
-                  <input type="text" id="c-stack" class="form-input" value="${client?.stack || ''}" placeholder="es. Next.js, Supabase, Tailwind, Vercel" />
+                <div class="form-group flex-1">
+                  <label class="form-label" for="c-stack">Stack Tecnologico</label>
+                  <input type="text" id="c-stack" class="form-input" value="${esc(client?.stack || '')}" placeholder="es. Next.js, Supabase, Tailwind, Vercel" />
                 </div>
               </div>
 
-              <div class="form-group" style="margin-bottom: 0;">
-                <label class="form-label">Note Infrastruttura & Hosting</label>
-                <input type="text" id="c-infra-notes" class="form-input" value="${client?.infra_notes || ''}" placeholder="es. Vercel Pro + Hetzner VPS (Docker), DNS su Cloudflare" />
+              <div class="form-group form-group-last">
+                <label class="form-label" for="c-infra-notes">Note Infrastruttura & Hosting</label>
+                <input type="text" id="c-infra-notes" class="form-input" value="${esc(client?.infra_notes || '')}" placeholder="es. Vercel Pro + Supabase, DNS su Cloudflare" />
               </div>
             </div>
 
-            <div class="form-group">
-              <label class="form-label">Note Generali</label>
-              <textarea id="c-notes" class="form-textarea" rows="2" placeholder="Note operative, preferenze o accordi contrattuali...">${client?.notes || ''}</textarea>
+            <div class="form-group form-group-last">
+              <label class="form-label" for="c-notes">Note Generali</label>
+              <textarea id="c-notes" class="form-textarea" rows="2" placeholder="Note operative, preferenze o accordi contrattuali...">${esc(client?.notes || '')}</textarea>
             </div>
           </div>
 
@@ -813,15 +879,12 @@ export function openClientModal(client, parentContainer, router) {
   div.querySelector('#close-client-modal-btn').addEventListener('click', closeModal);
   div.querySelector('#cancel-client-modal-btn').addEventListener('click', closeModal);
 
-  // Safe backdrop click
   let mouseDownOnBackdrop = false;
   overlay.addEventListener('mousedown', (e) => {
     mouseDownOnBackdrop = (e.target === overlay);
   });
   overlay.addEventListener('mouseup', (e) => {
-    if (mouseDownOnBackdrop && e.target === overlay) {
-      closeModal();
-    }
+    if (mouseDownOnBackdrop && e.target === overlay) closeModal();
     mouseDownOnBackdrop = false;
   });
 
@@ -876,36 +939,32 @@ export function openClientModal(client, parentContainer, router) {
   });
 }
 
-/**
- * Finestra per creare (index = null) o modificare un canone di manutenzione.
- */
 function openContractModal(clientId, index, parentContainer, onSaved) {
   const client = store.getById('clients', clientId);
   const existing = index !== null ? (client?.maintenance_contracts || [])[index] : null;
   const isEdit = Boolean(existing);
-  const esc = (v) => String(v ?? '').replace(/"/g, '&quot;');
 
   const div = document.createElement('div');
   div.innerHTML = `
     <div class="modal-overlay" id="contract-modal-overlay">
-      <div class="modal-dialog" style="max-width: 520px;">
+      <div class="modal-dialog modal-md">
         <div class="modal-header">
           <div class="modal-title">${isEdit ? 'Modifica Canone' : 'Nuovo Canone'}</div>
-          <button type="button" class="btn btn-sm btn-secondary" id="close-contract-modal">✕</button>
+          <button type="button" class="btn btn-sm btn-secondary btn-icon" id="close-contract-modal" aria-label="Chiudi">${icon('close', 14)}</button>
         </div>
         <form id="contract-modal-form">
           <div class="modal-body">
             <div class="form-group">
-              <label class="form-label">Nome del canone *</label>
+              <label class="form-label" for="ct-title">Nome del canone *</label>
               <input type="text" id="ct-title" class="form-input" required value="${esc(existing?.title || 'Canone Assistenza & Manutenzione')}" />
             </div>
             <div class="form-row">
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Importo (€) *</label>
-                <input type="number" id="ct-amount" class="form-input" min="0" step="0.01" required value="${existing?.amount ?? 300}" />
+              <div class="form-group flex-1">
+                <label class="form-label" for="ct-amount">Importo (€) *</label>
+                <input type="number" id="ct-amount" class="form-input mono" min="0" step="0.01" required value="${existing?.amount ?? 300}" />
               </div>
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Ogni quanto</label>
+              <div class="form-group flex-1">
+                <label class="form-label" for="ct-frequency">Ogni quanto</label>
                 <select id="ct-frequency" class="form-select">
                   <option value="monthly" ${existing?.frequency === 'monthly' || !existing ? 'selected' : ''}>Ogni mese</option>
                   <option value="quarterly" ${existing?.frequency === 'quarterly' ? 'selected' : ''}>Ogni trimestre</option>
@@ -914,21 +973,21 @@ function openContractModal(clientId, index, parentContainer, onSaved) {
               </div>
             </div>
             <div class="form-row">
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Giorno di fatturazione (1-31)</label>
-                <input type="number" id="ct-billing-day" class="form-input" min="1" max="31" value="${existing?.billing_day ?? ''}" placeholder="facoltativo" />
+              <div class="form-group flex-1">
+                <label class="form-label" for="ct-billing-day">Giorno di fatturazione (1-31)</label>
+                <input type="number" id="ct-billing-day" class="form-input mono" min="1" max="31" value="${esc(existing?.billing_day ?? '')}" placeholder="facoltativo" />
               </div>
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Stato</label>
+              <div class="form-group flex-1">
+                <label class="form-label" for="ct-status">Stato</label>
                 <select id="ct-status" class="form-select">
                   <option value="active" ${existing?.status !== 'paused' ? 'selected' : ''}>Attivo</option>
                   <option value="paused" ${existing?.status === 'paused' ? 'selected' : ''}>In pausa</option>
                 </select>
               </div>
             </div>
-            <div class="form-group">
-              <label class="form-label">Note</label>
-              <textarea id="ct-notes" class="form-textarea" rows="2" placeholder="es. include hosting e 2 ore di assistenza">${existing?.notes || ''}</textarea>
+            <div class="form-group form-group-last">
+              <label class="form-label" for="ct-notes">Note</label>
+              <textarea id="ct-notes" class="form-textarea" rows="2" placeholder="es. include hosting e 2 ore di assistenza">${esc(existing?.notes || '')}</textarea>
             </div>
           </div>
           <div class="modal-footer">
@@ -941,9 +1000,18 @@ function openContractModal(clientId, index, parentContainer, onSaved) {
   `;
   (parentContainer.querySelector('#client-modal-container') || document.body).appendChild(div);
 
+  const overlay = div.querySelector('#contract-modal-overlay');
   const close = () => div.remove();
   div.querySelector('#close-contract-modal').addEventListener('click', close);
   div.querySelector('#cancel-contract-modal').addEventListener('click', close);
+
+  let mouseDownOnBackdrop = false;
+  overlay.addEventListener('mousedown', (e) => { mouseDownOnBackdrop = (e.target === overlay); });
+  overlay.addEventListener('mouseup', (e) => {
+    if (mouseDownOnBackdrop && e.target === overlay) close();
+    mouseDownOnBackdrop = false;
+  });
+
   div.querySelector('#contract-modal-form').addEventListener('submit', (e) => {
     e.preventDefault();
     store.saveClientContract(clientId, {
@@ -959,15 +1027,12 @@ function openContractModal(clientId, index, parentContainer, onSaved) {
   });
 }
 
-/**
- * Caricamento widget GitHub (commits e pull request recenti)
- */
 async function loadGithubWidget(repoString, containerEl) {
   if (!containerEl || !repoString) return;
   const clean = repoString.replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '').trim();
   if (!clean.includes('/')) return;
 
-  containerEl.innerHTML = `<div style="font-size: 11px; color: var(--text-muted);">Caricamento dati GitHub (${clean})...</div>`;
+  containerEl.innerHTML = `<div class="text-xs text-tertiary">Caricamento dati GitHub (${esc(clean)})...</div>`;
   try {
     const settings = store.getSettings();
     const headers = { Accept: 'application/vnd.github.v3+json' };
@@ -982,8 +1047,8 @@ async function loadGithubWidget(repoString, containerEl) {
 
     if (!commitsRes.ok && (commitsRes.status === 404 || commitsRes.status === 403)) {
       containerEl.innerHTML = `
-        <div style="font-size: 12px; color: var(--text-muted); display: flex; align-items: center; justify-content: space-between;">
-          <span>Repo: <a href="https://github.com/${clean}" target="_blank" rel="noopener" style="font-weight: 600; color: var(--accent);">${clean}</a></span>
+        <div class="row-between text-sm text-tertiary">
+          <span>Repo: <a href="https://github.com/${esc(clean)}" target="_blank" rel="noopener" class="font-semibold text-accent mono">${esc(clean)}</a></span>
           <span class="badge badge-gray">${commitsRes.status === 403 ? 'Rate limit o privato' : 'Repo non trovato'}</span>
         </div>
       `;
@@ -996,16 +1061,16 @@ async function loadGithubWidget(repoString, containerEl) {
     let commitsHtml = '';
     if (Array.isArray(commits) && commits.length > 0) {
       commitsHtml = `
-        <div style="margin-top: 6px;">
-          <div style="font-size: 11px; font-weight: 700; color: var(--text-muted); margin-bottom: 4px;">ULTIMI COMMITS</div>
-          <div style="display: flex; flex-direction: column; gap: 4px;">
+        <div class="mt-2">
+          <div class="section-h section-h-first">Ultimi commit</div>
+          <div class="stack-xs">
             ${commits.map(c => `
-              <div style="font-size: 12px; display: flex; justify-content: space-between; align-items: center; background: #ffffff; padding: 4px 8px; border-radius: 4px; border: 1px solid var(--border);">
-                <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 75%;">
-                  <span style="font-family: monospace; font-size: 10px; color: var(--accent); font-weight: bold;">${c.sha ? c.sha.substring(0, 7) : ''}</span>
-                  <span>${c.commit?.message?.split('\n')[0] || 'Commit'}</span>
+              <div class="github-commit-row">
+                <div class="truncate flex-1">
+                  <span class="mono text-xs text-accent font-semibold">${esc(c.sha ? c.sha.substring(0, 7) : '')}</span>
+                  <span>${esc(c.commit?.message?.split('\n')[0] || 'Commit')}</span>
                 </div>
-                <span style="font-size: 10px; color: var(--text-muted);">${c.commit?.author?.name || ''}</span>
+                <span class="text-xs text-tertiary">${esc(c.commit?.author?.name || '')}</span>
               </div>
             `).join('')}
           </div>
@@ -1016,15 +1081,15 @@ async function loadGithubWidget(repoString, containerEl) {
     let pullsHtml = '';
     if (Array.isArray(pulls) && pulls.length > 0) {
       pullsHtml = `
-        <div style="margin-top: 8px;">
-          <div style="font-size: 11px; font-weight: 700; color: var(--text-muted); margin-bottom: 4px;">PULL REQUEST APERTE (${pulls.length})</div>
-          <div style="display: flex; flex-direction: column; gap: 4px;">
+        <div class="mt-2">
+          <div class="section-h section-h-first">Pull request aperte (${pulls.length})</div>
+          <div class="stack-xs">
             ${pulls.map(p => `
-              <div style="font-size: 12px; display: flex; justify-content: space-between; align-items: center; background: #ffffff; padding: 4px 8px; border-radius: 4px; border: 1px solid var(--border);">
-                <a href="${p.html_url}" target="_blank" rel="noopener" style="color: var(--accent); font-weight: 600; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 80%;">
-                  #${p.number} ${p.title}
+              <div class="github-commit-row">
+                <a href="${esc(p.html_url)}" target="_blank" rel="noopener" class="text-accent font-semibold truncate flex-1">
+                  #${esc(p.number)} ${esc(p.title)}
                 </a>
-                <span class="badge badge-green" style="font-size: 10px;">Aperta</span>
+                <span class="badge badge-green badge-sm">Aperta</span>
               </div>
             `).join('')}
           </div>
@@ -1033,19 +1098,23 @@ async function loadGithubWidget(repoString, containerEl) {
     }
 
     containerEl.innerHTML = `
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-        <div style="font-size: 12px; font-weight: 600;">
-          🐙 <a href="https://github.com/${clean}" target="_blank" rel="noopener" style="color: var(--text-main);">${clean}</a>
+      <div class="row-between mb-2">
+        <div class="cluster-xs text-sm font-semibold">
+          ${icon('git', 14)}
+          <a href="https://github.com/${esc(clean)}" target="_blank" rel="noopener" class="text-primary mono">${esc(clean)}</a>
         </div>
-        <a href="https://github.com/${clean}" target="_blank" rel="noopener" class="btn btn-sm btn-secondary" style="font-size: 10px; padding: 2px 6px;">Apri GitHub ↗</a>
+        <a href="https://github.com/${esc(clean)}" target="_blank" rel="noopener" class="btn btn-sm btn-secondary">
+          <span>GitHub</span>
+          ${icon('external', 11)}
+        </a>
       </div>
-      ${commitsHtml || '<div style="font-size: 11px; color: var(--text-muted);">Nessun commit recente recuperabile.</div>'}
+      ${commitsHtml || '<div class="text-xs text-tertiary">Nessun commit recente recuperabile.</div>'}
       ${pullsHtml}
     `;
-  } catch (err) {
+  } catch (_) {
     containerEl.innerHTML = `
-      <div style="font-size: 12px; color: var(--text-muted);">
-        Repo: <a href="https://github.com/${clean}" target="_blank" rel="noopener">${clean}</a> (Non raggiungibile al momento)
+      <div class="text-sm text-tertiary">
+        Repo: <a href="https://github.com/${esc(clean)}" target="_blank" rel="noopener" class="text-accent mono">${esc(clean)}</a> (Non raggiungibile al momento)
       </div>
     `;
   }

@@ -1,29 +1,32 @@
 // src/modules/ai-assistant.js
-// Modal Assistente IA: Input multimodale (Testo, Foto, Audio/Vocale), Riconoscimento intelligente, Disambiguazione e Conferma
+// macOS Inspector Panel Non-Bloccante (460px / espandibile a 720px):
+// Input multimodale (Testo, Foto, Audio), Riconoscimento intelligente, Disambiguazione, Avvocato del Diavolo e Conferma.
 
 import { store } from '../services/store.js';
 import { processAiPrompt, processNoteQueueBatch, selectAiProfile, AI_PROFILES } from '../services/ai.js';
 import { ingestKnowledge, BRAIN_DOMAINS } from '../services/brain.js';
-import { formatCurrency, formatDateTime, escapeHtml } from '../utils/formatters.js';
+import { formatCurrency, escapeHtml } from '../utils/formatters.js';
 import { parseWorkoutNotation } from '../utils/body-parser.js';
-import { mountNeuralOrb3D } from '../utils/three-scenes.js';
 import { renderNoteQueueBox } from './note-queue-ui.js';
 import { showToast } from '../utils/toast.js';
+import { icon } from '../utils/icons.js';
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, TRADING_PLATFORMS } from '../services/finances.js';
 
 const DEVIL_PREF_KEY = 'gestionale_ai_devils_advocate_v1';
+const DRAWER_WIDE_KEY = 'gestionale_ai_drawer_wide_v1';
 
-function readDevilsPref() {
+function readBoolPref(key, fallback = false) {
   try {
-    return localStorage.getItem(DEVIL_PREF_KEY) === '1';
+    const v = localStorage.getItem(key);
+    return v === null ? fallback : v === '1';
   } catch {
-    return false;
+    return fallback;
   }
 }
 
-function writeDevilsPref(on) {
+function writeBoolPref(key, on) {
   try {
-    localStorage.setItem(DEVIL_PREF_KEY, on ? '1' : '0');
+    localStorage.setItem(key, on ? '1' : '0');
   } catch {
     /* preferenza non persistita */
   }
@@ -35,39 +38,88 @@ const SOURCE_LABELS = {
   local_heuristic: 'motore locale (0 token)',
 };
 
+let activeCleanup = null;
+
+function syncToolbarInspectorBtn(isOpen) {
+  const btn = document.getElementById('top-ai-inspector-btn');
+  if (btn) {
+    btn.classList.toggle('is-active', isOpen);
+    btn.setAttribute('aria-pressed', String(isOpen));
+  }
+}
+
+export function closeAiModal() {
+  if (typeof activeCleanup === 'function') {
+    activeCleanup();
+    activeCleanup = null;
+  } else {
+    document.getElementById('ai-assistant-overlay')?.parentElement?.remove();
+    syncToolbarInspectorBtn(false);
+  }
+}
+
+export function toggleAiModal(options = {}) {
+  if (document.getElementById('ai-assistant-overlay')) {
+    closeAiModal();
+    return false;
+  }
+  openAiModal(options);
+  return true;
+}
+
 export function openAiModal(options = {}) {
   const { preselectedClientId = null, onSaved = null, autoProcessQueue = false, initialText = '', autoRun = false } = options;
+
+  // Evita la sovrapposizione di più istanze dell'Inspector: se già aperto e senza opzioni speciali, porta focus
+  const existingOverlay = document.getElementById('ai-assistant-overlay');
+  if (existingOverlay && !autoProcessQueue && !preselectedClientId && !initialText) {
+    existingOverlay.querySelector('#ai-text-input')?.focus();
+    return;
+  }
+  if (existingOverlay) {
+    closeAiModal();
+  }
+
   const activeModule = options.activeModule || (typeof window !== 'undefined' ? window.appRouter?.currentRoute : null) || null;
   const clients = store.getAll('clients');
-  let devilsMode = readDevilsPref();
-  let batchContext = null; // { noteIds, rawText, count, source } quando si elabora la Coda Appunti
+  let devilsMode = readBoolPref(DEVIL_PREF_KEY, false);
+  let isWide = readBoolPref(DRAWER_WIDE_KEY, false);
+  let batchContext = null;
 
   const preselectedClient = preselectedClientId ? store.getById('clients', preselectedClientId) : null;
-  const preselectedName = preselectedClient ? (preselectedClient.company_name || `${preselectedClient.first_name} ${preselectedClient.last_name}`) : '';
+  const preselectedName = preselectedClient
+    ? (preselectedClient.company_name || `${preselectedClient.first_name} ${preselectedClient.last_name}`)
+    : '';
 
   const modalHtml = `
-    <div class="modal-overlay ai-drawer-mode" id="ai-assistant-overlay">
+    <div class="modal-overlay ai-drawer-mode ${isWide ? 'ai-drawer-wide' : ''}" id="ai-assistant-overlay" role="complementary" aria-label="Inspector Assistente AI">
       <div class="modal-dialog modal-lg">
         <div class="modal-header ai-modal-header">
           <div class="ai-header-title">
-            <div id="ai-modal-orb-canvas" title="Nucleo Cognitivo 3D Interattivo" style="width: 38px; height: 38px; border-radius: 10px; background: var(--ai-subtle); display: flex; align-items: center; justify-content: center; flex-shrink: 0; overflow: hidden; border: 1px solid var(--ai-border);"></div>
-            <div style="min-width: 0;">
-              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                <div class="modal-title">Assistente AI</div>
-                ${activeModule ? `<span class="ai-context-pill" title="Contesto vista attiva">📍 ${escapeHtml(activeModule)}</span>` : ''}
+            <div class="ai-inspector-glyph" aria-hidden="true">${icon('sparkles', 15)}</div>
+            <div class="min-w-0">
+              <div class="cluster-sm">
+                <div class="modal-title">Inspector AI</div>
+                ${activeModule ? `<span class="ai-context-pill" title="Vista attiva">${escapeHtml(activeModule)}</span>` : ''}
               </div>
               <div id="ai-modal-subtitle">
-                ${preselectedName ? `Cliente: <strong>${escapeHtml(preselectedName)}</strong>` : 'Scrivi in libertà: smisto impegni, spese, allenamenti o appunti'}
+                ${preselectedName ? `Cliente: <strong>${escapeHtml(preselectedName)}</strong>` : 'Smista impegni, spese, allenamenti o note'}
               </div>
             </div>
           </div>
-          <div class="persona-toggle" role="group" aria-label="Persona dell'assistente">
-            <button type="button" class="persona-btn" data-persona="constructive" aria-pressed="${!devilsMode}">🤝 Aiuto</button>
-            <button type="button" class="persona-btn devil" data-persona="devil" aria-pressed="${devilsMode}">😈 Avvocato del Diavolo</button>
+
+          <div class="persona-toggle" role="group" aria-label="Modalità Assistente">
+            <button type="button" class="persona-btn" data-persona="constructive" aria-pressed="${!devilsMode}">Costruttivo</button>
+            <button type="button" class="persona-btn devil" data-persona="devil" aria-pressed="${devilsMode}" title="Stress-test su margini, preventivi e carichi">Avvocato</button>
           </div>
+
           <div class="ai-header-controls">
-            <button type="button" class="btn btn-sm btn-secondary btn-icon" id="ai-toggle-width-btn" title="Espandi / Riduci larghezza pannello" aria-label="Espandi o riduci larghezza">⇄</button>
-            <button type="button" class="btn btn-sm btn-secondary btn-icon" id="close-ai-modal-btn" aria-label="Chiudi">✕</button>
+            <button type="button" class="toolbar-icon-btn" id="ai-toggle-width-btn" title="Espandi o riduci larghezza Inspector (460px / 720px)" aria-label="Espandi o riduci larghezza pannello">
+              ${icon('sliders', 14)}
+            </button>
+            <button type="button" class="toolbar-icon-btn" id="close-ai-modal-btn" title="Chiudi Inspector (⌘J / Esc)" aria-label="Chiudi">
+              ${icon('close', 15)}
+            </button>
           </div>
         </div>
 
@@ -76,45 +128,47 @@ export function openAiModal(options = {}) {
           <div id="ai-input-section">
             <div id="ai-persona-banner"></div>
             <div id="ai-queue-host"></div>
+
             <div class="form-group">
-              <label class="form-label">Cosa vuoi dirmi?</label>
+              <div class="row-between mb-2">
+                <label class="form-label mb-0" for="ai-text-input">Cosa vuoi registrare o analizzare?</label>
+                <span class="text-xs text-tertiary mono">⌘↵ elabora</span>
+              </div>
               <textarea
                 id="ai-text-input"
                 class="form-textarea"
                 rows="4"
-                placeholder="Es: Lavoro da mesi con Marco di TechCorp, sito www.techcorp.it, staging stage.techcorp.it, repo antoromano/techcorp-web, stack Next.js e Supabase, canone 300€/mese. Devo fare deploy mercoledì alle 15..."
+                placeholder="Es: Lavoro con Marco di TechCorp, sito www.techcorp.it, repo antoromano/techcorp-web, stack Next.js e Supabase, canone 300€/mese. Deploy mercoledì alle 15…"
               ></textarea>
             </div>
 
             <!-- Controlli Multimodali (Audio Vocale & Foto) -->
-            <div class="surface-box" style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 14px;">
-              <!-- Registratore Vocale -->
-              <div style="display: flex; align-items: center; gap: 8px;">
-                <button type="button" id="ai-mic-record-btn" class="btn btn-sm btn-secondary" style="display: flex; align-items: center; gap: 6px;">
-                  🎙️ <span id="mic-btn-label">Registra Vocale</span>
+            <div class="ai-multimodal-bar">
+              <div class="cluster-sm">
+                <button type="button" id="ai-mic-record-btn" class="btn btn-sm btn-secondary">
+                  ${icon('mic', 13)} <span id="mic-btn-label">Nota vocale</span>
                 </button>
-                <span id="mic-timer" class="mono" style="display: none; font-size: 12px; font-weight: 700; color: var(--danger);">00:00 🔴</span>
-                <audio id="audio-preview-player" controls style="display: none; height: 32px;"></audio>
+                <span id="mic-timer" class="mono ai-mic-timer" hidden>00:00 ●</span>
+                <audio id="audio-preview-player" class="ai-audio-preview" controls hidden></audio>
               </div>
 
-              <!-- Caricamento Foto / Documento -->
-              <div style="display: flex; align-items: center; gap: 8px;">
-                <label class="btn btn-sm btn-secondary" style="cursor: pointer; margin-bottom: 0;">
-                  📷 Allega Foto / Appunto
-                  <input type="file" id="ai-photo-input" accept="image/*" style="display: none;" />
+              <div class="cluster-sm">
+                <label class="btn btn-sm btn-secondary mb-0">
+                  ${icon('upload', 13)} <span>Foto / Ricevuta</span>
+                  <input type="file" id="ai-photo-input" accept="image/*" hidden />
                 </label>
-                <div id="photo-preview-name" style="font-size: 11.5px; color: var(--text-tertiary); max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"></div>
+                <div id="photo-preview-name" class="ai-photo-name"></div>
               </div>
             </div>
 
             <details class="ai-options">
               <summary>Opzioni Second Brain</summary>
               <div class="ai-options-body">
-                <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer;">
+                <label class="checkbox-label">
                   <input type="checkbox" id="ai-save-to-brain" checked />
-                  Ricorda anche i fatti nel Second Brain
+                  <span>Memorizza anche i fatti nel Second Brain</span>
                 </label>
-                <select id="ai-brain-domain" class="form-select" style="max-width: 190px;" aria-label="Area del Second Brain">
+                <select id="ai-brain-domain" class="form-select max-w-narrow" aria-label="Area del Second Brain">
                   ${Object.entries(BRAIN_DOMAINS).map(([k, v]) => `
                     <option value="${k}" ${(preselectedClientId && k === 'client') ? 'selected' : ''}>${v.icon} ${v.label}</option>
                   `).join('')}
@@ -122,23 +176,23 @@ export function openAiModal(options = {}) {
               </div>
             </details>
 
-            <div style="display: flex; justify-content: flex-end; gap: 8px;">
-              <button type="button" id="ai-process-btn" class="btn btn-ai" style="padding: 10px 20px;">
-                Elabora
+            <div class="row-end">
+              <button type="button" id="ai-process-btn" class="btn btn-ai btn-lg">
+                ${icon('sparkles', 14)} <span>Elabora</span>
               </button>
             </div>
           </div>
 
-          <!-- 2. STATO CARICAMENTO ED ELABORAZIONE (Skeleton Shimmer) -->
-          <div id="ai-loading-section" style="display: none; padding: 24px 8px;">
-            <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 18px;">
-              <div style="font-size: 24px; animation: pulse 1.4s infinite;">✨</div>
+          <!-- 2. STATO CARICAMENTO (Skeleton Shimmer) -->
+          <div id="ai-loading-section" class="stack-md" hidden>
+            <div class="cluster-md">
+              <div class="ai-inspector-glyph">${icon('sparkles', 15)}</div>
               <div>
-                <div id="ai-loading-title" style="font-size: 14.5px; font-weight: 700; color: var(--text-primary); margin-bottom: 2px;">Analisi in corso...</div>
-                <div id="ai-loading-detail" style="font-size: 12.5px; color: var(--text-tertiary);">Estrazione to-do, appuntamenti e corrispondenze clienti</div>
+                <div id="ai-loading-title" class="font-semibold text-base text-primary">Analisi in corso…</div>
+                <div id="ai-loading-detail" class="text-sm text-tertiary">Estrazione to-do, appuntamenti e corrispondenze clienti</div>
               </div>
             </div>
-            <div class="surface-box" style="display: flex; flex-direction: column; gap: 10px;">
+            <div class="surface-box stack-sm">
               <div class="skeleton skeleton-line medium"></div>
               <div class="skeleton skeleton-line short"></div>
               <div class="skeleton skeleton-card"></div>
@@ -147,85 +201,80 @@ export function openAiModal(options = {}) {
           </div>
 
           <!-- 3. AREA ANTEPRIMA PROPOSTE & CONFERMA -->
-          <div id="ai-results-section" style="display: none;">
-            <div class="callout-box callout-info" style="border-left: 4px solid var(--accent-primary); margin-bottom: 16px;">
-              <div style="font-weight: 700; font-size: 13.5px; color: var(--status-info-fg);" id="ai-summary-text"></div>
-              <div style="font-size: 12px; color: var(--accent-primary); margin-top: 2px;">
+          <div id="ai-results-section" hidden>
+            <div class="callout-box callout-info mb-4">
+              <div class="font-semibold text-base" id="ai-summary-text"></div>
+              <div class="text-xs mt-1" id="ai-summary-hint">
                 Controlla o modifica le proposte prima di salvare. Nessun record verrà creato senza la tua conferma.
               </div>
             </div>
 
             <div id="ai-engine-banner"></div>
-            <!-- Elaborazione batch della Coda Appunti -->
-            <div id="ai-batch-banner" style="display: none;"></div>
+            <div id="ai-batch-banner" hidden></div>
+            <div id="ai-critique-section" hidden></div>
+            <div id="ai-brain-context-box" class="callout-box callout-ai mb-4 text-xs" hidden></div>
 
-            <!-- Critica Avvocato del Diavolo -->
-            <div id="ai-critique-section" style="display: none;"></div>
-
-            <!-- Contesto Second Brain Iniettato -->
-            <div id="ai-brain-context-box" class="callout-box callout-ai" style="display: none; margin-bottom: 16px; font-size: 12px;"></div>
-
-            <!-- Proposte Nuovi Clienti (On-boarding) -->
-            <div id="ai-clients-section" style="margin-bottom: 20px; display: none;">
-              <div style="font-weight: 700; font-size: 14px; margin-bottom: 10px; display: flex; align-items: center; gap: 8px;">
-                <span>👤 Nuovi Clienti Rilevati da Acquisire</span>
-                <span id="ai-clients-count" class="badge badge-green">0</span>
+            <!-- Proposte Nuovi Clienti -->
+            <div id="ai-clients-section" class="ai-proposal-section" hidden>
+              <div class="ai-proposal-heading">
+                ${icon('clients', 14)} <span>Nuovi Clienti Rilevati</span>
+                <span id="ai-clients-count" class="badge badge-green mono">0</span>
               </div>
-              <div id="ai-clients-container" style="display: flex; flex-direction: column; gap: 10px;"></div>
+              <div id="ai-clients-container" class="stack-sm"></div>
             </div>
 
-            <!-- Proposta Diario Body (Biometria, Nutrizione & Allenamento Matrice) -->
-            <div id="ai-body-section" style="margin-bottom: 20px; display: none;">
-              <div style="font-weight: 700; font-size: 14px; margin-bottom: 10px; display: flex; align-items: center; gap: 8px;">
-                <span>🏋️ Diario Body Rilevato (Biometria, Macro & Matrice Allenamento)</span>
-                <span class="badge badge-green">Body + Second Brain</span>
+            <!-- Proposta Diario Body -->
+            <div id="ai-body-section" class="ai-proposal-section" hidden>
+              <div class="ai-proposal-heading">
+                ${icon('body', 14)} <span>Diario Corpo (Biometria, Macro & Serie)</span>
+                <span class="badge badge-green">Body + Brain</span>
               </div>
               <div id="ai-body-container"></div>
             </div>
 
-            <!-- Proposte Finanze (Entrate / Uscite) -->
-            <div id="ai-finance-section" style="margin-bottom: 20px; display: none;">
-              <div style="font-weight: 700; font-size: 14px; margin-bottom: 10px; display: flex; align-items: center; gap: 8px;">
-                <span>💶 Movimenti Finanziari Rilevati</span>
-                <span id="ai-finance-count" class="badge badge-green">0</span>
+            <!-- Proposte Finanze -->
+            <div id="ai-finance-section" class="ai-proposal-section" hidden>
+              <div class="ai-proposal-heading">
+                ${icon('expenses', 14)} <span>Movimenti Finanziari</span>
+                <span id="ai-finance-count" class="badge badge-green mono">0</span>
               </div>
-              <div id="ai-finance-container" style="display: flex; flex-direction: column; gap: 10px;"></div>
+              <div id="ai-finance-container" class="stack-sm"></div>
             </div>
 
             <!-- Proposte Compravendita -->
-            <div id="ai-trading-section" style="margin-bottom: 20px; display: none;">
-              <div style="font-weight: 700; font-size: 14px; margin-bottom: 10px; display: flex; align-items: center; gap: 8px;">
-                <span>🏷️ Articoli Compravendita Rilevati</span>
-                <span id="ai-trading-count" class="badge badge-blue">0</span>
+            <div id="ai-trading-section" class="ai-proposal-section" hidden>
+              <div class="ai-proposal-heading">
+                ${icon('catalog', 14)} <span>Articoli Compravendita</span>
+                <span id="ai-trading-count" class="badge badge-blue mono">0</span>
               </div>
-              <div id="ai-trading-container" style="display: flex; flex-direction: column; gap: 10px;"></div>
+              <div id="ai-trading-container" class="stack-sm"></div>
             </div>
 
             <!-- Proposte To-do -->
-            <div style="margin-bottom: 20px;">
-              <div style="font-weight: 700; font-size: 14px; margin-bottom: 10px; display: flex; align-items: center; gap: 8px;">
-                <span>📋 To-do Proposti</span>
-                <span id="ai-todos-count" class="badge badge-gray">0</span>
+            <div class="ai-proposal-section">
+              <div class="ai-proposal-heading">
+                ${icon('todos', 14)} <span>To-do Proposti</span>
+                <span id="ai-todos-count" class="badge badge-gray mono">0</span>
               </div>
-              <div id="ai-todos-container" style="display: flex; flex-direction: column; gap: 10px;"></div>
+              <div id="ai-todos-container" class="stack-sm"></div>
             </div>
 
             <!-- Proposte Appuntamenti -->
-            <div>
-              <div style="font-weight: 700; font-size: 14px; margin-bottom: 10px; display: flex; align-items: center; gap: 8px;">
-                <span>📅 Eventi, Rilasci & Scadenze Proposti</span>
-                <span id="ai-appts-count" class="badge badge-gray">0</span>
+            <div class="ai-proposal-section mb-0">
+              <div class="ai-proposal-heading">
+                ${icon('calendar', 14)} <span>Eventi, Rilasci & Scadenze</span>
+                <span id="ai-appts-count" class="badge badge-gray mono">0</span>
               </div>
-              <div id="ai-appts-container" style="display: flex; flex-direction: column; gap: 10px;"></div>
+              <div id="ai-appts-container" class="stack-sm"></div>
             </div>
           </div>
         </div>
 
         <div class="modal-footer" id="ai-footer-section">
-          <button type="button" class="btn btn-secondary" id="ai-cancel-btn">Annulla</button>
-          <button type="button" class="btn btn-secondary" id="ai-retry-btn" style="display: none;">Riprova</button>
-          <button type="button" class="btn btn-primary" id="ai-confirm-save-btn" style="display: none;">
-            ✓ Conferma e Salva nel Gestionale
+          <button type="button" class="btn btn-secondary" id="ai-cancel-btn">Chiudi</button>
+          <button type="button" class="btn btn-secondary" id="ai-retry-btn" hidden>Indietro</button>
+          <button type="button" class="btn btn-primary" id="ai-confirm-save-btn" hidden>
+            ${icon('check', 14)} <span>Conferma e Salva</span>
           </button>
         </div>
       </div>
@@ -235,10 +284,7 @@ export function openAiModal(options = {}) {
   const div = document.createElement('div');
   div.innerHTML = modalHtml;
   document.body.appendChild(div);
-
-  // Monta il Nucleo Cognitivo 3D nell'header della modale IA
-  const modalOrbEl = div.querySelector('#ai-modal-orb-canvas');
-  const modalOrbInstance = modalOrbEl ? mountNeuralOrb3D(modalOrbEl, { size: 44, initialState: 'idle' }) : null;
+  syncToolbarInspectorBtn(true);
 
   const overlay = div.querySelector('#ai-assistant-overlay');
   const inputSection = div.querySelector('#ai-input-section');
@@ -247,12 +293,11 @@ export function openAiModal(options = {}) {
   const retryBtn = div.querySelector('#ai-retry-btn');
   const confirmBtn = div.querySelector('#ai-confirm-save-btn');
   const textInput = div.querySelector('#ai-text-input');
+  const processBtn = div.querySelector('#ai-process-btn');
 
   const defaultPlaceholder = textInput?.placeholder || '';
   const defaultSubtitle = div.querySelector('#ai-modal-subtitle')?.innerHTML || '';
-  const processBtn = div.querySelector('#ai-process-btn');
 
-  // --- Persona: Assistente Costruttivo | Avvocato del Diavolo ---
   function applyPersonaUi() {
     const profileId = selectAiProfile({ devilsAdvocate: devilsMode, activeModule });
     const profile = AI_PROFILES[profileId];
@@ -265,37 +310,44 @@ export function openAiModal(options = {}) {
     const banner = div.querySelector('#ai-persona-banner');
     if (banner) {
       banner.innerHTML = devilsMode
-        ? `<div class="persona-banner devil"><span style="font-size: 18px;">😈</span><div><strong>Modalità Avvocato del Diavolo attiva.</strong> Sottopongo a stress-test preventivi (scadenze, revisioni, buffer +25-35%), margini di compravendita (profitto orario reale vs tariffa dev) e carichi di allenamento (sonno + recupero). Non creo to-do né eventi.</div></div>`
-        : `<div class="persona-banner"><span style="font-size: 18px;">${profile.icon}</span><div><strong>Profilo attivo: ${profile.label}</strong> — selezionato in automatico${activeModule ? ` dal modulo “${escapeHtml(activeModule)}”` : ''}. ${profile.description}</div></div>`;
+        ? `<div class="persona-banner devil"><span>😈</span><div><strong>Avvocato del Diavolo attivo.</strong> Stress-test su preventivi (scadenze, revisioni, buffer +25-35%), margini di compravendita (profitto orario reale vs tariffa dev) e carichi di allenamento. Non crea record.</div></div>`
+        : `<div class="persona-banner"><span>${profile.icon}</span><div><strong>Profilo: ${profile.label}</strong>${activeModule ? ` · contesto “${escapeHtml(activeModule)}”` : ''}. ${profile.description}</div></div>`;
     }
 
     if (textInput) {
       textInput.placeholder = devilsMode
-        ? 'Es: Preventivo e-commerce a 3000€ da consegnare in 10 giorni, revisioni a volontà. Conviene? / Ho venduto 3 articoli su Vinted questa settimana, ne vale la pena?'
+        ? 'Es: Preventivo e-commerce a 3000€ da consegnare in 10 giorni con revisioni illimitate. Conviene?'
         : defaultPlaceholder;
     }
-    if (processBtn) processBtn.innerHTML = devilsMode ? '😈 Metti alla prova' : 'Elabora';
+    if (processBtn) {
+      processBtn.innerHTML = devilsMode
+        ? '<span>😈 Metti alla prova</span>'
+        : `${icon('sparkles', 14)} <span>Elabora</span>`;
+    }
     const subtitleEl = div.querySelector('#ai-modal-subtitle');
     if (subtitleEl) {
-      subtitleEl.innerHTML = devilsMode ? 'Socio critico: contesta le tue assunzioni con numeri reali' : defaultSubtitle;
+      subtitleEl.innerHTML = devilsMode ? 'Socio critico sui tuoi numeri reali' : defaultSubtitle;
     }
   }
 
   div.querySelectorAll('.persona-btn').forEach(btn => btn.addEventListener('click', () => {
     devilsMode = btn.dataset.persona === 'devil';
-    writeDevilsPref(devilsMode);
+    writeBoolPref(DEVIL_PREF_KEY, devilsMode);
     applyPersonaUi();
   }));
   applyPersonaUi();
 
-  // --- Coda Appunti del Giorno (cassetto collassabile) ---
-  renderNoteQueueBox(div.querySelector('#ai-queue-host'), { onProcess: () => runQueueBatch() });
+  const queueHandle = renderNoteQueueBox(div.querySelector('#ai-queue-host'), {
+    startCollapsed: !autoProcessQueue && store.getQueuedNotes().length === 0,
+    onProcess: () => runQueueBatch(),
+  });
 
-  let orbTypingTimer = null;
-  textInput?.addEventListener('input', () => {
-    modalOrbInstance?.setEnergy('active');
-    if (orbTypingTimer) clearTimeout(orbTypingTimer);
-    orbTypingTimer = setTimeout(() => modalOrbInstance?.setEnergy('idle'), 1200);
+  // Scorciatoia ⌘Enter / Ctrl+Enter nel campo testo per elaborare subito
+  textInput?.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      processBtn?.click();
+    }
   });
 
   let currentParsedResult = null;
@@ -304,8 +356,8 @@ export function openAiModal(options = {}) {
   let attachedAudioBase64 = null;
   let attachedAudioMime = null;
 
-  // Gestione Registrazione Audio Vocale
   let mediaRecorder = null;
+  let activeMediaStream = null;
   let audioChunks = [];
   let isRecording = false;
   let timerInterval = null;
@@ -316,10 +368,26 @@ export function openAiModal(options = {}) {
   const micTimer = div.querySelector('#mic-timer');
   const audioPreview = div.querySelector('#audio-preview-player');
 
+  const stopActiveRecording = () => {
+    if (timerInterval) {
+      clearInterval(timerInterval);
+      timerInterval = null;
+    }
+    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+      try { mediaRecorder.stop(); } catch { /* ignore */ }
+    }
+    if (activeMediaStream) {
+      activeMediaStream.getTracks().forEach(t => t.stop());
+      activeMediaStream = null;
+    }
+    isRecording = false;
+  };
+
   micBtn.addEventListener('click', async () => {
     if (!isRecording) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        activeMediaStream = stream;
         mediaRecorder = new MediaRecorder(stream);
         audioChunks = [];
 
@@ -330,7 +398,7 @@ export function openAiModal(options = {}) {
         mediaRecorder.onstop = () => {
           const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
           audioPreview.src = URL.createObjectURL(audioBlob);
-          audioPreview.style.display = 'block';
+          audioPreview.hidden = false;
 
           const reader = new FileReader();
           reader.onload = () => {
@@ -339,8 +407,8 @@ export function openAiModal(options = {}) {
           };
           reader.readAsDataURL(audioBlob);
 
-          // Ferma tracce microfono
           stream.getTracks().forEach(t => t.stop());
+          if (activeMediaStream === stream) activeMediaStream = null;
         };
 
         mediaRecorder.start();
@@ -348,39 +416,33 @@ export function openAiModal(options = {}) {
         micLabel.textContent = 'Interrompi';
         micBtn.classList.remove('btn-secondary');
         micBtn.classList.add('btn-danger');
-        micTimer.style.display = 'inline';
+        micTimer.hidden = false;
 
         secondsRecorded = 0;
         timerInterval = setInterval(() => {
           secondsRecorded++;
           const m = String(Math.floor(secondsRecorded / 60)).padStart(2, '0');
           const s = String(secondsRecorded % 60).padStart(2, '0');
-          micTimer.textContent = `${m}:${s} 🔴`;
+          micTimer.textContent = `${m}:${s} ●`;
         }, 1000);
       } catch (err) {
         alert('Impossibile accedere al microfono: ' + err.message);
       }
     } else {
-      // Ferma registrazione
-      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-        mediaRecorder.stop();
-      }
-      isRecording = false;
-      clearInterval(timerInterval);
+      stopActiveRecording();
       micLabel.textContent = 'Registra di nuovo';
       micBtn.classList.remove('btn-danger');
       micBtn.classList.add('btn-secondary');
-      micTimer.style.display = 'none';
+      micTimer.hidden = true;
     }
   });
 
-  // Gestione Upload Foto
   const photoInput = div.querySelector('#ai-photo-input');
   const photoPreviewName = div.querySelector('#photo-preview-name');
   photoInput.addEventListener('change', (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    photoPreviewName.textContent = `📎 ${file.name}`;
+    photoPreviewName.textContent = file.name;
 
     const reader = new FileReader();
     reader.onload = () => {
@@ -390,34 +452,37 @@ export function openAiModal(options = {}) {
     reader.readAsDataURL(file);
   });
 
-  // L'IA non ha risposto: si mostra il motivo scritto per esteso e non si propone nulla
   function showAiFailure(err) {
-    loadingSection.style.display = 'none';
-    inputSection.style.display = 'block';
+    loadingSection.hidden = true;
+    inputSection.hidden = false;
     const host = div.querySelector('#ai-persona-banner');
     if (host) {
       const prev = host.parentElement.querySelector('.ai-failure');
       if (prev) prev.remove();
       const box = document.createElement('div');
       box.className = 'notice err ai-failure';
-      box.innerHTML = `<strong>❌ L'IA non ha risposto, quindi non ho salvato né proposto nulla.</strong><br>${escapeHtml(err.message || String(err))}<br><span class="muted">Il testo che hai scritto è ancora qui: puoi riprovare, oppure usare le schermate normali. Per controllare l'IA: Impostazioni → Verifica IA.</span>`;
+      box.innerHTML = `<strong>L'IA non ha risposto: nessun dato salvato.</strong><br>${escapeHtml(err.message || String(err))}<br><span class="muted">Il testo inserito è ancora disponibile. Controlla lo stato in Impostazioni → Verifica IA.</span>`;
       host.insertAdjacentElement('afterend', box);
     }
   }
 
-  // Elaborazione Richiesta
-  div.querySelector('#ai-process-btn').addEventListener('click', async () => {
+  processBtn.addEventListener('click', async () => {
     const text = textInput.value.trim();
     if (!text && !attachedAudioBase64 && !attachedImageBase64) {
-      alert('Inserisci un testo, carica una foto o registra una nota vocale.');
+      textInput.focus();
+      showToast('Inserisci un testo, carica una foto o registra una nota vocale.', 'info');
       return;
     }
 
     batchContext = null;
-    inputSection.style.display = 'none';
-    loadingSection.style.display = 'block';
-    div.querySelector('#ai-loading-title').textContent = devilsMode ? 'L’Avvocato del Diavolo sta cercando i punti deboli...' : 'Analisi in corso...';
-    div.querySelector('#ai-loading-detail').textContent = devilsMode ? 'Incrocio preventivi, margini di compravendita e dati di recupero' : 'Estrazione to-do, appuntamenti e corrispondenze clienti';
+    inputSection.hidden = true;
+    loadingSection.hidden = false;
+    div.querySelector('#ai-loading-title').textContent = devilsMode
+      ? 'L’Avvocato del Diavolo sta verificando i punti deboli…'
+      : 'Analisi in corso…';
+    div.querySelector('#ai-loading-detail').textContent = devilsMode
+      ? 'Incrocio preventivi, margini di compravendita e parametri di recupero'
+      : 'Estrazione to-do, appuntamenti, finanze e corrispondenze clienti';
 
     try {
       const result = await processAiPrompt({
@@ -438,23 +503,21 @@ export function openAiModal(options = {}) {
     }
   });
 
-  // Elabora TUTTE le note in coda con UNA sola chiamata (profilo ingestion_batch)
   async function runQueueBatch() {
     const notes = store.getQueuedNotes();
     if (notes.length === 0) {
       showToast('La coda è vuota.', 'info');
       return;
     }
-    inputSection.style.display = 'none';
-    loadingSection.style.display = 'block';
-    div.querySelector('#ai-loading-title').textContent = `Elaboro ${notes.length} ${notes.length === 1 ? 'nota' : 'note'} in un’unica chiamata...`;
+    inputSection.hidden = true;
+    loadingSection.hidden = false;
+    div.querySelector('#ai-loading-title').textContent = `Elaboro ${notes.length} ${notes.length === 1 ? 'nota' : 'note'} in un’unica chiamata…`;
     div.querySelector('#ai-loading-detail').textContent = 'Profilo Ingestion Batch: estrazione multi-intent compatta';
 
     try {
       const result = await processNoteQueueBatch(notes, { preselectedClientId, activeModule });
       batchContext = {
         noteIds: result.noteIds,
-        // Al Second Brain va il testo pulito delle note (senza l'intestazione del prompt batch)
         rawText: notes.map(n => n.content).join('\n'),
         count: notes.length,
         source: result.source,
@@ -467,30 +530,30 @@ export function openAiModal(options = {}) {
   }
 
   function displayResults(data) {
-    loadingSection.style.display = 'none';
-    resultsSection.style.display = 'block';
-    retryBtn.style.display = 'inline-block';
-    confirmBtn.style.display = 'inline-block';
+    loadingSection.hidden = true;
+    resultsSection.hidden = false;
+    retryBtn.hidden = false;
+    confirmBtn.hidden = false;
 
     div.querySelector('#ai-summary-text').textContent = data.summary || 'Proposte estratte con successo';
     div.querySelector('#ai-todos-count').textContent = (data.todos || []).length;
     div.querySelector('#ai-appts-count').textContent = (data.appointments || []).length;
 
-    renderEngineBanner(data);
-    renderBatchBanner(data);
+    renderEngineBanner();
+    renderBatchBanner();
     renderCritique(data.critique);
     renderFinanceProposals(data.finance_transactions || []);
     renderTradingProposals(data.trading_items || []);
 
-    // Nessuna proposta da salvare (es. sola critica dell'Avvocato del Diavolo): il pulsante di salvataggio non serve
     const proposalCount = (data.todos || []).length + (data.appointments || []).length + (data.clients_to_create || []).length
       + (data.finance_transactions || []).length + (data.trading_items || []).length + (data.body_log ? 1 : 0);
     const critiqueOnly = proposalCount === 0 && Boolean(data.critique);
-    confirmBtn.style.display = critiqueOnly ? 'none' : 'inline-block';
-    const hintEl = div.querySelector('#ai-summary-text')?.nextElementSibling;
+    confirmBtn.hidden = critiqueOnly;
+
+    const hintEl = div.querySelector('#ai-summary-hint');
     if (hintEl) {
       hintEl.textContent = critiqueOnly
-        ? 'Analisi basata sui tuoi dati reali (preventivi, compravendita, Body). Nessun record viene creato.'
+        ? 'Analisi basata sui tuoi dati reali (preventivi, compravendita, Corpo). Nessun record viene creato.'
         : 'Controlla o modifica le proposte prima di salvare. Nessun record verrà creato senza la tua conferma.';
     }
 
@@ -498,14 +561,16 @@ export function openAiModal(options = {}) {
     if (brainBox && data.brainContext) {
       const bc = data.brainContext;
       if ((bc.activeFacts && bc.activeFacts.length > 0) || (bc.graphConnections && bc.graphConnections.length > 0)) {
-        brainBox.style.display = 'block';
+        brainBox.hidden = false;
         brainBox.innerHTML = `
-          <strong>🧠 Contesto Second Brain attivo iniettato:</strong>
-          ${bc.activeFacts.slice(0, 4).map(f => `<span class="badge badge-green" style="margin-left: 4px;">[${f.subject}] ${f.fact_key}: ${f.fact_value}</span>`).join('')}
-          ${bc.graphConnections.slice(0, 3).map(c => `<span class="badge badge-blue" style="margin-left: 4px;">${c.source_label} → ${c.target_label}</span>`).join('')}
+          <div class="font-semibold mb-2">Contesto Second Brain attivo:</div>
+          <div class="cluster-xs">
+            ${bc.activeFacts.slice(0, 4).map(f => `<span class="badge badge-green badge-sm">[${escapeHtml(f.subject)}] ${escapeHtml(f.fact_key)}: ${escapeHtml(f.fact_value)}</span>`).join('')}
+            ${bc.graphConnections.slice(0, 3).map(c => `<span class="badge badge-blue badge-sm">${escapeHtml(c.source_label)} → ${escapeHtml(c.target_label)}</span>`).join('')}
+          </div>
         `;
       } else {
-        brainBox.style.display = 'none';
+        brainBox.hidden = true;
       }
     }
 
@@ -515,57 +580,57 @@ export function openAiModal(options = {}) {
     div.querySelector('#ai-clients-count').textContent = clientsToCreate.length;
 
     if (clientsToCreate.length > 0) {
-      clientsSection.style.display = 'block';
+      clientsSection.hidden = false;
       clientsContainer.innerHTML = clientsToCreate.map((c, idx) => `
-        <div class="card ai-client-card" data-idx="${idx}" style="padding: 14px; margin-bottom: 0; border: 1px solid #bbf7d0; background: #f0fdf4;">
-          <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 8px;">
-            <label style="display: flex; align-items: center; gap: 8px; font-weight: 700; color: #166534;">
+        <div class="ai-proposal-card is-success ai-client-card" data-idx="${idx}">
+          <div class="row-between mb-2">
+            <label class="checkbox-label font-semibold text-success">
               <input type="checkbox" class="ai-include-client" data-idx="${idx}" checked />
-              Acquisisci Nuovo Cliente: ${c.company_name}
+              <span>Acquisisci Cliente: ${escapeHtml(c.company_name || '')}</span>
             </label>
-            <span class="badge badge-green">Onboarding Rilevato</span>
+            <span class="badge badge-green">Onboarding</span>
           </div>
 
           <div class="form-row">
-            <div class="form-group" style="flex: 2;">
+            <div class="form-group flex-2">
               <label class="form-label">Azienda / Nome *</label>
-              <input type="text" class="form-input ai-client-name" data-idx="${idx}" value="${c.company_name}" />
+              <input type="text" class="form-input ai-client-name" data-idx="${idx}" value="${escapeHtml(c.company_name || '')}" />
             </div>
-            <div class="form-group" style="flex: 1.5;">
+            <div class="form-group flex-1">
               <label class="form-label">Referente</label>
-              <input type="text" class="form-input ai-client-contact" data-idx="${idx}" value="${c.first_name ? `${c.first_name} ${c.last_name || ''}`.trim() : ''}" />
+              <input type="text" class="form-input ai-client-contact" data-idx="${idx}" value="${escapeHtml(c.first_name ? `${c.first_name} ${c.last_name || ''}`.trim() : '')}" />
             </div>
-            <div class="form-group" style="flex: 1.5;">
+            <div class="form-group flex-1">
               <label class="form-label">Email</label>
-              <input type="email" class="form-input ai-client-email" data-idx="${idx}" value="${c.email || ''}" />
+              <input type="email" class="form-input ai-client-email" data-idx="${idx}" value="${escapeHtml(c.email || '')}" />
             </div>
           </div>
 
           <div class="form-row">
-            <div class="form-group" style="flex: 1;">
+            <div class="form-group flex-1">
               <label class="form-label">Staging URL</label>
-              <input type="url" class="form-input ai-client-staging" data-idx="${idx}" value="${c.staging_url || ''}" placeholder="https://staging..." />
+              <input type="url" class="form-input ai-client-staging" data-idx="${idx}" value="${escapeHtml(c.staging_url || '')}" placeholder="https://staging..." />
             </div>
-            <div class="form-group" style="flex: 1;">
+            <div class="form-group flex-1">
               <label class="form-label">Produzione URL</label>
-              <input type="url" class="form-input ai-client-prod" data-idx="${idx}" value="${c.production_url || ''}" placeholder="https://www..." />
+              <input type="url" class="form-input ai-client-prod" data-idx="${idx}" value="${escapeHtml(c.production_url || '')}" placeholder="https://www..." />
             </div>
-            <div class="form-group" style="flex: 1;">
-              <label class="form-label">Repo GitHub (owner/repo)</label>
-              <input type="text" class="form-input ai-client-repo" data-idx="${idx}" value="${c.github_repo || ''}" placeholder="owner/repo" />
+            <div class="form-group flex-1">
+              <label class="form-label">Repo GitHub</label>
+              <input type="text" class="form-input ai-client-repo" data-idx="${idx}" value="${escapeHtml(c.github_repo || '')}" placeholder="owner/repo" />
             </div>
           </div>
 
           <div class="form-row">
-            <div class="form-group" style="flex: 2;">
+            <div class="form-group flex-2 form-group-last">
               <label class="form-label">Stack Tecnologico</label>
-              <input type="text" class="form-input ai-client-stack" data-idx="${idx}" value="${c.stack || ''}" placeholder="es. React, Next.js, Supabase" />
+              <input type="text" class="form-input ai-client-stack" data-idx="${idx}" value="${escapeHtml(c.stack || '')}" placeholder="es. Next.js, Supabase" />
             </div>
-            <div class="form-group" style="flex: 1;">
-              <label class="form-label">Canone Manutenzione (€)</label>
+            <div class="form-group flex-1 form-group-last">
+              <label class="form-label">Canone (€)</label>
               <input type="number" class="form-input ai-client-maintenance" data-idx="${idx}" step="0.01" value="${c.maintenance_amount || 0}" />
             </div>
-            <div class="form-group" style="flex: 1;">
+            <div class="form-group flex-1 form-group-last">
               <label class="form-label">Frequenza</label>
               <select class="form-select ai-client-freq" data-idx="${idx}">
                 <option value="monthly" ${c.maintenance_frequency === 'monthly' ? 'selected' : ''}>Mensile</option>
@@ -576,44 +641,42 @@ export function openAiModal(options = {}) {
         </div>
       `).join('');
     } else {
-      clientsSection.style.display = 'none';
+      clientsSection.hidden = true;
     }
 
-    // Rendering Diario Body (Biometria, Nutrizione & Allenamento Matrice)
     const bodySection = div.querySelector('#ai-body-section');
     const bodyContainer = div.querySelector('#ai-body-container');
     if (data.body_log && bodySection && bodyContainer) {
       const bl = data.body_log;
-      bodySection.style.display = 'block';
-      // Se è un body log, pre-imposta il dominio Second Brain su 'body'
+      bodySection.hidden = false;
       const domainSelect = div.querySelector('#ai-brain-domain');
       if (domainSelect) domainSelect.value = 'body';
 
       bodyContainer.innerHTML = `
-        <div class="card" style="padding: 14px; margin-bottom: 0; border: 1px solid #bbf7d0; background: #f0fdf4;">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-            <label style="display: flex; align-items: center; gap: 8px; font-weight: 700; color: #166534;">
+        <div class="ai-proposal-card is-success">
+          <div class="row-between mb-3">
+            <label class="checkbox-label font-semibold text-success">
               <input type="checkbox" id="ai-include-body" checked />
-              Salva nella Matrice Body (${bl.date})
+              <span>Salva nella Matrice Corpo (${escapeHtml(bl.date || '')})</span>
             </label>
-            <input type="date" id="ai-body-date" class="form-input" style="max-width: 150px; padding: 4px 8px; font-size: 12px;" value="${bl.date}" />
+            <input type="date" id="ai-body-date" class="form-input max-w-narrow" value="${escapeHtml(bl.date || '')}" />
           </div>
 
-          <div class="form-row" style="margin-bottom: 10px;">
+          <div class="form-row mb-2">
             <div class="form-group">
               <label class="form-label">Peso (kg)</label>
               <input type="number" step="0.1" id="ai-body-weight" class="form-input" value="${bl.body_weight_kg ?? ''}" placeholder="-" />
             </div>
             <div class="form-group">
-              <label class="form-label">Sonno (ore)</label>
+              <label class="form-label">Sonno (h)</label>
               <input type="number" step="0.5" id="ai-body-sleep" class="form-input" value="${bl.sleep_hours ?? ''}" placeholder="-" />
             </div>
             <div class="form-group">
-              <label class="form-label">Calorie (kcal)</label>
+              <label class="form-label">Kcal</label>
               <input type="number" step="10" id="ai-body-kcal" class="form-input" value="${bl.calories_kcal ?? ''}" placeholder="-" />
             </div>
             <div class="form-group">
-              <label class="form-label">Proteine (g)</label>
+              <label class="form-label">Prot (g)</label>
               <input type="number" step="1" id="ai-body-protein" class="form-input" value="${bl.protein_g ?? ''}" placeholder="-" />
             </div>
             <div class="form-group">
@@ -627,12 +690,12 @@ export function openAiModal(options = {}) {
           </div>
 
           ${(bl.workout_entries || []).length > 0 ? `
-            <div style="font-size: 12px; font-weight: 700; color: #166534; margin-bottom: 6px;">Celle Esercizi Rilevate:</div>
-            <div style="display: flex; flex-direction: column; gap: 6px;">
+            <div class="text-xs font-semibold text-secondary mb-2">Celle Esercizi Rilevate</div>
+            <div class="stack-xs">
               ${bl.workout_entries.map((we, idx) => `
-                <div style="display: flex; gap: 8px; align-items: center; background: #ffffff; padding: 6px 10px; border-radius: 6px; border: 1px solid #bbf7d0;">
-                  <span class="badge badge-blue" style="min-width: 110px; text-align: center;">${we.column_name}</span>
-                  <input type="text" class="form-input ai-body-workout-notation" data-idx="${idx}" data-col-id="${we.column_id}" data-cat="${we.category || 'pull'}" value="${we.raw_notation}" style="font-family: monospace; font-size: 12px;" />
+                <div class="ai-workout-row">
+                  <span class="badge badge-blue">${escapeHtml(we.column_name)}</span>
+                  <input type="text" class="form-input mono text-xs ai-body-workout-notation" data-idx="${idx}" data-col-id="${escapeHtml(we.column_id)}" data-cat="${escapeHtml(we.category || 'pull')}" value="${escapeHtml(we.raw_notation)}" />
                 </div>
               `).join('')}
             </div>
@@ -640,55 +703,52 @@ export function openAiModal(options = {}) {
         </div>
       `;
     } else if (bodySection) {
-      bodySection.style.display = 'none';
+      bodySection.hidden = true;
     }
 
     const todosContainer = div.querySelector('#ai-todos-container');
     const apptsContainer = div.querySelector('#ai-appts-container');
 
-    // Rendering To-do proposti
     if (!data.todos || data.todos.length === 0) {
-      todosContainer.innerHTML = `<div style="font-size: 12px; color: var(--text-muted); font-style: italic;">Nessun to-do identificato</div>`;
+      todosContainer.innerHTML = `<div class="text-xs text-tertiary italic">Nessun to-do identificato</div>`;
     } else {
       todosContainer.innerHTML = data.todos.map((t, idx) => `
-        <div class="card ai-todo-card" data-idx="${idx}" style="padding: 12px; margin-bottom: 0; border: 1px solid var(--border);">
-          <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 8px;">
-            <label style="display: flex; align-items: center; gap: 8px; font-weight: 700;">
+        <div class="ai-proposal-card ai-todo-card" data-idx="${idx}">
+          <div class="row-between mb-2">
+            <label class="checkbox-label font-semibold">
               <input type="checkbox" class="ai-include-todo" data-idx="${idx}" checked />
-              Includi To-do #${idx + 1}
+              <span>To-do #${idx + 1}</span>
             </label>
-            <span class="badge ${t.priority === 'urgente' ? 'badge-red' : 'badge-gray'}">${t.priority}</span>
+            <span class="badge ${t.priority === 'urgente' ? 'badge-red' : 'badge-gray'}">${escapeHtml(t.priority || 'media')}</span>
           </div>
 
           <div class="form-row">
-            <div class="form-group" style="flex: 3;">
+            <div class="form-group flex-3">
               <label class="form-label">Titolo</label>
-              <input type="text" class="form-input ai-todo-title" data-idx="${idx}" value="${t.title}" />
+              <input type="text" class="form-input ai-todo-title" data-idx="${idx}" value="${escapeHtml(t.title || '')}" />
             </div>
 
-            <div class="form-group" style="flex: 2;">
-              <label class="form-label">Cliente Associato</label>
+            <div class="form-group flex-2">
+              <label class="form-label">Cliente</label>
               <select class="form-select ai-todo-client" data-idx="${idx}">
                 <option value="">Nessun cliente</option>
                 ${clients.map(c => `
                   <option value="${c.id}" ${t.client_id === c.id ? 'selected' : ''}>
-                    ${c.company_name || `${c.first_name} ${c.last_name}`}
+                    ${escapeHtml(c.company_name || `${c.first_name} ${c.last_name}`)}
                   </option>
                 `).join('')}
               </select>
               ${t.client_name_proposed && !t.client_id ? `
-                <div style="font-size: 10px; color: var(--warning); margin-top: 2px;">
-                  ⚠️ Rilevato nel testo: "${t.client_name_proposed}". Scegli il cliente corretto se applicabile.
-                </div>
+                <div class="form-hint text-warning">Rilevato: "${escapeHtml(t.client_name_proposed)}"</div>
               ` : ''}
             </div>
 
-            <div class="form-group" style="flex: 1.5;">
+            <div class="form-group flex-2 form-group-last">
               <label class="form-label">Scadenza</label>
               <input type="datetime-local" class="form-input ai-todo-due" data-idx="${idx}" value="${t.due_date ? t.due_date.slice(0, 16) : ''}" />
             </div>
 
-            <div class="form-group" style="flex: 1;">
+            <div class="form-group flex-1 form-group-last">
               <label class="form-label">Compenso (€)</label>
               <input type="number" class="form-input ai-todo-comp" data-idx="${idx}" step="0.01" value="${t.compensation_amount || 0}" />
             </div>
@@ -697,46 +757,45 @@ export function openAiModal(options = {}) {
       `).join('');
     }
 
-    // Rendering Appuntamenti proposti
     if (!data.appointments || data.appointments.length === 0) {
-      apptsContainer.innerHTML = `<div style="font-size: 12px; color: var(--text-muted); font-style: italic;">Nessun appuntamento o shooting identificato</div>`;
+      apptsContainer.innerHTML = `<div class="text-xs text-tertiary italic">Nessun appuntamento identificato</div>`;
     } else {
       apptsContainer.innerHTML = data.appointments.map((a, idx) => `
-        <div class="card ai-appt-card" data-idx="${idx}" style="padding: 12px; margin-bottom: 0; border: 1px solid var(--border);">
-          <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 8px;">
-            <label style="display: flex; align-items: center; gap: 8px; font-weight: 700;">
+        <div class="ai-proposal-card ai-appt-card" data-idx="${idx}">
+          <div class="row-between mb-2">
+            <label class="checkbox-label font-semibold">
               <input type="checkbox" class="ai-include-appt" data-idx="${idx}" checked />
-              Includi Evento #${idx + 1}
+              <span>Evento #${idx + 1}</span>
             </label>
-            <span class="badge ${a.is_shooting ? 'badge-blue' : 'badge-gray'}">${a.is_shooting ? (a.shooting_type || 'Shooting') : 'Incontro'}</span>
+            <span class="badge ${a.is_shooting ? 'badge-blue' : 'badge-gray'}">${escapeHtml(a.is_shooting ? (a.shooting_type || 'Shooting') : 'Incontro')}</span>
           </div>
 
           <div class="form-row">
-            <div class="form-group" style="flex: 3;">
+            <div class="form-group flex-3">
               <label class="form-label">Titolo</label>
-              <input type="text" class="form-input ai-appt-title" data-idx="${idx}" value="${a.title}" />
+              <input type="text" class="form-input ai-appt-title" data-idx="${idx}" value="${escapeHtml(a.title || '')}" />
             </div>
 
-            <div class="form-group" style="flex: 2;">
-              <label class="form-label">Cliente Associato</label>
+            <div class="form-group flex-2">
+              <label class="form-label">Cliente</label>
               <select class="form-select ai-appt-client" data-idx="${idx}">
                 <option value="">Nessun cliente</option>
                 ${clients.map(c => `
                   <option value="${c.id}" ${a.client_id === c.id ? 'selected' : ''}>
-                    ${c.company_name || `${c.first_name} ${c.last_name}`}
+                    ${escapeHtml(c.company_name || `${c.first_name} ${c.last_name}`)}
                   </option>
                 `).join('')}
               </select>
             </div>
 
-            <div class="form-group" style="flex: 1.5;">
+            <div class="form-group flex-2 form-group-last">
               <label class="form-label">Inizio</label>
               <input type="datetime-local" class="form-input ai-appt-start" data-idx="${idx}" value="${a.start_time ? a.start_time.slice(0, 16) : ''}" />
             </div>
 
-            <div class="form-group" style="flex: 1.5;">
+            <div class="form-group flex-2 form-group-last">
               <label class="form-label">Luogo</label>
-              <input type="text" class="form-input ai-appt-loc" data-idx="${idx}" value="${a.location || ''}" placeholder="Luogo o Studio" />
+              <input type="text" class="form-input ai-appt-loc" data-idx="${idx}" value="${escapeHtml(a.location || '')}" placeholder="Luogo o Link" />
             </div>
           </div>
         </div>
@@ -744,44 +803,43 @@ export function openAiModal(options = {}) {
     }
   }
 
-  function renderEngineBanner(data) {
+  function renderEngineBanner() {
     const el = div.querySelector('#ai-engine-banner');
-    if (!el) return;
-    el.innerHTML = '';
+    if (el) el.innerHTML = '';
   }
 
-  function renderBatchBanner(data) {
+  function renderBatchBanner() {
     const el = div.querySelector('#ai-batch-banner');
     if (!el) return;
     if (!batchContext) {
-      el.style.display = 'none';
+      el.hidden = true;
       return;
     }
-    el.style.display = 'block';
-    el.innerHTML = `<div class="persona-banner" style="margin-bottom: 14px;"><span style="font-size: 18px;">⚡</span><div><strong>${batchContext.count} ${batchContext.count === 1 ? 'nota elaborata' : 'note elaborate'} in 1 chiamata</strong> · profilo Ingestion Batch · ${escapeHtml(SOURCE_LABELS[batchContext.source] || batchContext.source || '')}. Le note restano in coda finché non confermi il salvataggio.</div></div>`;
+    el.hidden = false;
+    el.innerHTML = `<div class="persona-banner mb-3"><span>⚡</span><div><strong>${batchContext.count} ${batchContext.count === 1 ? 'nota elaborata' : 'note elaborate'} in 1 chiamata</strong> · ${escapeHtml(SOURCE_LABELS[batchContext.source] || batchContext.source || '')}. Le note restano in coda finché non confermi.</div></div>`;
   }
 
   function renderCritique(critique) {
     const el = div.querySelector('#ai-critique-section');
     if (!el) return;
     if (!critique) {
-      el.style.display = 'none';
+      el.hidden = true;
       el.innerHTML = '';
       return;
     }
     const buffer = critique.buffer_percent && critique.buffer_percent.min != null
-      ? `<span class="badge badge-yellow">Buffer rischio +${critique.buffer_percent.min}-${critique.buffer_percent.max}%</span>` : '';
+      ? `<span class="badge badge-yellow mono">Buffer +${critique.buffer_percent.min}-${critique.buffer_percent.max}%</span>` : '';
     const hourly = critique.hourly_profit != null
-      ? `<span class="badge badge-red">Profitto orario reale ${formatCurrency(critique.hourly_profit)}/h</span>` : '';
-    el.style.display = 'block';
+      ? `<span class="badge badge-red mono">${formatCurrency(critique.hourly_profit)}/h</span>` : '';
+    el.hidden = false;
     el.innerHTML = `
       <div class="critique-card">
-        <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap;">
-          <div style="font-weight: 700; font-size: 14px;">😈 ${escapeHtml(critique.verdict || 'Analisi critica')}</div>
-          <div style="display: flex; gap: 6px; flex-wrap: wrap;">${buffer}${hourly}</div>
+        <div class="row-between-start">
+          <div class="font-bold text-base">😈 ${escapeHtml(critique.verdict || 'Analisi critica')}</div>
+          <div class="cluster-xs">${buffer}${hourly}</div>
         </div>
-        ${(critique.risks || []).length > 0 ? `<h4>Rischi individuati</h4><ul>${critique.risks.map(r => `<li>⚠️ ${escapeHtml(r)}</li>`).join('')}</ul>` : ''}
-        ${(critique.recommendations || []).length > 0 ? `<h4>Cosa fare invece</h4><ul>${critique.recommendations.map(r => `<li>✅ ${escapeHtml(r)}</li>`).join('')}</ul>` : ''}
+        ${(critique.risks || []).length > 0 ? `<h4>Rischi individuati</h4><ul>${critique.risks.map(r => `<li>${escapeHtml(r)}</li>`).join('')}</ul>` : ''}
+        ${(critique.recommendations || []).length > 0 ? `<h4>Azioni consigliate</h4><ul>${critique.recommendations.map(r => `<li>${escapeHtml(r)}</li>`).join('')}</ul>` : ''}
       </div>`;
   }
 
@@ -791,45 +849,45 @@ export function openAiModal(options = {}) {
     div.querySelector('#ai-finance-count').textContent = items.length;
     if (!section || !container) return;
     if (items.length === 0) {
-      section.style.display = 'none';
+      section.hidden = true;
       container.innerHTML = '';
       return;
     }
-    section.style.display = 'block';
+    section.hidden = false;
     container.innerHTML = `
       <datalist id="ai-fin-cat-list">${[...new Set([...EXPENSE_CATEGORIES, ...INCOME_CATEGORIES])].map(c => `<option value="${escapeHtml(c)}"></option>`).join('')}</datalist>
       ${items.map((t, idx) => `
-        <div class="card ai-fin-card" style="padding: 12px; margin-bottom: 0; border: 1px solid ${t.type === 'income' ? '#bbf7d0' : '#fecaca'};">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-            <label style="display: flex; align-items: center; gap: 8px; font-weight: 700;">
+        <div class="ai-proposal-card ${t.type === 'income' ? 'is-success' : 'is-danger'} ai-fin-card">
+          <div class="row-between mb-2">
+            <label class="checkbox-label font-semibold">
               <input type="checkbox" class="ai-include-fin" data-idx="${idx}" checked />
-              Registra movimento #${idx + 1}
+              <span>Movimento #${idx + 1}</span>
             </label>
             <span class="badge ${t.type === 'income' ? 'badge-green' : 'badge-red'}">${t.type === 'income' ? 'Entrata' : 'Uscita'}</span>
           </div>
           <div class="form-row">
-            <div class="form-group" style="flex: 3;">
+            <div class="form-group flex-3">
               <label class="form-label">Descrizione</label>
               <input type="text" class="form-input ai-fin-desc" data-idx="${idx}" value="${escapeHtml(t.description)}" />
             </div>
-            <div class="form-group" style="flex: 1;">
+            <div class="form-group flex-1">
               <label class="form-label">Tipo</label>
               <select class="form-select ai-fin-type" data-idx="${idx}">
                 <option value="expense" ${t.type === 'expense' ? 'selected' : ''}>Uscita</option>
                 <option value="income" ${t.type === 'income' ? 'selected' : ''}>Entrata</option>
               </select>
             </div>
-            <div class="form-group" style="flex: 1;">
+            <div class="form-group flex-1">
               <label class="form-label">Importo (€)</label>
               <input type="number" step="0.01" min="0" class="form-input ai-fin-amt" data-idx="${idx}" value="${t.amount}" />
             </div>
           </div>
           <div class="form-row">
-            <div class="form-group" style="flex: 2;">
+            <div class="form-group flex-2 form-group-last">
               <label class="form-label">Categoria</label>
               <input type="text" list="ai-fin-cat-list" class="form-input ai-fin-cat" data-idx="${idx}" value="${escapeHtml(t.category)}" />
             </div>
-            <div class="form-group" style="flex: 1;">
+            <div class="form-group flex-1 form-group-last">
               <label class="form-label">Data</label>
               <input type="date" class="form-input ai-fin-date" data-idx="${idx}" value="${escapeHtml(t.date)}" />
             </div>
@@ -843,26 +901,26 @@ export function openAiModal(options = {}) {
     div.querySelector('#ai-trading-count').textContent = items.length;
     if (!section || !container) return;
     if (items.length === 0) {
-      section.style.display = 'none';
+      section.hidden = true;
       container.innerHTML = '';
       return;
     }
-    section.style.display = 'block';
+    section.hidden = false;
     container.innerHTML = items.map((t, idx) => `
-      <div class="card ai-trade-card" style="padding: 12px; margin-bottom: 0; border: 1px solid #bfdbfe;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-          <label style="display: flex; align-items: center; gap: 8px; font-weight: 700;">
+      <div class="ai-proposal-card is-accent ai-trade-card">
+        <div class="row-between mb-2">
+          <label class="checkbox-label font-semibold">
             <input type="checkbox" class="ai-include-trade" data-idx="${idx}" checked />
-            Aggiungi articolo #${idx + 1}
+            <span>Articolo #${idx + 1}</span>
           </label>
           <span class="badge badge-blue">${t.status === 'sold' ? 'Venduto' : 'In vendita'}</span>
         </div>
         <div class="form-row">
-          <div class="form-group" style="flex: 3;">
+          <div class="form-group flex-3">
             <label class="form-label">Oggetto</label>
             <input type="text" class="form-input ai-trade-title" data-idx="${idx}" value="${escapeHtml(t.title)}" />
           </div>
-          <div class="form-group" style="flex: 1;">
+          <div class="form-group flex-1">
             <label class="form-label">Piattaforma</label>
             <select class="form-select ai-trade-platform" data-idx="${idx}">
               ${TRADING_PLATFORMS.map(p => `<option value="${p}" ${t.platform === p ? 'selected' : ''}>${p}</option>`).join('')}
@@ -870,24 +928,22 @@ export function openAiModal(options = {}) {
           </div>
         </div>
         <div class="form-row">
-          <div class="form-group"><label class="form-label">Acquisto (€)</label><input type="number" step="0.01" min="0" class="form-input ai-trade-purchase" data-idx="${idx}" value="${t.purchase_price}" /></div>
-          <div class="form-group"><label class="form-label">Extra (€)</label><input type="number" step="0.01" min="0" class="form-input ai-trade-extra" data-idx="${idx}" value="${t.extra_costs || 0}" /></div>
-          <div class="form-group"><label class="form-label">Commissioni (€)</label><input type="number" step="0.01" min="0" class="form-input ai-trade-fees" data-idx="${idx}" value="${t.platform_fees || 0}" /></div>
-          <div class="form-group"><label class="form-label">Vendita (€)</label><input type="number" step="0.01" min="0" class="form-input ai-trade-sale" data-idx="${idx}" value="${t.sale_price ?? ''}" placeholder="non venduto" /></div>
+          <div class="form-group form-group-last"><label class="form-label">Acquisto (€)</label><input type="number" step="0.01" min="0" class="form-input ai-trade-purchase" data-idx="${idx}" value="${t.purchase_price}" /></div>
+          <div class="form-group form-group-last"><label class="form-label">Extra (€)</label><input type="number" step="0.01" min="0" class="form-input ai-trade-extra" data-idx="${idx}" value="${t.extra_costs || 0}" /></div>
+          <div class="form-group form-group-last"><label class="form-label">Comm. (€)</label><input type="number" step="0.01" min="0" class="form-input ai-trade-fees" data-idx="${idx}" value="${t.platform_fees || 0}" /></div>
+          <div class="form-group form-group-last"><label class="form-label">Vendita (€)</label><input type="number" step="0.01" min="0" class="form-input ai-trade-sale" data-idx="${idx}" value="${t.sale_price ?? ''}" placeholder="in stock" /></div>
         </div>
       </div>`).join('');
   }
 
-  // Riprova
   retryBtn.addEventListener('click', () => {
     batchContext = null;
-    resultsSection.style.display = 'none';
-    retryBtn.style.display = 'none';
-    confirmBtn.style.display = 'none';
-    inputSection.style.display = 'block';
+    resultsSection.hidden = true;
+    retryBtn.hidden = true;
+    confirmBtn.hidden = true;
+    inputSection.hidden = false;
   });
 
-  // Conferma e Salva nel gestionale
   confirmBtn.addEventListener('click', async () => {
     if (!currentParsedResult) return;
 
@@ -900,7 +956,6 @@ export function openAiModal(options = {}) {
     let savedToBrain = false;
     const clientNameToIdMap = {};
 
-    // 0. Salva eventuale Diario Body (Biometria + Macro + Celle Allenamento)
     if (currentParsedResult.body_log && div.querySelector('#ai-include-body')?.checked) {
       const logDate = div.querySelector('#ai-body-date')?.value || currentParsedResult.body_log.date;
       const weightVal = div.querySelector('#ai-body-weight')?.value;
@@ -955,7 +1010,6 @@ export function openAiModal(options = {}) {
       }
     }
 
-    // 0b. Salva movimenti finanziari e articoli di compravendita confermati (scrittura batch)
     const financeToCreate = [];
     div.querySelectorAll('.ai-include-fin:checked').forEach(cb => {
       const idx = cb.dataset.idx;
@@ -1000,7 +1054,6 @@ export function openAiModal(options = {}) {
       createdTradingCount = store.createBatch('trading_items', tradingToCreate).length;
     }
 
-    // 1. Salva nuovi clienti confermati (Onboarding)
     div.querySelectorAll('.ai-include-client:checked').forEach(cb => {
       const idx = cb.dataset.idx;
       const rawC = currentParsedResult.clients_to_create[idx];
@@ -1044,7 +1097,6 @@ export function openAiModal(options = {}) {
       if (contact_person) clientNameToIdMap[contact_person.toLowerCase()] = newClient.id;
     });
 
-    // 2. Salva to-do confermati
     div.querySelectorAll('.ai-include-todo:checked').forEach(cb => {
       const idx = cb.dataset.idx;
       const title = div.querySelector(`.ai-todo-title[data-idx="${idx}"]`).value.trim();
@@ -1052,7 +1104,6 @@ export function openAiModal(options = {}) {
       const due = div.querySelector(`.ai-todo-due[data-idx="${idx}"]`).value || null;
       const comp = parseFloat(div.querySelector(`.ai-todo-comp[data-idx="${idx}"]`).value) || 0;
 
-      // Se non selezionato esplicitamente, controlla se corrisponde a un cliente appena creato
       if (!clientId && currentParsedResult.todos[idx]?.client_name_proposed) {
         const propName = currentParsedResult.todos[idx].client_name_proposed.toLowerCase();
         for (const [nameKey, newId] of Object.entries(clientNameToIdMap)) {
@@ -1078,7 +1129,6 @@ export function openAiModal(options = {}) {
       }
     });
 
-    // 3. Salva appuntamenti ed eventi confermati
     div.querySelectorAll('.ai-include-appt:checked').forEach(cb => {
       const idx = cb.dataset.idx;
       const title = div.querySelector(`.ai-appt-title[data-idx="${idx}"]`).value.trim();
@@ -1113,45 +1163,50 @@ export function openAiModal(options = {}) {
     });
 
     const parts = [];
-    if (savedBodyLog) parts.push('Diario Body registrato');
-    if (createdFinanceCount > 0) parts.push(`${createdFinanceCount} Movimenti finanziari`);
-    if (createdTradingCount > 0) parts.push(`${createdTradingCount} Articoli compravendita`);
-    if (createdClientsCount > 0) parts.push(`${createdClientsCount} Clienti acquisiti`);
-    if (createdTodosCount > 0) parts.push(`${createdTodosCount} To-do creati`);
-    if (createdApptsCount > 0) parts.push(`${createdApptsCount} Eventi in agenda`);
-    if (savedToBrain) parts.push('Conoscenza salvata nel Second Brain');
+    if (savedBodyLog) parts.push('Diario Corpo registrato');
+    if (createdFinanceCount > 0) parts.push(`${createdFinanceCount} movimenti`);
+    if (createdTradingCount > 0) parts.push(`${createdTradingCount} articoli`);
+    if (createdClientsCount > 0) parts.push(`${createdClientsCount} clienti`);
+    if (createdTodosCount > 0) parts.push(`${createdTodosCount} to-do`);
+    if (createdApptsCount > 0) parts.push(`${createdApptsCount} eventi`);
+    if (savedToBrain) parts.push('Second Brain aggiornato');
 
-    // La coda viene svuotata solo dopo la conferma: chiudendo senza salvare le note restano disponibili
     if (batchContext) {
       store.markNotesProcessed(batchContext.noteIds);
-      parts.push(`${batchContext.count} note della coda elaborate`);
+      parts.push(`${batchContext.count} note coda elaborate`);
       batchContext = null;
     }
 
-    showToast(`Operazione completata: ${parts.join(', ') || 'Nessun elemento selezionato'}.`, 'success', 5200);
-    modalOrbInstance?.destroy?.();
-    div.remove();
+    showToast(`Salvato: ${parts.join(', ') || 'nessun elemento selezionato'}.`, 'success', 5000);
+    destroyNow();
     if (onSaved) onSaved();
   });
 
-  const closeModal = () => {
-    modalOrbInstance?.destroy?.();
+  function destroyNow() {
+    stopActiveRecording();
+    queueHandle?.destroy?.();
     div.remove();
-  };
-  div.querySelector('#close-ai-modal-btn').addEventListener('click', closeModal);
-  div.querySelector('#ai-cancel-btn').addEventListener('click', closeModal);
+    activeCleanup = null;
+    syncToolbarInspectorBtn(false);
+  }
+
+  activeCleanup = destroyNow;
+
+  div.querySelector('#close-ai-modal-btn').addEventListener('click', destroyNow);
+  div.querySelector('#ai-cancel-btn').addEventListener('click', destroyNow);
   div.querySelector('#ai-toggle-width-btn')?.addEventListener('click', () => {
-    overlay.classList.toggle('ai-drawer-wide');
+    isWide = overlay.classList.toggle('ai-drawer-wide');
+    writeBoolPref(DRAWER_WIDE_KEY, isWide);
   });
 
-  // Safe backdrop click
+  // Safe backdrop click su viewport mobile (< 1024px) dove l'overlay è modale
   let mouseDownOnBackdrop = false;
   overlay.addEventListener('mousedown', (e) => {
     mouseDownOnBackdrop = (e.target === overlay);
   });
   overlay.addEventListener('mouseup', (e) => {
     if (mouseDownOnBackdrop && e.target === overlay) {
-      closeModal();
+      destroyNow();
     }
     mouseDownOnBackdrop = false;
   });
@@ -1162,6 +1217,6 @@ export function openAiModal(options = {}) {
   } else if (autoRun && initialText) {
     setTimeout(() => processBtn?.click(), 0);
   } else {
-    setTimeout(() => textInput?.focus(), 50);
+    textInput?.focus();
   }
 }

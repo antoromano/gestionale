@@ -6,6 +6,13 @@ import { formatCurrency, formatDate } from '../utils/formatters.js';
 import { calculateQuoteTotals, calculatePaymentBalance } from '../utils/calculations.js';
 import { generateId } from '../utils/id.js';
 import { openTodoModal } from './todos.js';
+import { icon } from '../utils/icons.js';
+
+const esc = (v) => String(v ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;');
 
 export function openQuoteManagerModal(quoteId, parentContainer, router, onUpdated) {
   const modalContainer = parentContainer.querySelector('#quotes-modal-container') || document.body;
@@ -15,63 +22,62 @@ export function openQuoteManagerModal(quoteId, parentContainer, router, onUpdate
   const { quote, items, extraServices, payments, client } = quoteDetails;
   const linkedTodos = store.getAll('todos').filter(t => t.quote_id === quoteId);
 
-  // Calcolo totale con extra approvati e residuo
   const quoteTotals = calculateQuoteTotals(quote, items, extraServices);
   const paymentBalance = calculatePaymentBalance(quoteTotals.finalEffectiveTotal, payments);
 
   const clientName = client
-    ? (client.company_name || `${client.first_name} ${client.last_name}`)
+    ? (client.company_name || `${client.first_name || ''} ${client.last_name || ''}`.trim())
     : (quote.recipient_manual?.company_name || `${quote.recipient_manual?.first_name || ''} ${quote.recipient_manual?.last_name || ''}`.trim() || 'Destinatario');
 
   const modalHtml = `
     <div class="modal-overlay" id="quote-manager-overlay">
-      <div class="modal-dialog modal-lg" style="max-width: 950px; max-height: 90vh;">
+      <div class="modal-dialog modal-lg">
         <div class="modal-header">
           <div>
-            <div class="modal-title">Gestisci Preventivo N. ${quote.quote_number}</div>
-            <div style="font-size: 12px; color: var(--text-muted);">${quote.title} • Cliente: <strong>${clientName}</strong></div>
+            <div class="modal-title">Gestisci Preventivo <span class="mono text-accent">N. ${esc(quote.quote_number)}</span></div>
+            <div class="modal-subtitle">${esc(quote.title)} • Cliente: <strong class="text-secondary">${esc(clientName)}</strong></div>
           </div>
-          <button type="button" class="btn btn-sm btn-secondary" id="close-quote-mgr-btn">✕</button>
+          <button type="button" class="btn btn-sm btn-secondary btn-icon" id="close-quote-mgr-btn" aria-label="Chiudi">${icon('close', 14)}</button>
         </div>
 
-        <div class="modal-body" style="padding: 20px; overflow-y: auto;">
+        <div class="modal-body">
           <!-- Schede Sintesi Economica -->
-          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 20px;">
-            <div style="background: #f8fafc; padding: 12px; border-radius: var(--radius); border: 1px solid var(--border);">
-              <div style="font-size: 11px; text-transform: uppercase; color: var(--text-muted); font-weight: 600;">Totale Concordato Base</div>
-              <div style="font-size: 17px; font-weight: 800; color: var(--text-main); margin-top: 4px;">${formatCurrency(quoteTotals.agreedBaseTotal)}</div>
+          <div class="kpi-grid">
+            <div class="kpi-card kpi-card-subtle">
+              <div class="kpi-label">Concordato Base</div>
+              <div class="kpi-value kpi-value-sm">${formatCurrency(quoteTotals.agreedBaseTotal)}</div>
             </div>
 
-            <div style="background: #f8fafc; padding: 12px; border-radius: var(--radius); border: 1px solid var(--border);">
-              <div style="font-size: 11px; text-transform: uppercase; color: var(--text-muted); font-weight: 600;">Extra Approvati</div>
-              <div style="font-size: 17px; font-weight: 800; color: var(--accent); margin-top: 4px;">+${formatCurrency(quoteTotals.extraApprovedTotal)}</div>
-              ${quoteTotals.extraProposedTotal > 0 ? `<div style="font-size: 10px; color: var(--warning); margin-top: 2px;">(${formatCurrency(quoteTotals.extraProposedTotal)} proposti)</div>` : ''}
+            <div class="kpi-card kpi-card-subtle">
+              <div class="kpi-label">Extra Approvati</div>
+              <div class="kpi-value kpi-value-sm accent">+${formatCurrency(quoteTotals.extraApprovedTotal)}</div>
+              ${quoteTotals.extraProposedTotal > 0 ? `<div class="kpi-sub text-warning mono">${formatCurrency(quoteTotals.extraProposedTotal)} proposti</div>` : ''}
             </div>
 
-            <div style="background: #f8fafc; padding: 12px; border-radius: var(--radius); border: 1px solid var(--border);">
-              <div style="font-size: 11px; text-transform: uppercase; color: var(--text-muted); font-weight: 600;">Totale Effettivo Lavoro</div>
-              <div style="font-size: 17px; font-weight: 800; color: var(--primary); margin-top: 4px;">${formatCurrency(quoteTotals.finalEffectiveTotal)}</div>
+            <div class="kpi-card kpi-card-subtle">
+              <div class="kpi-label">Totale Effettivo</div>
+              <div class="kpi-value kpi-value-sm">${formatCurrency(quoteTotals.finalEffectiveTotal)}</div>
             </div>
 
-            <div style="background: #f8fafc; padding: 12px; border-radius: var(--radius); border: 1px solid var(--border);">
-              <div style="font-size: 11px; text-transform: uppercase; color: var(--text-muted); font-weight: 600;">Incassato Reale</div>
-              <div style="font-size: 17px; font-weight: 800; color: var(--success); margin-top: 4px;">${formatCurrency(paymentBalance.collectedAmount)}</div>
+            <div class="kpi-card kpi-card-subtle">
+              <div class="kpi-label">Incassato Reale</div>
+              <div class="kpi-value kpi-value-sm positive">${formatCurrency(paymentBalance.collectedAmount)}</div>
             </div>
 
-            <div style="background: #f8fafc; padding: 12px; border-radius: var(--radius); border: 1px solid var(--border);">
-              <div style="font-size: 11px; text-transform: uppercase; color: var(--text-muted); font-weight: 600;">Residuo da Incassare</div>
-              <div style="font-size: 17px; font-weight: 800; color: ${paymentBalance.residualAmount > 0 ? 'var(--danger)' : 'var(--text-muted)'}; margin-top: 4px;">
+            <div class="kpi-card kpi-card-subtle">
+              <div class="kpi-label">Residuo</div>
+              <div class="kpi-value kpi-value-sm ${paymentBalance.residualAmount > 0 ? 'negative' : ''}">
                 ${formatCurrency(paymentBalance.residualAmount)}
               </div>
             </div>
           </div>
 
           <!-- Stato Lavoro e Consegna Prevista -->
-          <div class="card" style="padding: 16px; margin-bottom: 20px;">
-            <div style="font-weight: 700; font-size: 14px; margin-bottom: 12px;">Avanzamento e Consegna Lavoro</div>
-            <div class="form-row">
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Stato del Lavoro</label>
+          <div class="card card-compact">
+            <div class="card-title mb-3">Avanzamento e Consegna Lavoro</div>
+            <div class="form-row row-center">
+              <div class="form-group flex-1 form-group-last">
+                <label class="form-label" for="qm-work-status">Stato del Lavoro</label>
                 <select id="qm-work-status" class="form-select">
                   <option value="Da iniziare" ${quote.work_status === 'Da iniziare' ? 'selected' : ''}>Da iniziare</option>
                   <option value="In lavorazione" ${quote.work_status === 'In lavorazione' ? 'selected' : ''}>In lavorazione</option>
@@ -81,30 +87,29 @@ export function openQuoteManagerModal(quoteId, parentContainer, router, onUpdate
                 </select>
               </div>
 
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Consegna Prevista</label>
-                <input type="date" id="qm-expected-delivery" class="form-input" value="${quote.expected_delivery || ''}" />
+              <div class="form-group flex-1 form-group-last">
+                <label class="form-label" for="qm-expected-delivery">Consegna Prevista</label>
+                <input type="date" id="qm-expected-delivery" class="form-input mono" value="${esc(quote.expected_delivery || '')}" />
               </div>
 
-              <div style="display: flex; align-items: flex-end; padding-bottom: 16px;">
+              <div class="mt-3">
                 <button type="button" id="qm-save-status-btn" class="btn btn-secondary">Aggiorna Stato</button>
               </div>
             </div>
           </div>
 
-          <!-- SEZIONE PAGAMENTI REGISTRATI E ACCONTI -->
-          <div class="card" style="padding: 16px; margin-bottom: 20px;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-              <div style="font-weight: 700; font-size: 14px;">Piano Pagamenti & Acconti</div>
-              <button type="button" id="qm-add-payment-btn" class="btn btn-sm btn-primary">+ Registra Pagamento / Acconto</button>
+          <!-- Sezione Pagamenti Registrati e Acconti -->
+          <div class="card card-compact">
+            <div class="card-header">
+              <div class="card-title">Piano Pagamenti & Acconti</div>
+              <button type="button" id="qm-add-payment-btn" class="btn btn-sm btn-primary">${icon('plus', 13)} <span>Registra Pagamento</span></button>
             </div>
 
-            <!-- Form Registrazione Rapida Pagamento (incluso acconto) -->
-            <div id="qm-payment-form-pane" style="display: none; padding: 14px; background: #f8fafc; border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 14px;">
-              <div id="p-form-title" style="font-weight: 700; font-size: 13px; margin-bottom: 10px;">Nuovo Movimento Pagamento</div>
+            <div id="qm-payment-form-pane" class="surface-box mb-3" hidden>
+              <div id="p-form-title" class="font-semibold text-base mb-2">Nuovo Movimento Pagamento</div>
               <div class="form-row">
-                <div class="form-group" style="flex: 1;">
-                  <label class="form-label">Tipo Movimento *</label>
+                <div class="form-group flex-1">
+                  <label class="form-label" for="p-type">Tipo Movimento *</label>
                   <select id="p-type" class="form-select">
                     <option value="acconto">Acconto</option>
                     <option value="saldo">Saldo</option>
@@ -113,12 +118,12 @@ export function openQuoteManagerModal(quoteId, parentContainer, router, onUpdate
                     <option value="altro">Altro</option>
                   </select>
                 </div>
-                <div class="form-group" style="flex: 1;">
-                  <label class="form-label">Importo (€) *</label>
-                  <input type="number" id="p-amount" class="form-input" step="0.01" placeholder="0.00" required />
+                <div class="form-group flex-1">
+                  <label class="form-label" for="p-amount">Importo (€) *</label>
+                  <input type="number" id="p-amount" class="form-input mono" step="0.01" placeholder="0.00" required />
                 </div>
-                <div class="form-group" style="flex: 1;">
-                  <label class="form-label">Stato Pagamento</label>
+                <div class="form-group flex-1">
+                  <label class="form-label" for="p-status">Stato Pagamento</label>
                   <select id="p-status" class="form-select">
                     <option value="incassato">Incassato (Effettivo)</option>
                     <option value="previsto">Previsto (Non aumenta incassato)</option>
@@ -128,12 +133,12 @@ export function openQuoteManagerModal(quoteId, parentContainer, router, onUpdate
               </div>
 
               <div class="form-row">
-                <div class="form-group" style="flex: 1;">
-                  <label class="form-label">Data Effettiva / Prevista</label>
-                  <input type="date" id="p-date" class="form-input" value="${new Date().toISOString().split('T')[0]}" />
+                <div class="form-group flex-1">
+                  <label class="form-label" for="p-date">Data Effettiva / Prevista</label>
+                  <input type="date" id="p-date" class="form-input mono" value="${new Date().toISOString().split('T')[0]}" />
                 </div>
-                <div class="form-group" style="flex: 1;">
-                  <label class="form-label">Metodo di Pagamento</label>
+                <div class="form-group flex-1">
+                  <label class="form-label" for="p-method">Metodo di Pagamento</label>
                   <select id="p-method" class="form-select">
                     <option value="Bonifico">Bonifico Bancario</option>
                     <option value="Carta / POS">Carta / POS</option>
@@ -142,54 +147,57 @@ export function openQuoteManagerModal(quoteId, parentContainer, router, onUpdate
                     <option value="Altro">Altro</option>
                   </select>
                 </div>
-                <div class="form-group" style="flex: 1;">
-                  <label class="form-label">Rif. Operazione / CRO</label>
-                  <input type="text" id="p-ref" class="form-input" placeholder="TRN / CRO / ID Transazione" />
+                <div class="form-group flex-1">
+                  <label class="form-label" for="p-ref">Rif. Operazione / CRO</label>
+                  <input type="text" id="p-ref" class="form-input mono" placeholder="TRN / CRO / ID Transazione" />
                 </div>
               </div>
 
               <div class="form-group">
-                <label class="form-label">Note Pagamento</label>
+                <label class="form-label" for="p-notes">Note Pagamento</label>
                 <input type="text" id="p-notes" class="form-input" placeholder="Dettagli ricevuta o note..." />
               </div>
 
-              <div style="display: flex; justify-content: flex-end; gap: 8px;">
+              <div class="row-end">
                 <button type="button" id="p-cancel-btn" class="btn btn-sm btn-secondary">Annulla</button>
                 <button type="button" id="p-save-btn" class="btn btn-sm btn-primary">Salva Pagamento</button>
               </div>
             </div>
 
-            <!-- Elenco Pagamenti -->
             ${payments.length === 0 ? `
-              <div style="text-align: center; padding: 20px; color: var(--text-muted); font-size: 13px;">
+              <div class="empty-state empty-state-compact">
                 Nessun pagamento o acconto ancora registrato per questo preventivo.
               </div>
             ` : `
-              <div style="display: flex; flex-direction: column; gap: 8px;">
+              <div class="stack-sm">
                 ${payments.map(p => {
                   const isCollected = p.status === 'incassato';
                   const isRefund = p.type === 'rimborso';
                   return `
-                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; background: #ffffff; border: 1px solid var(--border); border-radius: var(--radius);">
-                      <div>
-                        <div style="display: flex; align-items: center; gap: 8px;">
-                          <span style="font-weight: 700; text-transform: uppercase; font-size: 12px; color: ${isRefund ? 'var(--danger)' : 'var(--text-main)'};">
-                            ${isRefund ? '↩️ Rimborso' : p.type}
+                    <div class="list-row">
+                      <div class="min-w-0 flex-1">
+                        <div class="cluster-sm">
+                          <span class="font-semibold text-sm ${isRefund ? 'text-danger' : 'text-primary'}">
+                            ${esc(isRefund ? 'Rimborso' : p.type)}
                           </span>
-                          <span class="badge ${isCollected ? 'badge-green' : 'badge-yellow'}">${p.status}</span>
-                          ${p.method ? `<span style="font-size: 11px; color: var(--text-muted);">via ${p.method}</span>` : ''}
+                          <span class="badge ${isCollected ? 'badge-green' : 'badge-yellow'}">${esc(p.status)}</span>
+                          ${p.method ? `<span class="text-xs text-tertiary">via ${esc(p.method)}</span>` : ''}
                         </div>
-                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">
-                          Data: ${formatDate(p.payment_date || p.due_date)} ${p.reference_number ? `• Rif: ${p.reference_number}` : ''} ${p.notes ? `• ${p.notes}` : ''}
+                        <div class="text-xs text-tertiary mt-1">
+                          Data: <span class="mono">${formatDate(p.payment_date || p.due_date)}</span>
+                          ${p.reference_number ? ` • Rif: <span class="mono">${esc(p.reference_number)}</span>` : ''}
+                          ${p.notes ? ` • ${esc(p.notes)}` : ''}
                         </div>
                       </div>
 
-                      <div style="display: flex; align-items: center; gap: 12px;">
-                        <span style="font-size: 16px; font-weight: 800; color: ${isRefund ? 'var(--danger)' : isCollected ? 'var(--success)' : 'var(--text-muted)'};">
+                      <div class="cluster-md">
+                        <span class="mono font-bold text-md ${isRefund ? 'text-danger' : (isCollected ? 'text-success' : 'text-tertiary')}">
                           ${isRefund ? '-' : ''}${formatCurrency(p.amount)}
                         </span>
-                        <button type="button" class="btn btn-sm btn-secondary qm-edit-payment-btn" data-id="${p.id}" title="Modifica (es. da previsto a incassato, importo o data)">✏️</button>
-                        <button type="button" class="btn btn-sm btn-danger qm-delete-payment-btn" data-id="${p.id}" title="Elimina pagamento">🗑️</button>
+                        <div class="row-actions">
+                          <button type="button" class="btn btn-sm btn-secondary btn-icon qm-edit-payment-btn" data-id="${esc(p.id)}" title="Modifica pagamento" aria-label="Modifica pagamento">${icon('edit', 13)}</button>
+                          <button type="button" class="btn btn-sm btn-danger btn-icon qm-delete-payment-btn" data-id="${esc(p.id)}" title="Elimina pagamento" aria-label="Elimina pagamento">${icon('trash', 13)}</button>
+                        </div>
                       </div>
                     </div>
                   `;
@@ -198,29 +206,28 @@ export function openQuoteManagerModal(quoteId, parentContainer, router, onUpdate
             `}
           </div>
 
-          <!-- SEZIONE SERVIZI AGGIUNTIVI (EXTRA PROPOSTI VS APPROVATI) -->
-          <div class="card" style="padding: 16px; margin-bottom: 20px;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+          <!-- Sezione Servizi Aggiuntivi (Extra) -->
+          <div class="card card-compact">
+            <div class="card-header">
               <div>
-                <div style="font-weight: 700; font-size: 14px;">Servizi Aggiuntivi / Extra</div>
-                <div style="font-size: 11px; color: var(--text-muted);">Gli extra proposti non aumentano il totale; quelli approvati aggiornano totale e residuo.</div>
+                <div class="card-title">Servizi Aggiuntivi / Extra</div>
+                <div class="text-xs text-tertiary mt-1">Gli extra proposti non aumentano il totale; quelli approvati aggiornano totale e residuo.</div>
               </div>
-              <button type="button" id="qm-add-extra-btn" class="btn btn-sm btn-primary">+ Proponi Extra</button>
+              <button type="button" id="qm-add-extra-btn" class="btn btn-sm btn-primary">${icon('plus', 13)} <span>Proponi Extra</span></button>
             </div>
 
-            <!-- Form Nuovo Extra -->
-            <div id="qm-extra-form-pane" style="display: none; padding: 14px; background: #f8fafc; border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 14px;">
+            <div id="qm-extra-form-pane" class="surface-box mb-3" hidden>
               <div class="form-row">
-                <div class="form-group" style="flex: 3;">
-                  <label class="form-label">Descrizione Servizio Extra *</label>
-                  <input type="text" id="extra-desc" class="form-input" placeholder="es. Ore shooting aggiuntive, ritocco extra..." />
+                <div class="form-group flex-3">
+                  <label class="form-label" for="extra-desc">Descrizione Servizio Extra *</label>
+                  <input type="text" id="extra-desc" class="form-input" placeholder="es. Sviluppo modulo extra, integrazione API..." />
                 </div>
-                <div class="form-group" style="flex: 1.5;">
-                  <label class="form-label">Importo (€) *</label>
-                  <input type="number" id="extra-amt" class="form-input" step="0.01" placeholder="0.00" />
+                <div class="form-group flex-1">
+                  <label class="form-label" for="extra-amt">Importo (€) *</label>
+                  <input type="number" id="extra-amt" class="form-input mono" step="0.01" placeholder="0.00" />
                 </div>
-                <div class="form-group" style="flex: 1.5;">
-                  <label class="form-label">Stato Iniziale</label>
+                <div class="form-group flex-1">
+                  <label class="form-label" for="extra-status">Stato Iniziale</label>
                   <select id="extra-status" class="form-select">
                     <option value="proposto">Proposto (In attesa)</option>
                     <option value="approvato">Approvato (Aggiorna totale)</option>
@@ -228,36 +235,36 @@ export function openQuoteManagerModal(quoteId, parentContainer, router, onUpdate
                 </div>
               </div>
 
-              <div style="display: flex; justify-content: flex-end; gap: 8px;">
+              <div class="row-end">
                 <button type="button" id="extra-cancel-btn" class="btn btn-sm btn-secondary">Annulla</button>
                 <button type="button" id="extra-save-btn" class="btn btn-sm btn-primary">Aggiungi Extra</button>
               </div>
             </div>
 
-            <!-- Elenco Extra -->
             ${extraServices.length === 0 ? `
-              <div style="text-align: center; padding: 20px; color: var(--text-muted); font-size: 13px;">
+              <div class="empty-state empty-state-compact">
                 Nessun servizio aggiuntivo proposto.
               </div>
             ` : `
-              <div style="display: flex; flex-direction: column; gap: 8px;">
+              <div class="stack-sm">
                 ${extraServices.map(es => `
-                  <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; background: #ffffff; border: 1px solid var(--border); border-radius: var(--radius);">
-                    <div>
-                      <div style="font-weight: 600;">${es.description}</div>
-                      <div style="font-size: 11px; color: var(--text-muted);">
-                        Proposto il: ${formatDate(es.proposed_at)} ${es.approved_at ? `• Approvato il: ${formatDate(es.approved_at)}` : ''}
+                  <div class="list-row">
+                    <div class="min-w-0 flex-1">
+                      <div class="font-semibold text-base text-primary">${esc(es.description)}</div>
+                      <div class="text-xs text-tertiary mt-1">
+                        Proposto il: <span class="mono">${formatDate(es.proposed_at)}</span>
+                        ${es.approved_at ? ` • Approvato il: <span class="mono">${formatDate(es.approved_at)}</span>` : ''}
                       </div>
                     </div>
 
-                    <div style="display: flex; align-items: center; gap: 10px;">
-                      <span style="font-size: 15px; font-weight: 700;">${formatCurrency(es.amount)}</span>
-                      <select class="form-select qm-extra-status-select" data-id="${es.id}" style="font-size: 12px; padding: 4px 8px;">
+                    <div class="cluster-md">
+                      <span class="mono font-bold text-md">${formatCurrency(es.amount)}</span>
+                      <select class="form-select w-auto qm-extra-status-select" data-id="${esc(es.id)}" aria-label="Stato extra">
                         <option value="proposto" ${es.status === 'proposto' ? 'selected' : ''}>Proposto</option>
                         <option value="approvato" ${es.status === 'approvato' ? 'selected' : ''}>Approvato</option>
                         <option value="rifiutato" ${es.status === 'rifiutato' ? 'selected' : ''}>Rifiutato</option>
                       </select>
-                      <button type="button" class="btn btn-sm btn-danger qm-delete-extra-btn" data-id="${es.id}" title="Elimina">✕</button>
+                      <button type="button" class="btn btn-sm btn-danger btn-icon qm-delete-extra-btn" data-id="${esc(es.id)}" title="Elimina extra" aria-label="Elimina extra">${icon('close', 13)}</button>
                     </div>
                   </div>
                 `).join('')}
@@ -265,28 +272,33 @@ export function openQuoteManagerModal(quoteId, parentContainer, router, onUpdate
             `}
           </div>
 
-          <!-- SEZIONE TO-DO COLLEGATI -->
-          <div class="card" style="padding: 16px;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-              <div style="font-weight: 700; font-size: 14px;">To-do Collegati al Preventivo (${linkedTodos.length})</div>
-              <button type="button" id="qm-add-todo-btn" class="btn btn-sm btn-secondary">+ Nuovo To-do per questo lavoro</button>
+          <!-- Sezione To-do Collegati -->
+          <div class="card card-compact card-mb-0">
+            <div class="card-header">
+              <div class="card-title">
+                <span>To-do Collegati al Preventivo</span>
+                <span class="badge badge-gray mono">${linkedTodos.length}</span>
+              </div>
+              <button type="button" id="qm-add-todo-btn" class="btn btn-sm btn-secondary">${icon('plus', 13)} <span>Nuovo To-do</span></button>
             </div>
 
             ${linkedTodos.length === 0 ? `
-              <div style="text-align: center; padding: 20px; color: var(--text-muted); font-size: 13px;">
+              <div class="empty-state empty-state-compact">
                 Nessun to-do operativo collegato a questo preventivo.
               </div>
             ` : `
-              <div style="display: flex; flex-direction: column; gap: 6px;">
+              <div class="stack-sm">
                 ${linkedTodos.map(t => `
-                  <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 12px; background: #f8fafc; border: 1px solid var(--border); border-radius: var(--radius);">
-                    <input type="checkbox" class="qm-todo-check" data-id="${t.id}" ${t.is_completed ? 'checked' : ''} title="${t.is_completed ? 'Riapri' : 'Segna come fatto'}" style="width: 16px; height: 16px; cursor: pointer; flex-shrink: 0;" />
-                    <div style="font-size: 13px; font-weight: 500; flex: 1; min-width: 0; ${t.is_completed ? 'text-decoration: line-through; opacity: 0.6;' : ''}">
-                      ${t.title}
+                  <div class="list-row ${t.is_completed ? 'list-row-completed' : 'list-row-subtle'}">
+                    <div class="cluster-md min-w-0 flex-1">
+                      <input type="checkbox" class="qm-todo-check" data-id="${esc(t.id)}" ${t.is_completed ? 'checked' : ''} title="${t.is_completed ? 'Riapri' : 'Segna come fatto'}" />
+                      <div class="font-medium text-base flex-1 min-w-0 ${t.is_completed ? 'line-through' : ''}">
+                        ${esc(t.title)}
+                      </div>
                     </div>
                     <div class="row-actions">
                       <span class="badge ${t.is_completed ? 'badge-green' : 'badge-gray'}">${t.is_completed ? 'Fatto' : 'Da fare'}</span>
-                      <button type="button" class="btn btn-sm btn-secondary qm-edit-todo-btn" data-id="${t.id}" title="Modifica to-do">✏️</button>
+                      <button type="button" class="btn btn-sm btn-secondary btn-icon qm-edit-todo-btn" data-id="${esc(t.id)}" title="Modifica to-do" aria-label="Modifica to-do">${icon('edit', 13)}</button>
                     </div>
                   </div>
                 `).join('')}
@@ -315,39 +327,35 @@ export function openQuoteManagerModal(quoteId, parentContainer, router, onUpdate
   div.querySelector('#close-quote-mgr-btn').addEventListener('click', closeModal);
   div.querySelector('#qm-close-bottom-btn').addEventListener('click', closeModal);
 
-  // Safe backdrop click
   let mouseDownOnBackdrop = false;
   overlay.addEventListener('mousedown', (e) => {
     mouseDownOnBackdrop = (e.target === overlay);
   });
   overlay.addEventListener('mouseup', (e) => {
-    if (mouseDownOnBackdrop && e.target === overlay) {
-      closeModal();
-    }
+    if (mouseDownOnBackdrop && e.target === overlay) closeModal();
     mouseDownOnBackdrop = false;
   });
 
-  // Salva stato lavoro e consegna
-  div.querySelector('#qm-save-status-btn').addEventListener('click', () => {
-    const work_status = div.querySelector('#qm-work-status').value;
-    const expected_delivery = div.querySelector('#qm-expected-delivery').value || null;
-    store.update('quotes', quoteId, { work_status, expected_delivery });
-    div.remove();
-    openQuoteManagerModal(quoteId, parentContainer, router, onUpdated);
-  });
-
-  // Toggle form pagamento (lo stesso modulo serve per crearne uno nuovo o modificarne uno esistente)
-  const payFormPane = div.querySelector('#qm-payment-form-pane');
-  let editingPaymentId = null;
   const reopen = () => {
     div.remove();
     openQuoteManagerModal(quoteId, parentContainer, router, onUpdated);
   };
+
+  div.querySelector('#qm-save-status-btn').addEventListener('click', () => {
+    const work_status = div.querySelector('#qm-work-status').value;
+    const expected_delivery = div.querySelector('#qm-expected-delivery').value || null;
+    store.update('quotes', quoteId, { work_status, expected_delivery });
+    reopen();
+  });
+
+  const payFormPane = div.querySelector('#qm-payment-form-pane');
+  let editingPaymentId = null;
+
   div.querySelector('#qm-add-payment-btn').addEventListener('click', () => {
     editingPaymentId = null;
     div.querySelector('#p-form-title').textContent = 'Nuovo Movimento Pagamento';
     div.querySelector('#p-save-btn').textContent = 'Salva Pagamento';
-    payFormPane.style.display = 'block';
+    payFormPane.hidden = false;
   });
   div.querySelectorAll('.qm-edit-payment-btn').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -363,12 +371,11 @@ export function openQuoteManagerModal(quoteId, parentContainer, router, onUpdate
       div.querySelector('#p-method').value = p.method || 'Bonifico';
       div.querySelector('#p-ref').value = p.reference_number || '';
       div.querySelector('#p-notes').value = p.notes || '';
-      payFormPane.style.display = 'block';
-      payFormPane.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      payFormPane.hidden = false;
+      payFormPane.scrollIntoView({ behavior: 'auto', block: 'nearest' });
     });
   });
 
-  // To-do collegati: fatto/riapri e modifica
   div.querySelectorAll('.qm-todo-check').forEach(cb => {
     cb.addEventListener('change', () => {
       store.update('todos', cb.getAttribute('data-id'), {
@@ -382,15 +389,14 @@ export function openQuoteManagerModal(quoteId, parentContainer, router, onUpdate
     btn.addEventListener('click', () => {
       const todo = store.getById('todos', btn.getAttribute('data-id'));
       if (!todo) return;
-      div.remove(); // si chiude questa finestra: al salvataggio la pagina sotto si ridisegna
+      div.remove();
       openTodoModal(todo, parentContainer, router);
     });
   });
   div.querySelector('#p-cancel-btn').addEventListener('click', () => {
-    payFormPane.style.display = 'none';
+    payFormPane.hidden = true;
   });
 
-  // Salva pagamento
   div.querySelector('#p-save-btn').addEventListener('click', () => {
     const amt = parseFloat(div.querySelector('#p-amount').value);
     if (!amt || amt <= 0) {
@@ -417,32 +423,27 @@ export function openQuoteManagerModal(quoteId, parentContainer, router, onUpdate
     if (editingPaymentId) store.update('payments', editingPaymentId, paymentPayload);
     else store.create('payments', paymentPayload);
 
-    div.remove();
-    openQuoteManagerModal(quoteId, parentContainer, router, onUpdated);
+    reopen();
   });
 
-  // Elimina pagamento
   div.querySelectorAll('.qm-delete-payment-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const pid = btn.getAttribute('data-id');
       if (confirm('Eliminare questo pagamento?')) {
         store.permanentDelete('payments', pid);
-        div.remove();
-        openQuoteManagerModal(quoteId, parentContainer, router, onUpdated);
+        reopen();
       }
     });
   });
 
-  // Toggle form extra
   const extraFormPane = div.querySelector('#qm-extra-form-pane');
   div.querySelector('#qm-add-extra-btn').addEventListener('click', () => {
-    extraFormPane.style.display = 'block';
+    extraFormPane.hidden = false;
   });
   div.querySelector('#extra-cancel-btn').addEventListener('click', () => {
-    extraFormPane.style.display = 'none';
+    extraFormPane.hidden = true;
   });
 
-  // Salva extra
   div.querySelector('#extra-save-btn').addEventListener('click', () => {
     const desc = div.querySelector('#extra-desc').value.trim();
     const amt = parseFloat(div.querySelector('#extra-amt').value);
@@ -463,12 +464,9 @@ export function openQuoteManagerModal(quoteId, parentContainer, router, onUpdate
       approved_at: status === 'approvato' ? new Date().toISOString().split('T')[0] : null,
     });
     store.save();
-
-    div.remove();
-    openQuoteManagerModal(quoteId, parentContainer, router, onUpdated);
+    reopen();
   });
 
-  // Cambio stato extra live
   div.querySelectorAll('.qm-extra-status-select').forEach(sel => {
     sel.addEventListener('change', (e) => {
       const extraId = e.target.getAttribute('data-id');
@@ -478,24 +476,20 @@ export function openQuoteManagerModal(quoteId, parentContainer, router, onUpdate
         extra.status = newStatus;
         extra.approved_at = newStatus === 'approvato' ? new Date().toISOString().split('T')[0] : null;
         store.save();
-        div.remove();
-        openQuoteManagerModal(quoteId, parentContainer, router, onUpdated);
+        reopen();
       }
     });
   });
 
-  // Elimina extra
   div.querySelectorAll('.qm-delete-extra-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const extraId = btn.getAttribute('data-id');
       store.data.quote_extra_services = (store.data.quote_extra_services || []).filter(es => es.id !== extraId);
       store.save();
-      div.remove();
-      openQuoteManagerModal(quoteId, parentContainer, router, onUpdated);
+      reopen();
     });
   });
 
-  // Aggiungi To-do collegato
   div.querySelector('#qm-add-todo-btn').addEventListener('click', () => {
     const title = prompt('Titolo della nuova attività operativa per questo lavoro:');
     if (title && title.trim()) {
@@ -508,8 +502,7 @@ export function openQuoteManagerModal(quoteId, parentContainer, router, onUpdate
         is_completed: false,
         source: 'manual',
       });
-      div.remove();
-      openQuoteManagerModal(quoteId, parentContainer, router, onUpdated);
+      reopen();
     }
   });
 }

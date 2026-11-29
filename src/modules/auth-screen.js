@@ -1,5 +1,5 @@
 // src/modules/auth-screen.js
-// Schermata di accesso (utente unico). Si mostra prima di caricare qualunque dato.
+// Schermata di accesso macOS Native (utente unico). Si mostra prima di caricare qualunque dato.
 
 import { signIn, signUp } from '../services/auth.js';
 import { escapeHtml } from '../utils/formatters.js';
@@ -18,9 +18,9 @@ export function showAuthScreen({ onSuccess }) {
     root.innerHTML = `
       <div class="auth-screen">
         <form class="auth-card" id="auth-form" novalidate>
-          <div class="auth-logo">G</div>
+          <div class="auth-logo" aria-hidden="true">G</div>
           <h1 class="auth-title">${isLogin ? 'Bentornato' : 'Crea il tuo account'}</h1>
-          <p class="auth-sub">${isLogin ? 'Accedi per vedere i tuoi dati su ogni dispositivo.' : 'Serve una sola volta. Dopo la prima registrazione l’app è chiusa ad altri utenti.'}</p>
+          <p class="auth-sub">${isLogin ? 'Accedi per sincronizzare il tuo spazio di lavoro su ogni dispositivo.' : 'Serve una sola volta. Dopo la prima registrazione l’app è riservata al tuo account.'}</p>
 
           <label class="auth-label" for="auth-email">Email</label>
           <input id="auth-email" class="auth-input" type="email" autocomplete="email" required placeholder="nome@esempio.it" />
@@ -50,7 +50,7 @@ export function showAuthScreen({ onSuccess }) {
 
       const btn = root.querySelector('#auth-submit');
       btn.disabled = true;
-      btn.textContent = 'Un attimo…';
+      btn.textContent = 'Accesso in corso…';
       try {
         const session = isLogin ? await signIn(email, password) : await signUp(email, password);
         onSuccess(session);

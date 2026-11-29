@@ -1,12 +1,10 @@
 // src/modules/note-queue-ui.js
 // Coda Appunti del Giorno: accumula pensieri, spese, allenamenti e note senza chiamare l'IA.
-// Componente condiviso:
-//   • renderNoteQueueBox()      → cassetto collassabile dentro l'Assistente IA
-//   • mountNoteQueueWidget()    → box flottante sempre disponibile (bottone 📝 con contatore)
 
 import { store } from '../services/store.js';
 import { escapeHtml } from '../utils/formatters.js';
 import { showToast } from '../utils/toast.js';
+import { icon } from '../utils/icons.js';
 import { syncQueueWithSupabase } from '../services/note-queue-sync.js';
 
 const COLLAPSED_KEY = 'gestionale_queue_collapsed_v1';
@@ -24,7 +22,7 @@ function writePref(key, value) {
   try {
     localStorage.setItem(key, value ? '1' : '0');
   } catch {
-    /* localStorage non disponibile: la preferenza resta solo in memoria */
+    /* localStorage non disponibile */
   }
 }
 
@@ -34,14 +32,9 @@ function noteTime(iso) {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-/**
- * Disegna la coda dentro `host` e la mantiene sincronizzata con lo store.
- * @param {HTMLElement} host
- * @param {{onProcess?: Function, collapsible?: boolean, startCollapsed?: boolean|null}} options
- */
 export function renderNoteQueueBox(host, { onProcess = null, collapsible = true, startCollapsed = null } = {}) {
   if (!host) return null;
-  let collapsed = collapsible ? (startCollapsed ?? readPref(COLLAPSED_KEY, false)) : false;
+  let collapsed = collapsible ? (startCollapsed ?? readPref(COLLAPSED_KEY, true)) : false;
 
   const paint = () => {
     const previous = host.querySelector('[data-q-input]');
@@ -54,37 +47,41 @@ export function renderNoteQueueBox(host, { onProcess = null, collapsible = true,
       <div class="queue-box ${collapsed ? 'collapsed' : ''}">
         ${collapsible ? `
           <button type="button" class="queue-box-header" data-q-toggle aria-expanded="${!collapsed}">
-            <span>📝 Coda Appunti del Giorno (${label})</span>
-            <span aria-hidden="true">${collapsed ? '▸' : '▾'}</span>
+            <span class="cluster-sm">${icon('quotes', 13)} <span>Coda Appunti (${label})</span></span>
+            <span aria-hidden="true" class="text-tertiary">${collapsed ? '▸' : '▾'}</span>
           </button>` : `
-          <div class="queue-box-header static"><span>📝 Coda Appunti del Giorno (${label})</span></div>`}
+          <div class="queue-box-header static"><span class="cluster-sm">${icon('quotes', 13)} <span>Coda Appunti (${label})</span></span></div>`}
         ${collapsed ? '' : `
           <div class="queue-box-body">
-            <div style="display: flex; gap: 8px;">
-              <input type="text" class="form-input" data-q-input maxlength="2000" autocomplete="off"
-                placeholder="Scrivi una nota e premi Invio — nessuna chiamata IA" aria-label="Nuova nota in coda" />
-              <button type="button" class="btn btn-sm btn-secondary" data-q-add>Aggiungi</button>
+            <div class="row-center">
+              <input type="text" class="form-input flex-1" data-q-input maxlength="2000" autocomplete="off"
+                placeholder="Scrivi una nota rapida e premi Invio (0 token IA)" aria-label="Nuova nota in coda" />
+              <button type="button" class="btn btn-sm btn-secondary" data-q-add>Accoda</button>
             </div>
 
             ${notes.length === 0 ? `
-              <div class="queue-empty">Coda vuota. Esempi: “Pull Up 20(10,10,10,10)”, “ho speso 45€ di benzina”, “richiamare Marco per il preventivo”.</div>
+              <div class="queue-empty">Coda vuota. Esempi: “Pull Up 20(10,10,10,10)”, “speso 45€ benzina”, “richiamare Marco”.</div>
             ` : `
               <ul class="queue-list">
                 ${notes.map(n => `
                   <li>
                     <span class="mono queue-time">${noteTime(n.created_at)}</span>
-                    ${n.source === 'telegram' ? '<span class="badge badge-blue">Telegram</span>' : ''}
+                    ${n.source === 'telegram' ? '<span class="badge badge-blue badge-sm">Telegram</span>' : ''}
                     <span class="queue-note-text">${escapeHtml(n.content)}</span>
                     <button type="button" class="queue-del" data-q-del="${n.id}" aria-label="Rimuovi nota">×</button>
                   </li>`).join('')}
               </ul>`}
 
-            <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px;">
-              <button type="button" class="btn btn-ai" data-q-process ${notes.length === 0 || !onProcess ? 'disabled' : ''}>⚡ Elabora Coda con IA (1 Chiamata)</button>
+            <div class="row-between mt-1">
+              <button type="button" class="btn btn-sm btn-ai" data-q-process ${notes.length === 0 || !onProcess ? 'disabled' : ''}>
+                ${icon('sparkles', 13)} <span>Elabora Coda (1 chiamata)</span>
+              </button>
               ${notes.length > 0 ? '<button type="button" class="btn btn-sm btn-secondary" data-q-clear>Svuota</button>' : ''}
             </div>
             <div class="queue-hint">
-              ${notes.length > 1 ? `${notes.length} note → 1 sola chiamata: il prompt di sistema, che pesa gran parte dei token, si paga una volta invece di ${notes.length}.` : 'Accumula le note durante la giornata: verranno elaborate insieme in un’unica chiamata. Su Telegram usa /queue e /digest.'}
+              ${notes.length > 1
+                ? `${notes.length} note elaborate insieme in un'unica richiesta IA.`
+                : 'Accumula note durante il giorno ed elaborale tutte insieme quando vuoi.'}
             </div>
           </div>`}
       </div>`;
@@ -106,7 +103,6 @@ export function renderNoteQueueBox(host, { onProcess = null, collapsible = true,
     const note = store.addQueuedNote(input.value, 'web');
     if (!note) return;
     input.value = '';
-    // lo store notifica e ridisegna; il focus viene ripristinato da paint()
     const again = host.querySelector('[data-q-input]');
     if (again) again.focus();
   };
@@ -126,7 +122,6 @@ export function renderNoteQueueBox(host, { onProcess = null, collapsible = true,
     });
     host.querySelector('[data-q-add]')?.addEventListener('click', addFromInput);
     host.querySelectorAll('[data-q-del]').forEach(btn => btn.addEventListener('click', () => {
-      // “Rimossa” = non più in coda (stato processed): evita che il pull da Supabase la faccia riapparire
       store.markNotesProcessed([btn.dataset.qDel]);
     }));
     host.querySelector('[data-q-clear]')?.addEventListener('click', () => {
@@ -151,15 +146,10 @@ export function renderNoteQueueBox(host, { onProcess = null, collapsible = true,
   });
 
   paint();
-  // Recupera in background le note arrivate da Telegram (best-effort, no-op senza Supabase)
   syncQueueWithSupabase().then(changed => { if (changed && host.isConnected) paint(); }).catch(() => {});
   return { refresh: paint, destroy: unsubscribe };
 }
 
-/**
- * Box flottante: bottone 📝 con contatore + pannello rapido per accodare note da qualsiasi sezione.
- * @param {{onProcess?: Function}} options onProcess viene chiamato quando si preme “Elabora Coda”.
- */
 export function mountNoteQueueWidget({ onProcess = null } = {}) {
   if (typeof document === 'undefined' || document.getElementById('queue-widget')) return;
 
@@ -169,7 +159,7 @@ export function mountNoteQueueWidget({ onProcess = null } = {}) {
   root.innerHTML = `
     <div class="queue-panel" id="queue-panel" hidden></div>
     <button type="button" class="queue-fab" id="queue-fab" aria-expanded="false" aria-controls="queue-panel" title="Coda Appunti del Giorno">
-      <span aria-hidden="true">📝</span>
+      ${icon('quotes', 17)}
       <span class="queue-fab-count" id="queue-fab-count" hidden>0</span>
       <span class="sr-only">Apri la coda appunti</span>
     </button>`;
@@ -205,7 +195,6 @@ export function mountNoteQueueWidget({ onProcess = null } = {}) {
   };
 
   fab.addEventListener('click', () => (panel.hidden ? open() : close()));
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !panel.hidden) close(); });
   document.addEventListener('click', (e) => {
     if (!panel.hidden && !root.contains(e.target)) close();
   });

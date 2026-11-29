@@ -37,25 +37,25 @@ export class Router {
   constructor() {
     this.currentRoute = 'dashboard';
     this.routeParams = {};
-    this.historyStack = []; // rotte visitate prima di quella corrente: [{ route, params }]
-    this.subBack = null;    // "torna indietro" di una sottovista (es. Scheda Cliente → elenco)
+    this.historyStack = [];
+    this.subBack = null;
     this.container = document.getElementById('app-main-content');
     this.pageTitle = document.getElementById('page-title-text');
     this.sidebar = document.getElementById('app-sidebar');
 
     this.routes = {
-      dashboard: { title: 'Dashboard Operativa', render: renderDashboard },
-      brain: { title: 'Second Brain • Architettura Cognitiva Tri-Layer', render: renderBrain },
-      body: { title: 'Body • Diario Allenamenti, Biometria & Macro', render: renderBody },
-      todos: { title: 'To-do', render: renderTodos },
+      dashboard: { title: 'Oggi', render: renderDashboard },
+      brain: { title: 'Second Brain', render: renderBrain },
+      body: { title: 'Corpo', render: renderBody },
+      todos: { title: 'Cose da fare', render: renderTodos },
       clients: { title: 'Clienti', render: renderClients },
-      calendar: { title: 'Calendario & Agenda', render: renderCalendar },
+      calendar: { title: 'Calendario', render: renderCalendar },
       quotes: { title: 'Preventivi', render: renderQuotes },
-      finances: { title: 'Finanze & Cash Flow', render: renderFinances },
-      reports: { title: 'Report Finanziari', render: renderReports },
-      catalog: { title: 'Catalogo Servizi', render: renderCatalog },
+      finances: { title: 'Entrate e uscite', render: renderFinances },
+      reports: { title: 'Report', render: renderReports },
+      catalog: { title: 'Listino servizi', render: renderCatalog },
       settings: { title: 'Impostazioni', render: renderSettings },
-      help: { title: 'Guida & FAQ', render: renderHelp },
+      help: { title: 'Guida', render: renderHelp },
       trash: { title: 'Cestino', render: renderTrash },
     };
 
@@ -63,37 +63,30 @@ export class Router {
   }
 
   init() {
-    // Navigazione da click
     document.querySelectorAll('[data-route]').forEach(el => {
       el.addEventListener('click', (e) => {
         e.preventDefault();
         const route = el.getAttribute('data-route');
         this.navigate(route);
-        // Chiude la sidebar su mobile se aperta
         if (this.sidebar) this.sidebar.classList.remove('open');
       });
     });
 
-    // Mobile menu toggle
     const menuToggle = document.getElementById('mobile-menu-toggle');
     if (menuToggle) {
       menuToggle.addEventListener('click', () => {
-        this.sidebar.classList.toggle('open');
+        this.sidebar?.classList.toggle('open');
       });
     }
 
-    // Pulsante "Indietro" nella barra in alto
     this.backBtn = document.getElementById('top-back-btn');
     this.backBtn?.addEventListener('click', () => this.goBack());
 
-    // Backup quick actions
     document.getElementById('quick-backup-export')?.addEventListener('click', () => exportFullBackup());
     document.getElementById('quick-backup-import')?.addEventListener('click', () => openImportModal(document.body, this, () => this.refresh()));
 
-    // Gestione tema iniziale
     this.applyTheme();
 
-    // Sottoscrizione allo store per badge e tema
     store.subscribe(() => {
       this.updateBadges();
       this.applyTheme();
@@ -110,29 +103,25 @@ export class Router {
       this.historyStack.push({ route: this.currentRoute, params: this.routeParams });
       if (this.historyStack.length > 50) this.historyStack.shift();
     }
-    this.subBack = null; // la vista che si apre, se è una sottovista, lo reimposta da sé
+    this.subBack = null;
     this.currentRoute = route;
     this.routeParams = params;
 
-    // Aggiorna titolo pagina
     if (this.pageTitle) {
       this.pageTitle.textContent = PAGE_TITLES[route] || this.routes[route].title;
     }
 
-    // Aggiorna stato attivo nella navigazione
     document.querySelectorAll('[data-route]').forEach(el => {
-      if (el.getAttribute('data-route') === route) {
-        el.classList.add('active');
-      } else {
-        el.classList.remove('active');
-      }
+      const isCurrent = el.getAttribute('data-route') === route;
+      el.classList.toggle('active', isCurrent);
+      if (isCurrent) el.setAttribute('aria-current', 'page');
+      else el.removeAttribute('aria-current');
     });
 
-    // Renderizza la vista attiva
     this.routes[route].render(this.container, this, params);
     document.body.dataset.route = route;
     this.updateBackButton();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo(0, 0);
   }
 
   /** Una sottovista (es. Scheda Cliente) dichiara come tornare al proprio elenco. null = nessuna sottovista. */
@@ -170,8 +159,13 @@ export class Router {
 
   applyTheme() {
     const settings = store.getSettings();
-    document.documentElement.style.setProperty('--primary', settings.primary_color || '#1e293b');
-    document.documentElement.style.setProperty('--accent', settings.accent_color || '#2563eb');
+    const rootStyle = document.documentElement.style;
+    rootStyle.setProperty('--primary', settings.primary_color || '#1D1D1F');
+
+    const rawAccent = (settings.accent_color || '').trim();
+    const effectiveAccent = (!rawAccent || rawAccent.toLowerCase() === '#2563eb') ? '#0066CC' : rawAccent;
+    rootStyle.setProperty('--accent', effectiveAccent);
+    rootStyle.setProperty('--accent-primary', effectiveAccent);
 
     const appNameEl = document.getElementById('sidebar-app-name');
     if (appNameEl) appNameEl.textContent = settings.app_name || 'Gestionale';
@@ -189,45 +183,19 @@ export class Router {
   }
 
   updateBadges() {
-    // Badge To-do aperti
-    const openTodosCount = store.getAll('todos').filter(t => !t.is_completed).length;
-    const todosBadge = document.getElementById('nav-todos-badge');
-    if (todosBadge) {
-      if (openTodosCount > 0) {
-        todosBadge.textContent = openTodosCount;
-        todosBadge.style.display = 'inline-block';
-      } else {
-        todosBadge.style.display = 'none';
-      }
-    }
+    const setBadge = (id, count) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.textContent = String(count);
+      el.hidden = !(count > 0);
+    };
 
-    // Badge Cestino
-    const trashCount = store.getAllTrash().length;
-    const trashBadge = document.getElementById('nav-trash-badge');
-    if (trashBadge) {
-      if (trashCount > 0) {
-        trashBadge.textContent = trashCount;
-        trashBadge.style.display = 'inline-block';
-      } else {
-        trashBadge.style.display = 'none';
-      }
-    }
-
-    // Badge Second Brain (Fatti attivi)
-    const activeFactsCount = store.getActiveFacts().length;
-    const brainBadge = document.getElementById('nav-brain-badge');
-    if (brainBadge) {
-      if (activeFactsCount > 0) {
-        brainBadge.textContent = activeFactsCount;
-        brainBadge.style.display = 'inline-block';
-      } else {
-        brainBadge.style.display = 'none';
-      }
-    }
+    setBadge('nav-todos-badge', store.getAll('todos').filter(t => !t.is_completed).length);
+    setBadge('nav-trash-badge', store.getAllTrash().length);
+    setBadge('nav-brain-badge', store.getActiveFacts().length);
   }
 }
 
-// --- Avvio: login → sincronizzazione cloud → interfaccia ---
 async function startApp(session) {
   hideAuthScreen();
   document.body.classList.remove('is-locked');
@@ -270,7 +238,6 @@ async function boot() {
 document.addEventListener('DOMContentLoaded', () => {
   boot();
 
-  // Registrazione Service Worker per PWA
   if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('/sw.js').then((reg) => {

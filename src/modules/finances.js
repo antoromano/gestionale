@@ -1,8 +1,8 @@
 // src/modules/finances.js
-// Finanze & Cash Flow: centro finanziario completo (evoluzione del vecchio modulo Spese).
+// Finanze & Cash Flow — Centro finanziario macOS Native Productivity Craft:
 //   Tab 1 · Panoramica Cash Flow   — KPI mensili + tabella unificata Entrate/Uscite
 //   Tab 2 · Compravendita          — Flipping online con Margine Netto e ROI % automatici
-//   Tab 3 · Uscite & Ricorrenti    — Abbonamenti e costi fissi con generazione idempotente
+//   Tab 3 · Uscite & Abbonamenti   — Abbonamenti e costi fissi con generazione idempotente
 //   Tab 4 · Importa File           — CSV / Excel deterministico (zero token IA)
 
 import { store } from '../services/store.js';
@@ -26,7 +26,6 @@ import { formatCurrency, formatDate, formatMonthYear, escapeHtml } from '../util
 import { icon } from '../utils/icons.js';
 import { showToast } from '../utils/toast.js';
 import { mountImportPanel } from './import-panel.js';
-import { attachSpringTiltCards } from '../utils/three-scenes.js';
 import { getDevHourlyRate } from '../services/devils-advocate.js';
 
 const TABS = [
@@ -56,9 +55,6 @@ const STATUS_BADGES = {
   returned: 'badge-gray',
 };
 
-const kpiLabelStyle = 'font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); display: flex; align-items: center; gap: 5px;';
-const kpiSubStyle = 'font-size: 11px; color: var(--text-muted); margin-top: 2px;';
-
 function clientName(clientId) {
   const c = clientId ? store.getById('clients', clientId) : null;
   if (!c) return '';
@@ -76,7 +72,6 @@ function signedAmount(type, amount) {
 export function renderFinances(container, router, params = {}) {
   if (params && TABS.some(t => t.id === params.tab)) state.tab = params.tab;
 
-  // Generazione automatica (idempotente) delle transazioni ricorrenti maturate
   const generated = store.generateRecurringTransactions();
   if (generated > 0) {
     showToast(`${generated} ${generated === 1 ? 'transazione ricorrente generata' : 'transazioni ricorrenti generate'}`, 'info');
@@ -85,11 +80,12 @@ export function renderFinances(container, router, params = {}) {
   const rerender = () => renderFinances(container, router);
 
   container.innerHTML = `
-    <div style="margin-bottom: 16px; overflow-x: auto;">
+    <div class="mb-4">
       <div class="segmented-tabs" role="tablist" aria-label="Sezioni Finanze">
         ${TABS.map(t => `
           <button type="button" role="tab" aria-selected="${state.tab === t.id}" class="segmented-tab-btn ${state.tab === t.id ? 'active' : ''}" data-fin-tab="${t.id}">
-            ${icon(t.icon, 14)} <span>${t.label}</span>
+            ${icon(t.icon, 14)}
+            <span>${t.label}</span>
           </button>`).join('')}
       </div>
     </div>
@@ -112,11 +108,8 @@ export function renderFinances(container, router, params = {}) {
   else if (state.tab === 'trading') renderTradingTab(ctx);
   else if (state.tab === 'recurring') renderRecurringTab(ctx);
   else mountImportPanel(content, { onImported: rerender });
-
-  attachSpringTiltCards(container);
 }
 
-// Compatibilità con la vecchia rotta/modulo Spese
 export function renderExpenses(container, router) {
   return renderFinances(container, router);
 }
@@ -129,7 +122,7 @@ function renderOverviewTab({ content, modalHost, rerender }) {
   const summary = store.getFinancialSummary(state.month, state.year);
   const monthLabel = formatMonthYear(new Date(state.year, state.month - 1, 1));
   const net = summary.netCashflow;
-  const netColor = net > 0 ? 'var(--success)' : net < 0 ? 'var(--danger)' : 'var(--text-main)';
+  const netClass = net > 0 ? 'positive' : (net < 0 ? 'negative' : '');
 
   const allTx = store.getAll('finance_transactions');
   const categories = Array.from(new Set(allTx.map(t => t.category).filter(Boolean))).sort();
@@ -155,122 +148,130 @@ function renderOverviewTab({ content, modalHost, rerender }) {
   const maxCat = topExpenseCats.length > 0 ? topExpenseCats[0].total : 0;
 
   content.innerHTML = `
-    <!-- Navigazione mese -->
-    <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 14px;">
-      <div style="display: flex; align-items: center; gap: 6px;">
-        <button class="btn btn-sm btn-secondary" id="fin-prev-month" aria-label="Mese precedente">‹</button>
-        <div style="min-width: 150px; text-align: center; font-weight: 700; font-size: 15px;">${monthLabel}</div>
-        <button class="btn btn-sm btn-secondary" id="fin-next-month" aria-label="Mese successivo">›</button>
-        <button class="btn btn-sm btn-secondary" id="fin-this-month">Oggi</button>
+    <div class="row-between mb-3">
+      <div class="cluster-sm">
+        <button type="button" class="btn btn-sm btn-secondary btn-icon" id="fin-prev-month" aria-label="Mese precedente">‹</button>
+        <div class="cal-month-heading">${monthLabel}</div>
+        <button type="button" class="btn btn-sm btn-secondary btn-icon" id="fin-next-month" aria-label="Mese successivo">›</button>
+        <button type="button" class="btn btn-sm btn-secondary" id="fin-this-month">Oggi</button>
       </div>
-      <div style="font-size: 12px; color: var(--text-muted);">Il Cash Flow considera solo il ledger Entrate/Uscite del mese selezionato.</div>
+      <div class="text-xs text-tertiary">Ledger Entrate/Uscite del periodo selezionato</div>
     </div>
 
-    <!-- KPI -->
     <div class="kpi-grid fin-kpis">
-      <div class="kpi-card kpi-card-3d">
-        <div class="kpi-label" style="display: flex; align-items: center; gap: 5px;">${icon('download', 13)} <span>Entrate Mese</span></div>
+      <div class="kpi-card">
+        <div class="kpi-label">${icon('download', 13)} <span>Entrate Mese</span></div>
         <div class="kpi-value positive" id="kpi-income">+${formatCurrency(summary.totalIncome)}</div>
         <div class="kpi-sub">${summary.incomeCount} ${summary.incomeCount === 1 ? 'movimento' : 'movimenti'}</div>
       </div>
 
-      <div class="kpi-card kpi-card-3d">
-        <div class="kpi-label" style="display: flex; align-items: center; gap: 5px;">${icon('upload', 13)} <span>Uscite Mese</span></div>
+      <div class="kpi-card">
+        <div class="kpi-label">${icon('upload', 13)} <span>Uscite Mese</span></div>
         <div class="kpi-value negative" id="kpi-expense">-${formatCurrency(summary.totalExpenses)}</div>
         <div class="kpi-sub">${summary.expenseCount} ${summary.expenseCount === 1 ? 'movimento' : 'movimenti'}</div>
       </div>
 
-      <div class="kpi-card kpi-card-3d" style="border-color: ${net >= 0 ? 'rgba(21,128,61,0.35)' : 'rgba(185,28,28,0.35)'};">
-        <div class="kpi-label" style="display: flex; align-items: center; gap: 5px;">${icon('activity', 13)} <span>Cash Flow Netto</span></div>
-        <div class="kpi-value" style="color: ${netColor};" id="kpi-net">${net > 0 ? '+' : net < 0 ? '-' : ''}${formatCurrency(Math.abs(net))}</div>
+      <div class="kpi-card ${net >= 0 ? 'kpi-card-positive' : 'kpi-card-negative'}">
+        <div class="kpi-label">${icon('activity', 13)} <span>Cash Flow Netto</span></div>
+        <div class="kpi-value ${netClass}" id="kpi-net">${net > 0 ? '+' : net < 0 ? '-' : ''}${formatCurrency(Math.abs(net))}</div>
         <div class="kpi-sub">
           ${net > 0 ? 'Utile del mese' : net < 0 ? 'Perdita del mese' : 'In pareggio'}
           ${summary.recurringPendingExpenses > 0 ? ` · previsto a fine mese ${formatCurrency(summary.projectedNetCashflow)}` : ''}
         </div>
       </div>
 
-      <div class="kpi-card kpi-card-3d">
-        <div class="kpi-label" style="display: flex; align-items: center; gap: 5px;">${icon('clock', 13)} <span>Costi Fissi Ricorrenti</span></div>
+      <div class="kpi-card">
+        <div class="kpi-label">${icon('clock', 13)} <span>Costi Fissi Ricorrenti</span></div>
         <div class="kpi-value" id="kpi-recurring">${formatCurrency(summary.forecastRecurringExpenses)}</div>
         <div class="kpi-sub">
           ${summary.recurringItemsCount} ${summary.recurringItemsCount === 1 ? 'abbonamento/server' : 'abbonamenti/server'}
-          ${summary.recurringPendingExpenses > 0 ? ` · ${formatCurrency(summary.recurringPendingExpenses)} ancora da addebitare` : ''}
+          ${summary.recurringPendingExpenses > 0 ? ` · ${formatCurrency(summary.recurringPendingExpenses)} da addebitare` : ''}
         </div>
       </div>
     </div>
 
     ${topExpenseCats.length > 0 ? `
-      <div class="card" style="margin-bottom: 16px; padding: 14px 16px;">
-        <div style="font-weight: 600; font-size: 12.5px; margin-bottom: 10px;">Uscite per categoria — ${monthLabel}</div>
-        <div style="display: flex; flex-direction: column; gap: 7px;">
-          ${topExpenseCats.map(c => `
-            <div style="display: grid; grid-template-columns: minmax(110px, 190px) 1fr auto; gap: 10px; align-items: center; font-size: 12px;">
-              <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(c.category)}</span>
-              <div class="cat-bar"><div class="cat-bar-fill" style="width: ${maxCat > 0 ? Math.max(3, Math.round((c.total / maxCat) * 100)) : 0}%;"></div></div>
-              <span class="mono" style="font-weight: 600;">${formatCurrency(c.total)}</span>
-            </div>`).join('')}
+      <div class="card card-compact">
+        <div class="font-semibold text-sm mb-2">Uscite per categoria — ${monthLabel}</div>
+        <div class="cat-breakdown-list">
+          ${topExpenseCats.map(c => {
+            const pct = maxCat > 0 ? Math.max(3, Math.round((c.total / maxCat) * 100)) : 0;
+            return `
+              <div class="cat-breakdown-row">
+                <span class="truncate text-secondary">${escapeHtml(c.category)}</span>
+                <div class="cat-bar"><div class="cat-bar-fill" data-bar-pct="${pct}"></div></div>
+                <span class="mono font-semibold">${formatCurrency(c.total)}</span>
+              </div>`;
+          }).join('')}
         </div>
       </div>` : ''}
 
-    <!-- Filtri e azioni -->
-    <div class="card" style="margin-bottom: 14px; padding: 14px 18px;">
+    <div class="card filter-bar-card">
       <div class="filter-toolbar">
         <div class="filter-toolbar-left">
-          <input type="text" id="fin-search" class="form-input" placeholder="Cerca transazione..." value="${escapeHtml(state.txSearch)}" style="max-width: 230px;" />
-          <select id="fin-type-filter" class="form-select" style="max-width: 150px;">
+          <input type="search" id="fin-search" class="form-input max-w-input" placeholder="Cerca transazione..." value="${escapeHtml(state.txSearch)}" aria-label="Cerca transazione" />
+          <select id="fin-type-filter" class="form-select max-w-narrow" aria-label="Filtra tipo">
             <option value="all" ${state.txType === 'all' ? 'selected' : ''}>Entrate e Uscite</option>
             <option value="income" ${state.txType === 'income' ? 'selected' : ''}>Solo Entrate</option>
             <option value="expense" ${state.txType === 'expense' ? 'selected' : ''}>Solo Uscite</option>
           </select>
-          <select id="fin-cat-filter" class="form-select" style="max-width: 190px;">
+          <select id="fin-cat-filter" class="form-select max-w-input" aria-label="Filtra categoria">
             <option value="all">Tutte le categorie</option>
             ${categories.map(c => `<option value="${escapeHtml(c)}" ${state.txCategory === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
           </select>
-          <label style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; cursor: pointer;">
-            <input type="checkbox" id="fin-all-months" ${state.allMonths ? 'checked' : ''} /> Tutti i mesi
+          <label class="checkbox-label text-sm">
+            <input type="checkbox" id="fin-all-months" ${state.allMonths ? 'checked' : ''} />
+            <span>Tutti i mesi</span>
           </label>
         </div>
-        <button id="fin-new-tx-btn" class="btn btn-primary">${icon('plus', 14)} Nuova Transazione</button>
+        <button type="button" id="fin-new-tx-btn" class="btn btn-primary">${icon('plus', 14)} <span>Nuova Transazione</span></button>
       </div>
     </div>
 
-    <!-- Tabella unificata -->
-    <div class="card" style="padding: 0; overflow: hidden;">
+    <div class="card card-flush">
       ${rows.length === 0 ? `
-        <div style="text-align: center; padding: 40px; color: var(--text-muted);">
+        <div class="empty-state">
           Nessuna transazione ${state.allMonths ? '' : `in ${monthLabel}`}. Registra la prima con “Nuova Transazione” o importa un estratto conto.
         </div>` : `
         <div class="data-table-wrapper">
           <table class="data-table mobile-cards-table">
             <thead>
               <tr>
-                <th>Data</th><th>Descrizione</th><th>Categoria</th><th>Cliente</th>
-                <th style="text-align: right;">Importo</th><th style="text-align: right;">Azioni</th>
+                <th>Data</th>
+                <th>Descrizione</th>
+                <th>Categoria</th>
+                <th>Cliente</th>
+                <th class="col-right">Importo</th>
+                <th class="col-right">Azioni</th>
               </tr>
             </thead>
             <tbody>
               ${rows.map(t => `
                 <tr>
-                  <td data-label="Data" class="mono">${formatDate(t.date)}</td>
-                  <td data-label="Descrizione" style="font-weight: 600;">
-                    ${escapeHtml(t.description)}
-                    ${t.is_recurring ? `<span class="badge badge-blue" style="margin-left: 6px;">${icon('clock', 11)} ${FREQUENCY_LABELS[normalizeFrequency(t.recurrence_frequency)] || 'Ricorrente'}</span>` : ''}
+                  <td data-label="Data" class="mono text-secondary">${formatDate(t.date)}</td>
+                  <td data-label="Descrizione" class="font-semibold">
+                    <div class="cluster-sm">
+                      <span>${escapeHtml(t.description)}</span>
+                      ${t.is_recurring ? `<span class="badge badge-blue">${icon('clock', 11)} <span>${FREQUENCY_LABELS[normalizeFrequency(t.recurrence_frequency)] || 'Ricorrente'}</span></span>` : ''}
+                    </div>
                   </td>
                   <td data-label="Categoria"><span class="badge badge-gray">${escapeHtml(t.category)}</span></td>
-                  <td data-label="Cliente">${escapeHtml(clientName(t.client_id)) || '-'}</td>
-                  <td data-label="Importo" class="mono" style="text-align: right; font-weight: 700; color: var(${t.type === 'income' ? '--success' : '--danger'});">${signedAmount(t.type, t.amount)}</td>
-                  <td data-label="Azioni" style="text-align: right; white-space: nowrap;">
-                    <button class="btn btn-sm btn-secondary tx-edit-btn" data-id="${t.id}" aria-label="Modifica">${icon('edit', 13)}</button>
-                    <button class="btn btn-sm btn-danger tx-trash-btn" data-id="${t.id}" aria-label="Sposta nel cestino">${icon('trash', 13)}</button>
+                  <td data-label="Cliente">${escapeHtml(clientName(t.client_id)) || '—'}</td>
+                  <td data-label="Importo" class="col-right mono font-bold ${t.type === 'income' ? 'text-success' : 'text-danger'}">${signedAmount(t.type, t.amount)}</td>
+                  <td data-label="Azioni" class="col-actions">
+                    <div class="row-actions row-actions-end">
+                      <button type="button" class="btn btn-sm btn-secondary btn-icon tx-edit-btn" data-id="${t.id}" aria-label="Modifica">${icon('edit', 13)}</button>
+                      <button type="button" class="btn btn-sm btn-danger btn-icon tx-trash-btn" data-id="${t.id}" aria-label="Sposta nel cestino">${icon('trash', 13)}</button>
+                    </div>
                   </td>
                 </tr>`).join('')}
             </tbody>
             <tfoot>
               <tr>
-                <td colspan="4" style="font-weight: 600; padding: 10px 14px;">Totale filtrato</td>
-                <td class="mono" style="text-align: right; font-weight: 700; padding: 10px 14px;">
-                  <span style="color: var(--success);">+${formatCurrency(filteredIncome)}</span> /
-                  <span style="color: var(--danger);">-${formatCurrency(filteredExpense)}</span>
+                <td colspan="4">Totale filtrato</td>
+                <td class="col-right mono">
+                  <span class="text-success">+${formatCurrency(filteredIncome)}</span> /
+                  <span class="text-danger">-${formatCurrency(filteredExpense)}</span>
                 </td>
                 <td></td>
               </tr>
@@ -279,6 +280,10 @@ function renderOverviewTab({ content, modalHost, rerender }) {
         </div>`}
     </div>
   `;
+
+  content.querySelectorAll('[data-bar-pct]').forEach(bar => {
+    bar.style.width = `${bar.dataset.barPct}%`;
+  });
 
   const shiftMonth = (delta) => {
     let m = state.month + delta;
@@ -300,12 +305,14 @@ function renderOverviewTab({ content, modalHost, rerender }) {
 
   const searchInput = content.querySelector('#fin-search');
   searchInput.addEventListener('input', (e) => {
+    const pos = e.target.selectionStart;
     state.txSearch = e.target.value;
     rerender();
     const el = document.querySelector('#fin-search');
     if (el) {
       el.focus();
-      el.setSelectionRange(el.value.length, el.value.length);
+      const idx = pos ?? el.value.length;
+      try { el.setSelectionRange(idx, idx); } catch (_) { /* ignore */ }
     }
   });
   content.querySelector('#fin-type-filter').addEventListener('change', (e) => { state.txType = e.target.value; rerender(); });
@@ -340,49 +347,53 @@ function renderTradingTab({ content, modalHost, rerender }) {
 
   content.innerHTML = `
     <div class="kpi-grid fin-kpis">
-      <div class="kpi-card kpi-card-3d">
-        <div class="kpi-label" style="display: flex; align-items: center; gap: 5px;">${icon('catalog', 13)} <span>Capitale Attivo in Giacenza</span></div>
+      <div class="kpi-card">
+        <div class="kpi-label">${icon('catalog', 13)} <span>Capitale Attivo in Giacenza</span></div>
         <div class="kpi-value" id="kpi-stock">${formatCurrency(stats.activeCapital)}</div>
         <div class="kpi-sub">${stats.inStockCount} in vendita${stats.reservedCount ? ` · ${stats.reservedCount} riservati (${formatCurrency(stats.reservedCapital)})` : ''}</div>
       </div>
-      <div class="kpi-card kpi-card-3d">
-        <div class="kpi-label" style="display: flex; align-items: center; gap: 5px;">${icon('check', 13)} <span>Utile Netto Realizzato</span></div>
+      <div class="kpi-card">
+        <div class="kpi-label">${icon('check', 13)} <span>Utile Netto Realizzato</span></div>
         <div class="kpi-value ${stats.realizedProfit >= 0 ? 'positive' : 'negative'}" id="kpi-profit">${stats.realizedProfit > 0 ? '+' : ''}${formatCurrency(stats.realizedProfit)}</div>
         <div class="kpi-sub">${stats.soldCount} ${stats.soldCount === 1 ? 'articolo venduto' : 'articoli venduti'} · incasso ${formatCurrency(stats.soldRevenue)}</div>
       </div>
-      <div class="kpi-card kpi-card-3d">
-        <div class="kpi-label" style="display: flex; align-items: center; gap: 5px;">${icon('target', 13)} <span>ROI Medio</span></div>
+      <div class="kpi-card">
+        <div class="kpi-label">${icon('target', 13)} <span>ROI Medio</span></div>
         <div class="kpi-value" id="kpi-roi">${stats.avgRoiPercent}%</div>
         <div class="kpi-sub">Utile netto / (acquisto + extra), media sui venduti</div>
       </div>
     </div>
 
-    <div class="card" style="margin-bottom: 14px; padding: 14px 18px;">
+    <div class="card filter-bar-card">
       <div class="filter-toolbar">
         <div class="filter-toolbar-left">
-          <input type="text" id="trade-search" class="form-input" placeholder="Cerca articolo..." value="${escapeHtml(state.tradeSearch)}" style="max-width: 230px;" />
-          <select id="trade-status-filter" class="form-select" style="max-width: 180px;">
+          <input type="search" id="trade-search" class="form-input max-w-input" placeholder="Cerca articolo..." value="${escapeHtml(state.tradeSearch)}" aria-label="Cerca articolo" />
+          <select id="trade-status-filter" class="form-select max-w-narrow" aria-label="Filtra stato articolo">
             <option value="all">Tutti gli stati</option>
             ${Object.entries(TRADING_STATUS_LABELS).map(([k, v]) => `<option value="${k}" ${state.tradeStatus === k ? 'selected' : ''}>${v}</option>`).join('')}
           </select>
         </div>
-        <button id="trade-new-btn" class="btn btn-primary">${icon('plus', 14)} Nuovo Articolo</button>
+        <button type="button" id="trade-new-btn" class="btn btn-primary">${icon('plus', 14)} <span>Nuovo Articolo</span></button>
       </div>
     </div>
 
-    <div class="card" style="padding: 0; overflow: hidden;">
+    <div class="card card-flush">
       ${rows.length === 0 ? `
-        <div style="text-align: center; padding: 40px; color: var(--text-muted);">
+        <div class="empty-state">
           Nessun articolo. Aggiungi il primo acquisto con “Nuovo Articolo” o importa il tuo foglio di compravendita.
         </div>` : `
         <div class="data-table-wrapper">
           <table class="data-table mobile-cards-table">
             <thead>
               <tr>
-                <th>Oggetto</th><th>Piattaforma</th>
-                <th style="text-align: right;">Costo</th><th style="text-align: right;">Vendita</th>
-                <th style="text-align: right;">Margine Netto</th><th style="text-align: right;">ROI</th>
-                <th>Stato</th><th style="text-align: right;">Azioni</th>
+                <th>Oggetto</th>
+                <th>Piattaforma</th>
+                <th class="col-right">Costo</th>
+                <th class="col-right">Vendita</th>
+                <th class="col-right">Margine Netto</th>
+                <th class="col-right">ROI</th>
+                <th>Stato</th>
+                <th class="col-right">Azioni</th>
               </tr>
             </thead>
             <tbody>
@@ -391,17 +402,30 @@ function renderTradingTab({ content, modalHost, rerender }) {
                 const sold = m.net_profit !== null;
                 return `
                   <tr>
-                    <td data-label="Oggetto" style="font-weight: 600;">${escapeHtml(i.title)}<div style="font-size: 11px; color: var(--text-muted); font-weight: 400;">Acquistato ${formatDate(i.purchase_date)}</div></td>
+                    <td data-label="Oggetto">
+                      <div class="font-semibold">${escapeHtml(i.title)}</div>
+                      <div class="text-xs text-tertiary">Acquistato ${formatDate(i.purchase_date)}</div>
+                    </td>
                     <td data-label="Piattaforma">${escapeHtml(i.platform)}</td>
-                    <td data-label="Costo" class="mono" style="text-align: right;">${formatCurrency(m.total_cost)}${toNumber(i.extra_costs) > 0 ? `<div style="font-size: 10.5px; color: var(--text-muted);">incl. ${formatCurrency(i.extra_costs)} extra</div>` : ''}</td>
-                    <td data-label="Vendita" class="mono" style="text-align: right;">${sold ? formatCurrency(i.sale_price) : '—'}${sold && toNumber(i.platform_fees) > 0 ? `<div style="font-size: 10.5px; color: var(--text-muted);">- ${formatCurrency(i.platform_fees)} comm.</div>` : ''}</td>
-                    <td data-label="Margine Netto" class="mono" style="text-align: right; font-weight: 700; color: ${sold ? (m.net_profit >= 0 ? 'var(--success)' : 'var(--danger)') : 'var(--text-muted)'};">${sold ? `${m.net_profit > 0 ? '+' : ''}${formatCurrency(m.net_profit)}` : '—'}</td>
-                    <td data-label="ROI" class="mono" style="text-align: right; font-weight: 600;">${m.roi_percent !== null ? `${m.roi_percent}%` : '—'}</td>
+                    <td data-label="Costo" class="col-right mono">
+                      ${formatCurrency(m.total_cost)}
+                      ${toNumber(i.extra_costs) > 0 ? `<div class="text-xs text-tertiary">incl. ${formatCurrency(i.extra_costs)} extra</div>` : ''}
+                    </td>
+                    <td data-label="Vendita" class="col-right mono">
+                      ${sold ? formatCurrency(i.sale_price) : '—'}
+                      ${sold && toNumber(i.platform_fees) > 0 ? `<div class="text-xs text-tertiary">- ${formatCurrency(i.platform_fees)} comm.</div>` : ''}
+                    </td>
+                    <td data-label="Margine Netto" class="col-right mono font-bold ${sold ? (m.net_profit >= 0 ? 'text-success' : 'text-danger') : 'text-tertiary'}">
+                      ${sold ? `${m.net_profit > 0 ? '+' : ''}${formatCurrency(m.net_profit)}` : '—'}
+                    </td>
+                    <td data-label="ROI" class="col-right mono font-semibold">${m.roi_percent !== null ? `${m.roi_percent}%` : '—'}</td>
                     <td data-label="Stato"><span class="badge ${STATUS_BADGES[i.status] || 'badge-gray'}">${TRADING_STATUS_LABELS[i.status] || i.status}</span></td>
-                    <td data-label="Azioni" style="text-align: right; white-space: nowrap;">
-                      ${i.status === 'in_stock' || i.status === 'reserved' ? `<button class="btn btn-sm btn-success trade-sold-btn" data-id="${i.id}" title="Registra la vendita">Venduto</button>` : ''}
-                      <button class="btn btn-sm btn-secondary trade-edit-btn" data-id="${i.id}" aria-label="Modifica">${icon('edit', 13)}</button>
-                      <button class="btn btn-sm btn-danger trade-trash-btn" data-id="${i.id}" aria-label="Sposta nel cestino">${icon('trash', 13)}</button>
+                    <td data-label="Azioni" class="col-actions">
+                      <div class="row-actions row-actions-end">
+                        ${i.status === 'in_stock' || i.status === 'reserved' ? `<button type="button" class="btn btn-sm btn-success trade-sold-btn" data-id="${i.id}" title="Registra la vendita">Venduto</button>` : ''}
+                        <button type="button" class="btn btn-sm btn-secondary btn-icon trade-edit-btn" data-id="${i.id}" aria-label="Modifica">${icon('edit', 13)}</button>
+                        <button type="button" class="btn btn-sm btn-danger btn-icon trade-trash-btn" data-id="${i.id}" aria-label="Sposta nel cestino">${icon('trash', 13)}</button>
+                      </div>
                     </td>
                   </tr>`;
               }).join('')}
@@ -413,12 +437,14 @@ function renderTradingTab({ content, modalHost, rerender }) {
 
   const search = content.querySelector('#trade-search');
   search.addEventListener('input', (e) => {
+    const pos = e.target.selectionStart;
     state.tradeSearch = e.target.value;
     rerender();
     const el = document.querySelector('#trade-search');
     if (el) {
       el.focus();
-      el.setSelectionRange(el.value.length, el.value.length);
+      const idx = pos ?? el.value.length;
+      try { el.setSelectionRange(idx, idx); } catch (_) { /* ignore */ }
     }
   });
   content.querySelector('#trade-status-filter').addEventListener('change', (e) => { state.tradeStatus = e.target.value; rerender(); });
@@ -459,42 +485,48 @@ function renderRecurringTab({ content, modalHost, rerender }) {
 
   content.innerHTML = `
     <div class="kpi-grid fin-kpis">
-      <div class="kpi-card kpi-card-3d">
-        <div class="kpi-label" style="display: flex; align-items: center; gap: 5px;">${icon('clock', 13)} <span>Costo Fisso Mensile</span></div>
+      <div class="kpi-card">
+        <div class="kpi-label">${icon('clock', 13)} <span>Costo Fisso Mensile</span></div>
         <div class="kpi-value negative">${formatCurrency(monthlyFixed)}</div>
         <div class="kpi-sub">Equivalente mensile di ${activeExpenses.length} ${activeExpenses.length === 1 ? 'uscita attiva' : 'uscite attive'}</div>
       </div>
-      <div class="kpi-card kpi-card-3d">
-        <div class="kpi-label" style="display: flex; align-items: center; gap: 5px;">${icon('calendar', 13)} <span>Proiezione Annua</span></div>
+      <div class="kpi-card">
+        <div class="kpi-label">${icon('calendar', 13)} <span>Proiezione Annua</span></div>
         <div class="kpi-value">${formatCurrency(monthlyFixed * 12)}</div>
-        <div class="kpi-sub">Quanto ti costano in un anno server, licenze e abbonamenti</div>
+        <div class="kpi-sub">Costo annuale di server, licenze e abbonamenti</div>
       </div>
-      <div class="kpi-card kpi-card-3d">
-        <div class="kpi-label" style="display: flex; align-items: center; gap: 5px;">${icon('info', 13)} <span>Generazione automatica</span></div>
-        <div style="font-size: 14px; font-weight: 650; margin-top: 6px; color: var(--text-primary);">Idempotente</div>
+      <div class="kpi-card">
+        <div class="kpi-label">${icon('info', 13)} <span>Generazione automatica</span></div>
+        <div class="font-semibold text-md text-primary mt-2">Idempotente</div>
         <div class="kpi-sub">Le scadenze maturate vengono create una sola volta, anche riaprendo la pagina.</div>
       </div>
     </div>
 
-    <div class="card" style="margin-bottom: 14px;">
-      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
-        <div style="font-size: 12.5px; color: var(--text-muted);">Abbonamenti, server, licenze e incassi periodici (mensili, settimanali, annuali).</div>
-        <button id="rec-new-btn" class="btn btn-primary">${icon('plus', 14)} Nuova Ricorrenza</button>
+    <div class="card filter-bar-card">
+      <div class="row-between">
+        <div class="text-sm text-secondary">Abbonamenti, server, licenze e incassi periodici (mensili, settimanali, annuali).</div>
+        <button type="button" id="rec-new-btn" class="btn btn-primary">${icon('plus', 14)} <span>Nuova Ricorrenza</span></button>
       </div>
     </div>
 
-    <div class="card" style="padding: 0; overflow: hidden;">
+    <div class="card card-flush">
       ${parents.length === 0 ? `
-        <div style="text-align: center; padding: 40px; color: var(--text-muted);">
+        <div class="empty-state">
           Nessuna ricorrenza. Aggiungi ad esempio “Hosting Vercel — 20 € / mese” o “Dominio — 15 € / anno”.
         </div>` : `
         <div class="data-table-wrapper">
           <table class="data-table mobile-cards-table">
             <thead>
               <tr>
-                <th>Descrizione</th><th>Tipo</th><th>Categoria</th><th style="text-align: right;">Importo</th>
-                <th>Frequenza</th><th>Prossima scadenza</th><th style="text-align: right;">Eq. mensile</th><th>Stato</th>
-                <th style="text-align: right;">Azioni</th>
+                <th>Descrizione</th>
+                <th>Tipo</th>
+                <th>Categoria</th>
+                <th class="col-right">Importo</th>
+                <th>Frequenza</th>
+                <th>Prossima scadenza</th>
+                <th class="col-right">Eq. mensile</th>
+                <th>Stato</th>
+                <th class="col-right">Azioni</th>
               </tr>
             </thead>
             <tbody>
@@ -507,19 +539,24 @@ function renderRecurringTab({ content, modalHost, rerender }) {
                 )[0];
                 const generatedCount = all.filter(t => t.recurrence_parent_id === p.id).length;
                 return `
-                  <tr style="${p.is_suspended ? 'opacity: 0.6;' : ''}">
-                    <td data-label="Descrizione" style="font-weight: 600;">${escapeHtml(p.description)}<div style="font-size: 11px; color: var(--text-muted); font-weight: 400;">dal ${formatDate(getRecurrenceStart(p))} · ${generatedCount} generate</div></td>
+                  <tr class="${p.is_suspended ? 'row-muted' : ''}">
+                    <td data-label="Descrizione">
+                      <div class="font-semibold">${escapeHtml(p.description)}</div>
+                      <div class="text-xs text-tertiary">dal ${formatDate(getRecurrenceStart(p))} · ${generatedCount} generate</div>
+                    </td>
                     <td data-label="Tipo"><span class="badge ${p.type === 'income' ? 'badge-green' : 'badge-red'}">${p.type === 'income' ? 'Entrata' : 'Uscita'}</span></td>
                     <td data-label="Categoria"><span class="badge badge-gray">${escapeHtml(p.category)}</span></td>
-                    <td data-label="Importo" class="mono" style="text-align: right; font-weight: 700;">${formatCurrency(p.amount)}</td>
+                    <td data-label="Importo" class="col-right mono font-bold">${formatCurrency(p.amount)}</td>
                     <td data-label="Frequenza"><span class="badge badge-blue">${FREQUENCY_LABELS[f]}</span></td>
-                    <td data-label="Prossima scadenza" class="mono">${p.is_suspended ? '—' : next ? formatDate(next) : 'Terminata'}</td>
-                    <td data-label="Eq. mensile" class="mono" style="text-align: right;">${formatCurrency(monthlyEquivalent(p))}</td>
+                    <td data-label="Prossima scadenza" class="mono text-secondary">${p.is_suspended ? '—' : next ? formatDate(next) : 'Terminata'}</td>
+                    <td data-label="Eq. mensile" class="col-right mono">${formatCurrency(monthlyEquivalent(p))}</td>
                     <td data-label="Stato"><span class="badge ${p.is_suspended ? 'badge-yellow' : 'badge-green'}">${p.is_suspended ? 'Sospesa' : 'Attiva'}</span></td>
-                    <td data-label="Azioni" style="text-align: right; white-space: nowrap;">
-                      <button class="btn btn-sm btn-secondary rec-toggle-btn" data-id="${p.id}">${p.is_suspended ? 'Riattiva' : 'Sospendi'}</button>
-                      <button class="btn btn-sm btn-secondary rec-edit-btn" data-id="${p.id}" aria-label="Modifica">${icon('edit', 13)}</button>
-                      <button class="btn btn-sm btn-danger rec-trash-btn" data-id="${p.id}" aria-label="Sposta nel cestino">${icon('trash', 13)}</button>
+                    <td data-label="Azioni" class="col-actions">
+                      <div class="row-actions row-actions-end">
+                        <button type="button" class="btn btn-sm btn-secondary rec-toggle-btn" data-id="${p.id}">${p.is_suspended ? 'Riattiva' : 'Sospendi'}</button>
+                        <button type="button" class="btn btn-sm btn-secondary btn-icon rec-edit-btn" data-id="${p.id}" aria-label="Modifica">${icon('edit', 13)}</button>
+                        <button type="button" class="btn btn-sm btn-danger btn-icon rec-trash-btn" data-id="${p.id}" aria-label="Sposta nel cestino">${icon('trash', 13)}</button>
+                      </div>
                     </td>
                   </tr>`;
               }).join('')}
@@ -558,12 +595,7 @@ function mountModal(host, html) {
   host.appendChild(wrapper);
   const overlay = wrapper.querySelector('.modal-overlay');
 
-  const onKey = (e) => { if (e.key === 'Escape') close(); };
-  const close = () => {
-    document.removeEventListener('keydown', onKey);
-    wrapper.remove();
-  };
-  document.addEventListener('keydown', onKey);
+  const close = () => wrapper.remove();
 
   let downOnBackdrop = false;
   overlay.addEventListener('mousedown', (e) => { downOnBackdrop = e.target === overlay; });
@@ -587,38 +619,38 @@ function openTransactionModal({ tx = null, defaults = {}, modalHost, rerender })
       <div class="modal-dialog" role="dialog" aria-modal="true" aria-label="${isEdit ? 'Modifica transazione' : 'Nuova transazione'}">
         <div class="modal-header">
           <div class="modal-title">${isEdit ? 'Modifica Transazione' : 'Nuova Transazione'}</div>
-          <button type="button" class="btn btn-sm btn-secondary" data-close-modal aria-label="Chiudi">✕</button>
+          <button type="button" class="btn btn-sm btn-secondary btn-icon" data-close-modal aria-label="Chiudi">${icon('close', 14)}</button>
         </div>
         <form id="tx-form">
           <div class="modal-body">
-            <div class="segmented-tabs" id="tx-type-toggle" style="margin-bottom: 14px;">
-              <button type="button" class="segmented-tab-btn ${base.type === 'income' ? 'active' : ''}" data-type="income" style="${base.type === 'income' ? 'color: var(--success);' : ''}">+ Entrata</button>
-              <button type="button" class="segmented-tab-btn ${base.type !== 'income' ? 'active' : ''}" data-type="expense" style="${base.type !== 'income' ? 'color: var(--danger);' : ''}">− Uscita</button>
+            <div class="segmented-tabs mb-3" id="tx-type-toggle">
+              <button type="button" class="segmented-tab-btn is-income ${base.type === 'income' ? 'active' : ''}" data-type="income">+ Entrata</button>
+              <button type="button" class="segmented-tab-btn is-expense ${base.type !== 'income' ? 'active' : ''}" data-type="expense">− Uscita</button>
             </div>
 
             <div class="form-row">
-              <div class="form-group" style="flex: 2;">
-                <label class="form-label">Descrizione *</label>
+              <div class="form-group flex-2">
+                <label class="form-label" for="tx-desc">Descrizione *</label>
                 <input type="text" id="tx-desc" class="form-input" required value="${escapeHtml(base.description || '')}" placeholder="es. Hosting Vercel, Saldo progetto sito" />
               </div>
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Importo (€) *</label>
-                <input type="number" id="tx-amount" class="form-input" step="0.01" min="0.01" required value="${base.amount ?? ''}" placeholder="0.00" />
+              <div class="form-group flex-1">
+                <label class="form-label" for="tx-amount">Importo (€) *</label>
+                <input type="number" id="tx-amount" class="form-input mono" step="0.01" min="0.01" required value="${base.amount ?? ''}" placeholder="0.00" />
               </div>
             </div>
 
             <div class="form-row">
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Categoria</label>
+              <div class="form-group flex-1">
+                <label class="form-label" for="tx-cat">Categoria</label>
                 <input type="text" id="tx-cat" class="form-input" list="tx-cat-list" value="${escapeHtml(base.category || 'Generale')}" />
                 <datalist id="tx-cat-list"></datalist>
               </div>
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Data *</label>
-                <input type="date" id="tx-date" class="form-input" required value="${String(base.date).slice(0, 10)}" />
+              <div class="form-group flex-1">
+                <label class="form-label" for="tx-date">Data *</label>
+                <input type="date" id="tx-date" class="form-input mono" required value="${String(base.date).slice(0, 10)}" />
               </div>
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Metodo</label>
+              <div class="form-group flex-1">
+                <label class="form-label" for="tx-method">Metodo</label>
                 <select id="tx-method" class="form-select">
                   ${PAYMENT_METHODS.map(m => `<option value="${m}" ${base.payment_method === m ? 'selected' : ''}>${m.charAt(0).toUpperCase() + m.slice(1)}</option>`).join('')}
                 </select>
@@ -626,43 +658,46 @@ function openTransactionModal({ tx = null, defaults = {}, modalHost, rerender })
             </div>
 
             <div class="form-group">
-              <label class="form-label">Cliente collegato (opzionale)</label>
+              <label class="form-label" for="tx-client">Cliente collegato (opzionale)</label>
               <select id="tx-client" class="form-select">
                 <option value="">Nessuno</option>
-                ${clients.map(c => `<option value="${c.id}" ${base.client_id === c.id ? 'selected' : ''}>${escapeHtml(c.company_name || `${c.first_name} ${c.last_name}`)}</option>`).join('')}
+                ${clients.map(c => `<option value="${c.id}" ${base.client_id === c.id ? 'selected' : ''}>${escapeHtml(c.company_name || `${c.first_name || ''} ${c.last_name || ''}`.trim())}</option>`).join('')}
               </select>
             </div>
 
-            <div class="surface-box" style="margin-top: 6px;">
-              <label style="display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer;">
-                <input type="checkbox" id="tx-recurring" ${recurring ? 'checked' : ''} /> ${icon('clock', 14)} Rendi ricorrente (generazione automatica)
+            <div class="surface-box mb-3">
+              <label class="checkbox-label">
+                <input type="checkbox" id="tx-recurring" ${recurring ? 'checked' : ''} />
+                ${icon('clock', 14)}
+                <span>Rendi ricorrente (generazione automatica)</span>
               </label>
-              <div id="tx-recurring-pane" style="display: ${recurring ? 'block' : 'none'}; margin-top: 10px;">
-                <div class="form-row">
-                  <div class="form-group" style="flex: 1;">
-                    <label class="form-label">Frequenza</label>
+              <div id="tx-recurring-pane" class="mt-3" ${recurring ? '' : 'hidden'}>
+                <div class="form-row row-center">
+                  <div class="form-group flex-1 form-group-last">
+                    <label class="form-label" for="tx-freq">Frequenza</label>
                     <select id="tx-freq" class="form-select">
                       <option value="monthly" ${freq === 'monthly' ? 'selected' : ''}>Mensile</option>
                       <option value="weekly" ${freq === 'weekly' ? 'selected' : ''}>Settimanale</option>
                       <option value="yearly" ${freq === 'yearly' ? 'selected' : ''}>Annuale</option>
                     </select>
                   </div>
-                  <div class="form-group" style="flex: 1;">
-                    <label class="form-label">Data fine (opzionale)</label>
-                    <input type="date" id="tx-end" class="form-input" value="${base.recurrence_end_date || ''}" />
+                  <div class="form-group flex-1 form-group-last">
+                    <label class="form-label" for="tx-end">Data fine (opzionale)</label>
+                    <input type="date" id="tx-end" class="form-input mono" value="${base.recurrence_end_date || ''}" />
                   </div>
-                  <div class="form-group" style="flex: 1; display: flex; align-items: flex-end; padding-bottom: 8px;">
-                    <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer;">
-                      <input type="checkbox" id="tx-suspended" ${base.is_suspended ? 'checked' : ''} /> Sospendi generazione
+                  <div class="flex-1 mt-3">
+                    <label class="checkbox-label text-sm">
+                      <input type="checkbox" id="tx-suspended" ${base.is_suspended ? 'checked' : ''} />
+                      <span>Sospendi generazione</span>
                     </label>
                   </div>
                 </div>
-                <div style="font-size: 11px; color: var(--text-muted);">La data della transazione è la prima scadenza; le successive vengono create una sola volta.</div>
+                <div class="form-hint">La data della transazione è la prima scadenza; le successive vengono create una sola volta.</div>
               </div>
             </div>
 
-            <div class="form-group" style="margin-top: 12px;">
-              <label class="form-label">Note</label>
+            <div class="form-group form-group-last">
+              <label class="form-label" for="tx-notes">Note</label>
               <textarea id="tx-notes" class="form-textarea" rows="2" placeholder="Riferimento fattura, ricevuta...">${escapeHtml(base.notes || '')}</textarea>
             </div>
           </div>
@@ -684,16 +719,15 @@ function openTransactionModal({ tx = null, defaults = {}, modalHost, rerender })
   el.querySelectorAll('#tx-type-toggle [data-type]').forEach(btn => btn.addEventListener('click', () => {
     type = btn.dataset.type;
     el.querySelectorAll('#tx-type-toggle [data-type]').forEach(b => {
-      const active = b.dataset.type === type;
-      b.classList.toggle('active', active);
-      b.style.color = active ? (type === 'income' ? 'var(--success)' : 'var(--danger)') : '';
+      b.classList.toggle('active', b.dataset.type === type);
     });
     refreshCategories();
   }));
 
   const recurCb = el.querySelector('#tx-recurring');
+  const recurPane = el.querySelector('#tx-recurring-pane');
   recurCb.addEventListener('change', () => {
-    el.querySelector('#tx-recurring-pane').style.display = recurCb.checked ? 'block' : 'none';
+    recurPane.hidden = !recurCb.checked;
   });
 
   el.querySelector('#tx-form').addEventListener('submit', (e) => {
@@ -743,17 +777,17 @@ function openTradingModal({ item = null, markSold = false, modalHost, rerender }
       <div class="modal-dialog" role="dialog" aria-modal="true" aria-label="${isEdit ? 'Modifica articolo' : 'Nuovo articolo'}">
         <div class="modal-header">
           <div class="modal-title">${markSold ? 'Registra Vendita' : isEdit ? 'Modifica Articolo' : 'Nuovo Articolo'}</div>
-          <button type="button" class="btn btn-sm btn-secondary" data-close-modal aria-label="Chiudi">✕</button>
+          <button type="button" class="btn btn-sm btn-secondary btn-icon" data-close-modal aria-label="Chiudi">${icon('close', 14)}</button>
         </div>
         <form id="trade-form">
           <div class="modal-body">
             <div class="form-row">
-              <div class="form-group" style="flex: 2;">
-                <label class="form-label">Oggetto *</label>
+              <div class="form-group flex-2">
+                <label class="form-label" for="tr-title">Oggetto *</label>
                 <input type="text" id="tr-title" class="form-input" required value="${escapeHtml(base.title || '')}" placeholder="es. GoPro Hero 9 da riparare" />
               </div>
-              <div class="form-group" style="flex: 1;">
-                <label class="form-label">Piattaforma</label>
+              <div class="form-group flex-1">
+                <label class="form-label" for="tr-platform">Piattaforma</label>
                 <select id="tr-platform" class="form-select">
                   ${TRADING_PLATFORMS.map(p => `<option value="${p}" ${base.platform === p ? 'selected' : ''}>${p}</option>`).join('')}
                 </select>
@@ -762,52 +796,51 @@ function openTradingModal({ item = null, markSold = false, modalHost, rerender }
 
             <div class="form-row">
               <div class="form-group">
-                <label class="form-label">Prezzo Acquisto (€) *</label>
-                <input type="number" id="tr-purchase" class="form-input" step="0.01" min="0" required value="${base.purchase_price ?? ''}" />
+                <label class="form-label" for="tr-purchase">Prezzo Acquisto (€) *</label>
+                <input type="number" id="tr-purchase" class="form-input mono" step="0.01" min="0" required value="${base.purchase_price ?? ''}" />
               </div>
               <div class="form-group">
-                <label class="form-label">Spese Extra / Riparazione (€)</label>
-                <input type="number" id="tr-extra" class="form-input" step="0.01" min="0" value="${base.extra_costs ?? 0}" />
+                <label class="form-label" for="tr-extra">Spese Extra / Riparazione (€)</label>
+                <input type="number" id="tr-extra" class="form-input mono" step="0.01" min="0" value="${base.extra_costs ?? 0}" />
               </div>
               <div class="form-group">
-                <label class="form-label">Data Acquisto</label>
-                <input type="date" id="tr-purchase-date" class="form-input" value="${String(base.purchase_date).slice(0, 10)}" />
-              </div>
-            </div>
-
-            <div class="form-row">
-              <div class="form-group">
-                <label class="form-label">Prezzo Vendita (€)</label>
-                <input type="number" id="tr-sale" class="form-input" step="0.01" min="0" value="${base.sale_price ?? ''}" placeholder="vuoto = non venduto" />
-              </div>
-              <div class="form-group">
-                <label class="form-label">Commissioni piattaforma (€)</label>
-                <input type="number" id="tr-fees" class="form-input" step="0.01" min="0" value="${base.platform_fees ?? 0}" />
-              </div>
-              <div class="form-group">
-                <label class="form-label">Data Vendita</label>
-                <input type="date" id="tr-sale-date" class="form-input" value="${base.sale_date ? String(base.sale_date).slice(0, 10) : (markSold ? localTodayIso() : '')}" />
+                <label class="form-label" for="tr-purchase-date">Data Acquisto</label>
+                <input type="date" id="tr-purchase-date" class="form-input mono" value="${String(base.purchase_date).slice(0, 10)}" />
               </div>
             </div>
 
             <div class="form-row">
               <div class="form-group">
-                <label class="form-label">Stato</label>
+                <label class="form-label" for="tr-sale">Prezzo Vendita (€)</label>
+                <input type="number" id="tr-sale" class="form-input mono" step="0.01" min="0" value="${base.sale_price ?? ''}" placeholder="vuoto = non venduto" />
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="tr-fees">Commissioni piattaforma (€)</label>
+                <input type="number" id="tr-fees" class="form-input mono" step="0.01" min="0" value="${base.platform_fees ?? 0}" />
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="tr-sale-date">Data Vendita</label>
+                <input type="date" id="tr-sale-date" class="form-input mono" value="${base.sale_date ? String(base.sale_date).slice(0, 10) : (markSold ? localTodayIso() : '')}" />
+              </div>
+            </div>
+
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label" for="tr-status">Stato</label>
                 <select id="tr-status" class="form-select">
                   ${Object.entries(TRADING_STATUS_LABELS).map(([k, v]) => `<option value="${k}" ${(markSold ? 'sold' : base.status) === k ? 'selected' : ''}>${v}</option>`).join('')}
                 </select>
               </div>
               <div class="form-group">
-                <label class="form-label">Ore impiegate (opz.)</label>
-                <input type="number" id="tr-hours" class="form-input" step="0.25" min="0" value="${base.hours_spent ?? ''}" placeholder="ricerca, foto, spedizione" />
+                <label class="form-label" for="tr-hours">Ore impiegate (opz.)</label>
+                <input type="number" id="tr-hours" class="form-input mono" step="0.25" min="0" value="${base.hours_spent ?? ''}" placeholder="ricerca, foto, spedizione" />
               </div>
             </div>
 
-            <!-- Calcolo automatico Margine Netto & ROI % -->
-            <div id="tr-preview" class="trade-preview" aria-live="polite"></div>
+            <div id="tr-preview" class="trade-preview mb-3" aria-live="polite"></div>
 
-            <div class="form-group" style="margin-top: 12px;">
-              <label class="form-label">Note</label>
+            <div class="form-group form-group-last">
+              <label class="form-label" for="tr-notes">Note</label>
               <textarea id="tr-notes" class="form-textarea" rows="2">${escapeHtml(base.notes || '')}</textarea>
             </div>
           </div>
@@ -835,18 +868,20 @@ function openTradingModal({ item = null, markSold = false, modalHost, rerender }
     const hours = toNumber($('#tr-hours').value, 0);
     const box = $('#tr-preview');
     if (m.net_profit === null) {
-      box.innerHTML = `<div class="trade-preview-row"><span>Costo totale</span><strong class="mono">${formatCurrency(m.total_cost)}</strong></div>
-        <div style="font-size: 11px; color: var(--text-muted);">Inserisci il prezzo di vendita per calcolare Margine Netto e ROI %.</div>`;
+      box.innerHTML = `
+        <div class="trade-preview-row"><span>Costo totale</span><strong class="mono">${formatCurrency(m.total_cost)}</strong></div>
+        <div class="text-xs text-tertiary">Inserisci il prezzo di vendita per calcolare Margine Netto e ROI %.</div>`;
       return;
     }
-    const color = m.net_profit >= 0 ? 'var(--success)' : 'var(--danger)';
+    const tone = m.net_profit >= 0 ? 'text-success' : 'text-danger';
     const hourly = hours > 0 ? m.net_profit / hours : null;
     box.innerHTML = `
       <div class="trade-preview-row"><span>Costo totale (acquisto + extra)</span><strong class="mono">${formatCurrency(m.total_cost)}</strong></div>
-      <div class="trade-preview-row"><span>Margine Netto</span><strong class="mono" style="color:${color};">${m.net_profit > 0 ? '+' : ''}${formatCurrency(m.net_profit)}</strong></div>
-      <div class="trade-preview-row"><span>ROI</span><strong class="mono" style="color:${color};">${m.roi_percent !== null ? `${m.roi_percent}%` : '—'}</strong></div>
-      ${hourly !== null ? `<div class="trade-preview-row"><span>Profitto orario reale</span><strong class="mono" style="color:${hourly >= rate ? 'var(--success)' : 'var(--danger)'};">${formatCurrency(hourly)}/h</strong></div>
-        <div style="font-size: 11px; color: var(--text-muted);">${hourly >= rate ? 'Sopra' : 'Sotto'} la tua tariffa dev di ${formatCurrency(rate)}/h.</div>` : ''}`;
+      <div class="trade-preview-row"><span>Margine Netto</span><strong class="mono ${tone}">${m.net_profit > 0 ? '+' : ''}${formatCurrency(m.net_profit)}</strong></div>
+      <div class="trade-preview-row"><span>ROI</span><strong class="mono ${tone}">${m.roi_percent !== null ? `${m.roi_percent}%` : '—'}</strong></div>
+      ${hourly !== null ? `
+        <div class="trade-preview-row"><span>Profitto orario reale</span><strong class="mono ${hourly >= rate ? 'text-success' : 'text-danger'}">${formatCurrency(hourly)}/h</strong></div>
+        <div class="text-xs text-tertiary">${hourly >= rate ? 'Sopra' : 'Sotto'} la tua tariffa dev di ${formatCurrency(rate)}/h.</div>` : ''}`;
   };
 
   ['#tr-purchase', '#tr-extra', '#tr-fees', '#tr-sale', '#tr-hours'].forEach(sel => $(sel).addEventListener('input', () => {

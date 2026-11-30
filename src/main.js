@@ -215,6 +215,11 @@ async function startApp(session) {
   // Telefono: interfaccia dedicata, caricata a parte (il computer non scarica né il suo codice né i suoi stili)
   if (shouldUseMobileUi()) {
     document.body.classList.add('is-mobile-ui');
+    const desktopShell = document.getElementById('app-shell');
+    if (desktopShell) {
+      desktopShell.hidden = true;
+      desktopShell.setAttribute('aria-hidden', 'true');
+    }
     const { startMobileApp } = await import('./mobile/mobile-app.js');
     startMobileApp({ session });
     onAuthChange((event) => {

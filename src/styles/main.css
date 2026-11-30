@@ -1709,6 +1709,60 @@ body.is-loading::before {
   text-decoration: underline;
 }
 
+@media (max-width: 767px) {
+  .auth-screen {
+    padding: calc(20px + env(safe-area-inset-top, 0px)) 18px calc(20px + env(safe-area-inset-bottom, 0px));
+    background: #F2F2F7;
+  }
+  .auth-card {
+    border-radius: 20px;
+    padding: 26px 22px;
+    border-color: rgba(15, 23, 42, 0.08);
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+  }
+  .auth-logo {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    background: #2563EB;
+  }
+  .auth-title {
+    font-size: 24px;
+    font-weight: 700;
+  }
+  .auth-sub {
+    font-size: 14.5px;
+  }
+  .auth-label {
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .auth-input {
+    min-height: 48px;
+    height: 48px;
+    padding: 0 14px;
+    font-size: 16px;
+    border-radius: 12px;
+  }
+  .auth-submit {
+    min-height: 48px;
+    height: 48px;
+    font-size: 16px;
+    font-weight: 600;
+    border-radius: 12px;
+    background: #2563EB;
+  }
+  .auth-switch {
+    min-height: 44px;
+    font-size: 14px;
+    font-weight: 600;
+    color: #2563EB;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+}
+
 /* Discreet Cloud Sync Chip & Origin-Aware Popover */
 .sync-wrap {
   position: relative;

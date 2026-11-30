@@ -1,14 +1,23 @@
 // src/mobile/forms.js
-// Pannelli dal basso condivisi dalle schermate per telefono: creano e modificano i dati con gli stessi servizi
-// dell'interfaccia per computer (store, brain, ai). Salva subito; per le eliminazioni c'è sempre "Annulla".
+// Bottom-sheet condivisi dalle viste Mobile: usano esclusivamente i servizi reali
+// (store, finances, brain, ai, assistant-profile, calculations) senza stili inline.
 
 import { store } from '../services/store.js';
-import { EXPENSE_CATEGORIES, INCOME_CATEGORIES } from '../services/finances.js';
+import {
+  EXPENSE_CATEGORIES,
+  INCOME_CATEGORIES,
+  TRADING_PLATFORMS,
+  TRADING_STATUS_LABELS,
+  normalizeTradingItem,
+} from '../services/finances.js';
 import { processAiPrompt, applyAiResultToStore, undoAiResult } from '../services/ai.js';
-import { BRAIN_DOMAINS, proposeKnowledge, commitKnowledge, upsertFact } from '../services/brain.js';
-import { parseWorkoutNotation } from '../utils/body-parser.js';
+import { BRAIN_DOMAINS, proposeKnowledge, commitKnowledge, upsertFact, syncClientToBrain } from '../services/brain.js';
+import { RAG_DOMAINS, LIVE_SOURCES } from '../services/rag-core.js';
+import { getAssistantProfile, saveAssistantProfile } from '../services/assistant-profile.js';
+import { parseWorkoutNotation, calculateColumnRecoveryStatus } from '../utils/body-parser.js';
+import { calculateQuoteTotals, calculatePaymentBalance } from '../utils/calculations.js';
 import { showToast, showToastWithAction } from '../utils/toast.js';
-import { formSheet, openSheet, esc, todayIso, dayOf, timeOf, clientName, num } from './ui.js';
+import { formSheet, openSheet, mi, esc, todayIso, dayOf, timeOf, relativeDay, clientName, eur, num } from './ui.js';
 
 const PRIORITY_OPTIONS = [
   { value: 'bassa', label: 'Bassa' },
@@ -21,8 +30,8 @@ const ACTIVITY_OPTIONS = [
   { value: 'general', label: 'Incontro' },
   { value: 'call', label: 'Chiamata' },
   { value: 'demo', label: 'Demo / revisione' },
-  { value: 'deploy', label: 'Rilascio' },
-  { value: 'server_deadline', label: 'Scadenza (server, dominio…)' },
+  { value: 'deploy', label: 'Rilascio / Deploy' },
+  { value: 'server_deadline', label: 'Scadenza server / dominio' },
   { value: 'shooting', label: 'Shooting' },
 ];
 
@@ -31,7 +40,7 @@ const clientOptions = () => [
   ...store.getAll('clients').map(c => ({ value: c.id, label: clientName(c) })),
 ];
 
-/** Elimina spostando nel cestino, con "Annulla" per 5 secondi. */
+/** Sposta nel cestino con toast "Annulla" da 5 secondi. */
 export function trashWithUndo(collection, id, label, onChange) {
   if (!store.moveToTrash(collection, id)) return;
   onChange?.();
@@ -49,12 +58,13 @@ export function openTodoSheet(todo = null, { onChange, defaults = {} } = {}) {
   const isEdit = Boolean(todo?.id);
   const t = todo || defaults;
   const time = timeOf(t.due_date);
-  formSheet({
-    title: isEdit ? 'Modifica to-do' : 'Nuovo to-do',
+
+  return formSheet({
+    title: isEdit ? 'Modifica To-do' : 'Nuovo To-do',
     fields: [
-      { id: 'title', label: 'Cosa devi fare', value: t.title || '', required: true, placeholder: 'es. Richiamare Marco' },
-      { id: 'date', label: 'Giorno', type: 'date', value: t.due_date ? dayOf(t.due_date) : (defaults.date || ''), half: true },
-      { id: 'time', label: 'Ora (facoltativa)', type: 'time', value: time && time !== '00:00' ? time : '', half: true },
+      { id: 'title', label: 'Attività', value: t.title || '', required: true, placeholder: 'es. Richiamare Marco per revisione' },
+      { id: 'date', label: 'Scadenza', type: 'date', value: t.due_date ? dayOf(t.due_date) : (defaults.date || ''), half: true },
+      { id: 'time', label: 'Ora (opz.)', type: 'time', value: time && time !== '00:00' ? time : '', half: true },
       { id: 'priority', label: 'Priorità', type: 'choice', value: t.priority || 'media', options: PRIORITY_OPTIONS },
       { id: 'client_id', label: 'Cliente', type: 'select', value: t.client_id || '', options: clientOptions() },
       { id: 'notes', label: 'Note', type: 'textarea', rows: 3, value: t.notes || '' },
@@ -80,15 +90,18 @@ export function openTodoSheet(todo = null, { onChange, defaults = {} } = {}) {
   });
 }
 
-/** Spunta / togli la spunta, con "Annulla". */
+/** Spunta o riapre un to-do con toast "Annulla" da 5s. */
 export function toggleTodo(id, onChange) {
   const t = store.getById('todos', id);
   if (!t) return;
   const done = !t.is_completed;
-  store.update('todos', id, { is_completed: done, completed_at: done ? new Date().toISOString() : null });
+  store.update('todos', id, {
+    is_completed: done,
+    completed_at: done ? new Date().toISOString() : null,
+  });
   onChange?.();
   if (done) {
-    showToastWithAction(`Fatto: ${t.title}`, 'Annulla', () => {
+    showToastWithAction(`Completato: ${t.title}`, 'Annulla', () => {
       store.update('todos', id, { is_completed: false, completed_at: null });
       onChange?.();
     }, { durationMs: 5000 });
@@ -96,20 +109,21 @@ export function toggleTodo(id, onChange) {
 }
 
 // ---------------------------------------------------------------------------
-// Entrate e uscite
+// Finanze & Compravendita
 // ---------------------------------------------------------------------------
 
 export function openTransactionSheet(tx = null, { onChange, type = 'expense' } = {}) {
   const isEdit = Boolean(tx?.id);
   const currentType = tx?.type || type;
   const cats = (ty) => (ty === 'income' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES).map(c => ({ value: c, label: c }));
+
   const sheet = formSheet({
     title: isEdit ? 'Modifica movimento' : (currentType === 'income' ? 'Nuova entrata' : 'Nuova spesa'),
     fields: [
       { id: 'type', label: 'Tipo', type: 'choice', value: currentType, options: [{ value: 'expense', label: 'Uscita' }, { value: 'income', label: 'Entrata' }] },
       { id: 'amount', label: 'Importo (€)', type: 'number', value: tx?.amount ?? '', required: true, placeholder: '0,00', step: '0.01', half: true },
       { id: 'date', label: 'Data', type: 'date', value: tx?.date ? String(tx.date).slice(0, 10) : todayIso(), half: true },
-      { id: 'description', label: 'Descrizione', value: tx?.description || '', required: true, placeholder: 'es. Benzina' },
+      { id: 'description', label: 'Descrizione', value: tx?.description || '', required: true, placeholder: 'es. Benzina, Hosting Vercel' },
       { id: 'category', label: 'Categoria', type: 'select', value: tx?.category || 'Generale', options: cats(currentType) },
     ],
     submitLabel: isEdit ? 'Salva' : 'Aggiungi',
@@ -119,26 +133,71 @@ export function openTransactionSheet(tx = null, { onChange, type = 'expense' } =
     } : null,
     onSubmit: (v) => {
       const amount = Math.abs(parseFloat(String(v.amount).replace(',', '.')));
-      if (!Number.isFinite(amount) || amount <= 0) throw new Error('Scrivi un importo maggiore di zero.');
-      const payload = { type: v.type === 'income' ? 'income' : 'expense', amount, date: v.date || todayIso(), description: v.description.trim(), category: v.category || 'Generale' };
+      if (!Number.isFinite(amount) || amount <= 0) throw new Error('Inserisci un importo maggiore di zero.');
+      const payload = {
+        type: v.type === 'income' ? 'income' : 'expense',
+        amount,
+        date: v.date || todayIso(),
+        description: v.description.trim(),
+        category: v.category || 'Generale',
+      };
       if (isEdit) store.update('finance_transactions', tx.id, payload);
       else store.create('finance_transactions', payload);
       showToast(isEdit ? 'Movimento aggiornato.' : `${payload.type === 'income' ? 'Entrata' : 'Spesa'} salvata.`, 'success', 2500);
       onChange?.();
     },
   });
-  // le categorie cambiano con il tipo
+
   const group = sheet.el.querySelector('[data-choice="type"]');
   const select = sheet.el.querySelector('#msf-category');
   group?.addEventListener('click', () => {
     setTimeout(() => {
       const ty = group.querySelector('[aria-pressed="true"]')?.dataset.value || 'expense';
       const keep = select.value;
-      select.innerHTML = cats(ty).map(o => `<option value="${esc(o.value)}" ${o.value === keep ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
-      if (!cats(ty).some(o => o.value === keep)) select.value = 'Generale';
+      const list = cats(ty);
+      select.innerHTML = list.map(o => `<option value="${esc(o.value)}" ${o.value === keep ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
+      if (!list.some(o => o.value === keep)) select.value = 'Generale';
     }, 0);
   });
   return sheet;
+}
+
+export function openTradingItemSheet(item = null, { onChange } = {}) {
+  const isEdit = Boolean(item?.id);
+  return formSheet({
+    title: isEdit ? 'Modifica articolo' : 'Nuovo articolo compravendita',
+    fields: [
+      { id: 'title', label: 'Articolo', value: item?.title || '', required: true, placeholder: 'es. MacBook Air M1 usato' },
+      { id: 'platform', label: 'Piattaforma', type: 'select', value: item?.platform || 'Vinted', options: TRADING_PLATFORMS.map(p => ({ value: p, label: p })), half: true },
+      { id: 'status', label: 'Stato', type: 'select', value: item?.status || 'in_stock', options: Object.entries(TRADING_STATUS_LABELS).map(([value, label]) => ({ value, label })), half: true },
+      { id: 'purchase_price', label: 'Acquisto (€)', type: 'number', value: item?.purchase_price ?? '', required: true, placeholder: '0,00', half: true },
+      { id: 'sale_price', label: 'Vendita (€)', type: 'number', value: item?.sale_price ?? '', placeholder: 'se venduto', half: true },
+      { id: 'extra_costs', label: 'Spese extra (€)', type: 'number', value: item?.extra_costs ?? 0, half: true },
+      { id: 'platform_fees', label: 'Commissioni (€)', type: 'number', value: item?.platform_fees ?? 0, half: true },
+    ],
+    submitLabel: isEdit ? 'Salva' : 'Aggiungi',
+    danger: isEdit ? {
+      label: 'Elimina',
+      onClick: (close) => { close(); trashWithUndo('trading_items', item.id, 'Articolo', onChange); },
+    } : null,
+    onSubmit: (v) => {
+      const normalized = normalizeTradingItem({
+        ...(item || {}),
+        title: v.title,
+        platform: v.platform,
+        status: v.status,
+        purchase_price: v.purchase_price,
+        sale_price: v.sale_price,
+        extra_costs: v.extra_costs,
+        platform_fees: v.platform_fees,
+      });
+      if (!normalized.title) throw new Error('Inserisci il nome dell\'articolo.');
+      if (isEdit) store.update('trading_items', item.id, normalized);
+      else store.create('trading_items', normalized);
+      showToast(isEdit ? 'Articolo aggiornato.' : 'Articolo registrato.', 'success', 2500);
+      onChange?.();
+    },
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -148,15 +207,15 @@ export function openTransactionSheet(tx = null, { onChange, type = 'expense' } =
 export function openAppointmentSheet(appt = null, { onChange, defaults = {} } = {}) {
   const isEdit = Boolean(appt?.id);
   const a = appt || defaults;
-  formSheet({
+  return formSheet({
     title: isEdit ? 'Modifica evento' : 'Nuovo evento',
     fields: [
-      { id: 'title', label: 'Titolo', value: a.title || '', required: true, placeholder: 'es. Call con TechCorp' },
+      { id: 'title', label: 'Titolo', value: a.title || '', required: true, placeholder: 'es. Call tecnica con cliente' },
       { id: 'date', label: 'Giorno', type: 'date', value: a.start_time ? dayOf(a.start_time) : (defaults.date || todayIso()), required: true },
-      { id: 'start', label: 'Inizio', type: 'time', value: timeOf(a.start_time) || '09:00', half: true },
+      { id: 'start', label: 'Inizio', type: 'time', value: timeOf(a.start_time) || '09:30', half: true },
       { id: 'end', label: 'Fine', type: 'time', value: timeOf(a.end_time) || '', half: true },
       { id: 'activity_type', label: 'Tipo', type: 'select', value: a.is_shooting ? 'shooting' : (a.activity_type || 'general'), options: ACTIVITY_OPTIONS },
-      { id: 'location', label: 'Luogo', value: a.location || '', placeholder: 'es. Google Meet' },
+      { id: 'location', label: 'Luogo / Link', value: a.location || '', placeholder: 'es. Google Meet / Studio' },
       { id: 'client_id', label: 'Cliente', type: 'select', value: a.client_id || '', options: clientOptions() },
       { id: 'description', label: 'Note', type: 'textarea', rows: 3, value: a.description || '' },
     ],
@@ -166,10 +225,10 @@ export function openAppointmentSheet(appt = null, { onChange, defaults = {} } = 
       onClick: (close) => { close(); trashWithUndo('appointments', appt.id, 'Evento', onChange); },
     } : null,
     onSubmit: (v) => {
-      if (v.end && v.start && v.end < v.start) throw new Error('L\'ora di fine è prima dell\'inizio.');
+      if (v.end && v.start && v.end < v.start) throw new Error('L\'orario di fine precede quello di inizio.');
       const payload = {
         title: v.title.trim(),
-        start_time: `${v.date}T${v.start || '09:00'}`,
+        start_time: `${v.date}T${v.start || '09:30'}`,
         end_time: v.end ? `${v.date}T${v.end}` : null,
         activity_type: v.activity_type,
         is_shooting: v.activity_type === 'shooting',
@@ -180,30 +239,30 @@ export function openAppointmentSheet(appt = null, { onChange, defaults = {} } = 
       };
       if (isEdit) store.update('appointments', appt.id, payload);
       else store.create('appointments', { ...payload, compensation_amount: 0 });
-      showToast(isEdit ? 'Evento aggiornato.' : 'Evento aggiunto.', 'success', 2500);
+      showToast(isEdit ? 'Evento aggiornato.' : 'Evento aggiunto in agenda.', 'success', 2500);
       onChange?.();
     },
   });
 }
 
 // ---------------------------------------------------------------------------
-// Second Brain: nota e fatto
+// Second Brain: Note, Fatti & Profilo Privacy Assistente
 // ---------------------------------------------------------------------------
 
-const DOMAIN_OPTIONS = Object.entries(BRAIN_DOMAINS).map(([value, m]) => ({ value, label: `${m.icon} ${m.label}` }));
+const DOMAIN_OPTIONS = Object.entries(BRAIN_DOMAINS).map(([value, m]) => ({ value, label: m.label }));
 
 export function openNoteSheet({ onChange } = {}) {
   const sheet = formSheet({
-    title: 'Nuova nota',
+    title: 'Nuova nota Second Brain',
     fields: [
-      { id: 'text', label: 'Cosa vuoi ricordare', type: 'textarea', rows: 5, required: true, placeholder: 'es. TechCorp usa Next.js e Supabase, canone 450 €/mese.' },
+      { id: 'text', label: 'Contenuto della nota', type: 'textarea', rows: 5, required: true, placeholder: 'es. TechCorp usa Next.js e Supabase, rinnovo canone a gennaio.' },
       { id: 'title', label: 'Titolo (facoltativo)', value: '' },
-      { id: 'domain', label: 'Argomento', type: 'select', value: 'personal', options: DOMAIN_OPTIONS },
-      { id: 'extract', label: 'Ricava i fatti con l\'IA', type: 'checkbox', value: true, hint: 'Ti mostro i fatti trovati e scegli tu quali tenere.' },
+      { id: 'domain', label: 'Ambito', type: 'select', value: 'personal', options: DOMAIN_OPTIONS },
+      { id: 'extract', label: 'Estrai fatti stabili con IA', type: 'checkbox', value: true, hint: 'Potrai verificare i fatti estratti prima del salvataggio.' },
     ],
-    extraHtml: '<button type="button" class="m-link" data-open-fact style="padding-left:0;">Oppure salva un fatto preciso (es. tariffa oraria = 60 €) ›</button>',
+    extraHtml: '<button type="button" class="m-link m-link-block" data-open-fact>Oppure registra un fatto diretto (es. tariffa = 60 €/h) ›</button>',
     submitLabel: 'Salva nota',
-    onSubmit: async (v) => {
+    onSubmit: async (v, close) => {
       const args = { text: v.text.trim(), title: v.title.trim(), domain: v.domain, sourceType: 'manual', tags: [] };
       if (!v.extract) {
         await commitKnowledge(args, { engine: 'manual', summary: '', tags: [], facts: [], nodes: [], edges: [] });
@@ -211,34 +270,44 @@ export function openNoteSheet({ onChange } = {}) {
         onChange?.();
         return;
       }
-      const proposal = await proposeKnowledge(args); // errore esplicito se l'IA non risponde: il testo resta nel modulo
+      const proposal = await proposeKnowledge(args);
+      close();
       setTimeout(() => openFactsPreview(args, proposal, onChange), 0);
+      return 'keep';
     },
   });
+
   sheet.el.querySelector('[data-open-fact]')?.addEventListener('click', () => {
     sheet.close();
-    openFactSheet({ onChange });
+    setTimeout(() => openFactSheet({ onChange }), 210);
   });
+  return sheet;
 }
 
 function openFactsPreview(args, proposal, onChange) {
   const facts = proposal.facts || [];
   openSheet({
-    title: 'Cosa ho capito',
+    title: 'Conferma fatti estratti',
     body: `
-      <p class="m-muted" style="margin-bottom:12px;">${esc(proposal.summary || '')}</p>
-      ${facts.length === 0 ? '<p class="m-muted">Nessun fatto stabile trovato: salvo il testo come nota.</p>' : `
+      ${proposal.summary ? `<p class="m-muted m-mb-3">${esc(proposal.summary)}</p>` : ''}
+      ${facts.length === 0 ? '<p class="m-muted">Nessun fatto atomico individuato: il testo verrà salvato come nota.</p>' : `
         <div class="m-list">
           ${facts.map((f, i) => `
-            <label class="m-row" style="cursor:pointer;">
-              <input type="checkbox" data-fact="${i}" checked style="width:22px;height:22px;flex-shrink:0;" />
-              <span class="m-row-main"><span class="m-row-title">${esc(f.fact_key)} = ${esc(f.fact_value)}</span><span class="m-row-sub">${esc(f.subject)}</span></span>
+            <label class="m-row">
+              <span class="m-row-main">
+                <span class="m-row-title">${esc(f.fact_key)} = ${esc(f.fact_value)}</span>
+                <span class="m-row-sub">${esc(f.subject)}</span>
+              </span>
+              <input type="checkbox" class="m-ios-switch" data-fact="${i}" checked />
             </label>`).join('')}
         </div>`}`,
-    footer: '<button type="button" class="m-btn" data-sheet-close>Non salvare</button><button type="button" class="m-btn m-btn-primary" data-save>Salva</button>',
+    footer: `
+      <button type="button" class="m-btn m-btn-auto" data-sheet-close>Annulla</button>
+      <button type="button" class="m-btn m-btn-primary" data-save>Salva nel Brain</button>`,
     onMount(el, close) {
       el.querySelector('[data-save]').addEventListener('click', async (e) => {
-        e.currentTarget.disabled = true;
+        const btn = e.currentTarget;
+        btn.disabled = true;
         const keep = new Set([...el.querySelectorAll('[data-fact]:checked')].map(x => Number(x.dataset.fact)));
         try {
           const res = await commitKnowledge(args, { ...proposal, facts: facts.filter((_, i) => keep.has(i)) });
@@ -246,8 +315,8 @@ function openFactsPreview(args, proposal, onChange) {
           showToast(`Nota salvata${res.facts.length ? ` con ${res.facts.length} ${res.facts.length === 1 ? 'fatto' : 'fatti'}` : ''}.`, 'success', 3000);
           onChange?.();
         } catch (err) {
-          e.currentTarget.disabled = false;
-          showToast(`Salvataggio non riuscito: ${err.message}`, 'error', 6000);
+          btn.disabled = false;
+          showToast(`Salvataggio non riuscito: ${err.message}`, 'error', 5000);
         }
       });
     },
@@ -255,38 +324,118 @@ function openFactsPreview(args, proposal, onChange) {
 }
 
 export function openFactSheet({ onChange, fact = null } = {}) {
-  formSheet({
+  return formSheet({
     title: fact ? 'Aggiorna fatto' : 'Nuovo fatto',
-    intro: fact ? 'Scrivi il valore nuovo: quello di prima resta nello storico.' : 'Un\'informazione stabile su di te o su un cliente. Se cambia, il valore di prima resta nello storico.',
+    intro: fact
+      ? 'Il valore precedente verrà conservato automaticamente nello storico.'
+      : 'Un dato stabile su di te o su un cliente usato nelle risposte future.',
     fields: [
-      { id: 'subject', label: 'Di chi o di cosa parla', value: fact?.subject || 'Io', required: true },
-      { id: 'fact_key', label: 'Che cosa', value: fact?.fact_key || '', required: true, placeholder: 'es. tariffa_oraria, target_kcal' },
+      { id: 'subject', label: 'Soggetto', value: fact?.subject || 'Io', required: true },
+      { id: 'fact_key', label: 'Chiave', value: fact?.fact_key || '', required: true, placeholder: 'es. tariffa_oraria, target_kcal' },
       { id: 'fact_value', label: 'Valore', value: fact?.fact_value || '', required: true, placeholder: 'es. 60 €/h' },
-      { id: 'category', label: 'Tipo', type: 'select', value: fact?.category || 'status', options: [
-        { value: 'rule', label: 'Regola (vale sempre nelle risposte)' },
-        { value: 'preference', label: 'Preferenza (vale sempre nelle risposte)' },
-        { value: 'status', label: 'Stato' },
-        { value: 'metric', label: 'Numero / misura' },
-        { value: 'client_info', label: 'Informazione su un cliente' },
-      ] },
+      {
+        id: 'category',
+        label: 'Categoria',
+        type: 'select',
+        value: fact?.category || 'status',
+        options: [
+          { value: 'rule', label: 'Regola permanente' },
+          { value: 'preference', label: 'Preferenza' },
+          { value: 'status', label: 'Stato attuale' },
+          { value: 'metric', label: 'Misura / Target' },
+          { value: 'client_info', label: 'Informazione cliente' },
+        ],
+      },
     ],
     onSubmit: (v) => {
-      const res = upsertFact({ subject: v.subject, fact_key: v.fact_key, fact_value: v.fact_value, category: v.category });
-      if (!res) throw new Error('Compila tutti i campi.');
-      showToast(res.action === 'superseded' ? `Aggiornato (prima: ${res.previousFact?.fact_value}).` : 'Fatto salvato.', 'success', 3000);
+      const res = upsertFact({
+        subject: v.subject,
+        fact_key: v.fact_key,
+        fact_value: v.fact_value,
+        category: v.category,
+      });
+      if (!res) throw new Error('Compila tutti i campi richiesti.');
+      showToast(
+        res.action === 'superseded'
+          ? `Aggiornato (precedente: ${res.previousFact?.fact_value}).`
+          : 'Fatto salvato.',
+        'success',
+        3000,
+      );
       onChange?.();
     },
   });
 }
 
+const LIVE_HINTS = {
+  body: 'Peso, sonno, kcal di oggi e allenamenti degli ultimi 7 giorni.',
+  todos_calendar: 'To-do aperti e appuntamenti dei prossimi 14 giorni.',
+  clients: 'Anagrafica clienti, canoni e preventivi.',
+  finances: 'Entrate, uscite e compravendita (attivalo solo se necessario).',
+};
+
+/** Sheet iOS nativo per Istruzioni e Privacy dell'assistente RAG ("Chiedi a te stesso"). */
+export function openMobileAssistantProfileSheet(onSaved = null) {
+  const profile = getAssistantProfile();
+  return openSheet({
+    title: 'Istruzioni e privacy IA',
+    body: `
+      <div class="m-field">
+        <label for="map-global">Come vuoi che ti risponda (vale sempre)</label>
+        <textarea id="map-global" class="m-textarea" rows="3" placeholder="Es. Risposte dirette, sintetiche e con numeri concreti.">${esc(profile.global_instructions || '')}</textarea>
+      </div>
+      <div class="m-field">
+        <span class="m-label">Dati vivi leggibili dalla chat</span>
+        <div class="m-hint m-mb-2">Solo le sezioni attive possono essere inviate all'IA durante le domande.</div>
+        <div class="m-list">
+          ${Object.entries(LIVE_SOURCES).map(([key, meta]) => `
+            <label class="m-row" for="map-live-${key}">
+              <span class="m-row-main">
+                <span class="m-row-title">${esc(meta.label)}</span>
+                <span class="m-row-sub">${esc(LIVE_HINTS[key] || '')}</span>
+              </span>
+              <input type="checkbox" class="m-ios-switch" id="map-live-${key}" ${profile.live_data_permissions[key] ? 'checked' : ''} />
+            </label>`).join('')}
+        </div>
+      </div>
+      <div class="m-field">
+        <span class="m-label">Regole specifiche per ambito</span>
+        ${Object.entries(RAG_DOMAINS).map(([key, meta]) => `
+          <div class="m-field m-mt-2">
+            <label for="map-dom-${key}">${esc(meta.label)}</label>
+            <textarea id="map-dom-${key}" class="m-textarea" rows="2" placeholder="Regole per ${esc(meta.label.toLowerCase())}…">${esc(profile.domain_rules[key] || '')}</textarea>
+          </div>`).join('')}
+      </div>`,
+    footer: `
+      <button type="button" class="m-btn m-btn-auto" data-sheet-close>Annulla</button>
+      <button type="button" class="m-btn m-btn-primary" data-map-save>Salva</button>`,
+    onMount(el, close) {
+      el.querySelector('[data-map-save]').addEventListener('click', () => {
+        saveAssistantProfile({
+          global_instructions: el.querySelector('#map-global').value,
+          domain_rules: Object.fromEntries(
+            Object.keys(RAG_DOMAINS).map(k => [k, el.querySelector(`#map-dom-${k}`).value.trim()]),
+          ),
+          live_data_permissions: Object.fromEntries(
+            Object.keys(LIVE_SOURCES).map(k => [k, el.querySelector(`#map-live-${k}`).checked]),
+          ),
+        });
+        close();
+        showToast('Istruzioni e privacy salvate.', 'success', 2500);
+        onSaved?.();
+      });
+    },
+  });
+}
+
 // ---------------------------------------------------------------------------
-// Corpo: biometria e allenamenti
+// Corpo & Allenamento (Tap-to-log in Bottom Sheet)
 // ---------------------------------------------------------------------------
 
 export const BODY_METRICS = {
   sleep_hours: { label: 'Sonno', unit: 'h', step: '0.25', decimals: 1 },
   body_weight_kg: { label: 'Peso', unit: 'kg', step: '0.1', decimals: 1 },
-  calories_kcal: { label: 'Kcal', unit: '', step: '1', decimals: 0, int: true },
+  calories_kcal: { label: 'Kcal', unit: 'kcal', step: '1', decimals: 0, int: true },
   protein_g: { label: 'Proteine', unit: 'g', step: '1', decimals: 0, int: true },
   carbs_g: { label: 'Carbo', unit: 'g', step: '1', decimals: 0, int: true },
   fat_g: { label: 'Grassi', unit: 'g', step: '1', decimals: 0, int: true },
@@ -300,82 +449,109 @@ const parseMetric = (key, raw) => {
   return BODY_METRICS[key].int ? Math.round(n) : n;
 };
 
-/** Un solo valore di oggi (tap su una cella della griglia). */
 export function openMetricSheet(key, { date = todayIso(), onChange } = {}) {
   const meta = BODY_METRICS[key];
   const log = store.getAll('body_daily_logs').find(l => l.date === date);
-  formSheet({
-    title: `${meta.label} · ${date === todayIso() ? 'oggi' : date}`,
-    fields: [{ id: 'value', label: `${meta.label}${meta.unit ? ` (${meta.unit})` : ''}`, type: 'number', step: meta.step, value: log?.[key] ?? '', hint: 'Lascia vuoto per cancellare il valore.' }],
+  return formSheet({
+    title: `${meta.label} · ${date === todayIso() ? 'Oggi' : relativeDay(date)}`,
+    fields: [
+      {
+        id: 'value',
+        label: `${meta.label}${meta.unit ? ` (${meta.unit})` : ''}`,
+        type: 'number',
+        step: meta.step,
+        value: log?.[key] ?? '',
+        hint: 'Lascia vuoto per azzerare il valore.',
+      },
+    ],
     onSubmit: (v) => {
       store.upsertBodyDailyLog({ date, [key]: parseMetric(key, v.value) });
+      showToast(`${meta.label} aggiornato.`, 'success', 2000);
       onChange?.();
     },
   });
 }
 
-/** Tutta la biometria di un giorno. */
 export function openDailyLogSheet({ date = todayIso(), onChange } = {}) {
   const log = store.getAll('body_daily_logs').find(l => l.date === date) || {};
-  formSheet({
-    title: date === todayIso() ? 'Corpo di oggi' : `Corpo · ${date}`,
+  return formSheet({
+    title: date === todayIso() ? 'Biometria di oggi' : `Biometria · ${relativeDay(date)}`,
     fields: [
-      ...Object.entries(BODY_METRICS).map(([key, m]) => ({ id: key, label: `${m.label}${m.unit ? ` (${m.unit})` : ''}`, type: 'number', step: m.step, value: log[key] ?? '', half: true })),
+      ...Object.entries(BODY_METRICS).map(([key, m]) => ({
+        id: key,
+        label: `${m.label}${m.unit ? ` (${m.unit})` : ''}`,
+        type: 'number',
+        step: m.step,
+        value: log[key] ?? '',
+        half: true,
+      })),
       { id: 'is_rest_day', label: 'Giorno di riposo', type: 'checkbox', value: Boolean(log.is_rest_day) },
-      { id: 'general_notes', label: 'Note', type: 'textarea', rows: 2, value: log.general_notes || '' },
+      { id: 'general_notes', label: 'Note giornata', type: 'textarea', rows: 2, value: log.general_notes || '' },
     ],
     onSubmit: (v) => {
       const patch = { date, is_rest_day: Boolean(v.is_rest_day), general_notes: v.general_notes.trim() };
       for (const key of Object.keys(BODY_METRICS)) patch[key] = parseMetric(key, v[key]);
       store.upsertBodyDailyLog(patch);
-      showToast('Diario del corpo salvato.', 'success', 2500);
+      showToast('Biometria salvata.', 'success', 2500);
       onChange?.();
     },
   });
 }
 
-/** Una sessione di un esercizio (tap su un esercizio): notazione, varianti, RPE. */
 export function openWorkoutSheet(col, { date = todayIso(), onChange } = {}) {
   const entries = store.getAll('body_workout_entries').filter(e => e.column_id === col.id && e.raw_notation);
   const existing = entries.find(e => e.date === date) || null;
   const previous = entries.filter(e => e.date < date).sort((a, b) => String(b.date).localeCompare(String(a.date)))[0] || null;
   const variants = Array.isArray(col.available_variants) && col.available_variants.length ? col.available_variants : ['Standard'];
 
-  openSheet({
-    title: `${col.name} · ${date === todayIso() ? 'oggi' : date}`,
+  return openSheet({
+    title: `${col.name} · ${date === todayIso() ? 'Oggi' : relativeDay(date)}`,
     body: `
-      <p class="m-muted" style="margin-bottom:12px;">${previous ? `Ultima volta (${esc(previous.date)}): <strong>${esc(previous.raw_notation)}</strong>` : 'Prima sessione per questo esercizio.'}</p>
+      <p class="m-muted m-mb-3">${previous ? `Ultima sessione (${esc(previous.date)}): <strong>${esc(previous.raw_notation)}</strong>` : 'Prima sessione registrata per questo esercizio.'}</p>
       <div class="m-field">
-        <span class="m-label">Variante</span>
-        <div class="m-pills" style="margin:0;padding:0;flex-wrap:wrap;">
+        <span class="m-label">Variante rapida</span>
+        <div class="m-pills m-pills-wrap">
           ${variants.map(v => `<button type="button" class="m-pill" data-variant="${esc(v)}">${esc(v)}</button>`).join('')}
         </div>
       </div>
       <div class="m-field">
-        <label for="mw-raw">Serie e ripetizioni</label>
+        <label for="mw-raw">Serie e carico (notazione rapida)</label>
         <input id="mw-raw" class="m-input" value="${esc(existing?.raw_notation || '')}" autocomplete="off" placeholder="${col.category === 'cardio' ? 'es. 30 min corsa' : 'es. 20(10,10,10) oppure (12,12,12)'}" />
         <div class="m-hint" data-preview></div>
       </div>
       <div class="m-row2">
-        <div class="m-field"><label for="mw-rpe">Fatica (RPE 1-10)</label><input id="mw-rpe" class="m-input" type="text" inputmode="decimal" value="${esc(existing?.rpe ?? '')}" placeholder="es. 8" /></div>
-        <div class="m-field"><label for="mw-feel">Sensazione</label>
+        <div class="m-field">
+          <label for="mw-rpe">RPE (1–10)</label>
+          <input id="mw-rpe" class="m-input" type="text" inputmode="decimal" value="${esc(existing?.rpe ?? '')}" placeholder="es. 8" />
+        </div>
+        <div class="m-field">
+          <label for="mw-feel">Sensazione</label>
           <select id="mw-feel" class="m-select">
-            ${[['ottimo', 'Ottima / esplosiva'], ['buono', 'Buona'], ['normale', 'Normale'], ['faticoso', 'Faticosa / pesante'], ['dolore_fastidio', 'Fastidio / tensione']].map(([v, l]) => `<option value="${v}" ${(existing?.feeling || 'buono') === v ? 'selected' : ''}>${l}</option>`).join('')}
-          </select></div>
+            ${[['ottimo', 'Ottima / esplosiva'], ['buono', 'Buona'], ['normale', 'Normale'], ['faticoso', 'Faticosa'], ['dolore_fastidio', 'Fastidio / tensione']].map(([v, l]) => `<option value="${v}" ${(existing?.feeling || 'buono') === v ? 'selected' : ''}>${l}</option>`).join('')}
+          </select>
+        </div>
       </div>
-      <div class="m-field"><label for="mw-notes">Note</label><textarea id="mw-notes" class="m-textarea" rows="2">${esc(existing?.detailed_notes || '')}</textarea></div>`,
-    footer: `${existing ? '<button type="button" class="m-btn m-btn-danger" data-del style="flex:0 0 auto;">Elimina</button>' : ''}<button type="button" class="m-btn m-btn-primary" data-save>Salva</button>`,
+      <div class="m-field">
+        <label for="mw-notes">Note tecniche</label>
+        <textarea id="mw-notes" class="m-textarea" rows="2">${esc(existing?.detailed_notes || '')}</textarea>
+      </div>`,
+    footer: `
+      ${existing
+        ? '<button type="button" class="m-btn m-btn-danger m-btn-auto" data-del>Elimina</button>'
+        : '<button type="button" class="m-btn m-btn-auto" data-sheet-close>Annulla</button>'}
+      <button type="button" class="m-btn m-btn-primary" data-save>Salva sessione</button>`,
     onMount(el, close) {
       const raw = el.querySelector('#mw-raw');
       const preview = el.querySelector('[data-preview]');
       const paint = () => {
         const p = parseWorkoutNotation(raw.value, col.category || 'pull');
         preview.textContent = raw.value.trim()
-          ? `${p.total_sets} serie · ${p.total_reps} ripetizioni${p.max_load_kg ? ` · carico max ${num(p.max_load_kg)} kg` : ''}`
-          : 'Carico e ripetizioni per serie: 20(10,10,10) = 20 kg, 3 serie da 10. A corpo libero: (12,12,12).';
+          ? `${p.total_sets} serie · ${p.total_reps} rip.${p.max_load_kg ? ` · carico max ${num(p.max_load_kg)} kg` : ''}`
+          : 'Es. 20(10,10,10) = 20 kg × 3 serie da 10. Corpo libero: (12,12,12).';
       };
       paint();
       raw.addEventListener('input', paint);
+
       el.querySelectorAll('[data-variant]').forEach(b => b.addEventListener('click', () => {
         const v = b.dataset.variant;
         const cur = raw.value.trim();
@@ -385,9 +561,14 @@ export function openWorkoutSheet(col, { date = todayIso(), onChange } = {}) {
         raw.focus();
         paint();
       }));
+
       el.querySelector('[data-save]').addEventListener('click', () => {
         const rawNotation = raw.value.trim();
-        if (!rawNotation) { raw.focus(); preview.textContent = 'Scrivi almeno una serie.'; return; }
+        if (!rawNotation) {
+          raw.focus();
+          preview.textContent = 'Inserisci almeno una serie o durata.';
+          return;
+        }
         store.upsertBodyWorkoutEntry({
           date,
           column_id: col.id,
@@ -400,13 +581,21 @@ export function openWorkoutSheet(col, { date = todayIso(), onChange } = {}) {
         showToast(`${col.name}: sessione salvata.`, 'success', 2500);
         onChange?.();
       });
+
       el.querySelector('[data-del]')?.addEventListener('click', () => {
         const before = { ...existing };
         store.upsertBodyWorkoutEntry({ date, column_id: col.id, raw_notation: '' });
         close();
         onChange?.();
-        showToastWithAction(`${col.name}: sessione eliminata.`, 'Annulla', () => {
-          store.upsertBodyWorkoutEntry({ date, column_id: col.id, raw_notation: before.raw_notation, rpe: before.rpe, feeling: before.feeling, detailed_notes: before.detailed_notes });
+        showToastWithAction(`${col.name}: sessione rimossa.`, 'Annulla', () => {
+          store.upsertBodyWorkoutEntry({
+            date,
+            column_id: col.id,
+            raw_notation: before.raw_notation,
+            rpe: before.rpe,
+            feeling: before.feeling,
+            detailed_notes: before.detailed_notes,
+          });
           onChange?.();
         }, { durationMs: 5000 });
       });
@@ -414,49 +603,261 @@ export function openWorkoutSheet(col, { date = todayIso(), onChange } = {}) {
   });
 }
 
+/** Selettore rapido da "+ Add": registra subito un esercizio di oggi o apri la biometria. */
+export function openQuickBodyPickerSheet({ date = todayIso(), onChange } = {}) {
+  const entries = store.getAll('body_workout_entries');
+  const columns = store.getBodyColumns();
+  const STATUS_ORDER = { optimal: 0, overdue: 1, recovery: 2 };
+  const STATUS_TAG = {
+    optimal: { cls: 'green', text: 'Pronto' },
+    overdue: { cls: 'red', text: 'Da allenare' },
+    recovery: { cls: 'blue', text: 'Recupero' },
+  };
+  const ranked = columns
+    .map(col => ({
+      col,
+      rec: calculateColumnRecoveryStatus(col, entries, date),
+      todayEntry: entries.find(e => e.column_id === col.id && e.date === date && e.raw_notation),
+    }))
+    .sort((a, b) => STATUS_ORDER[a.rec.status] - STATUS_ORDER[b.rec.status]);
+
+  return openSheet({
+    title: 'Allenamento & Corpo di oggi',
+    body: `
+      <button type="button" class="m-btn m-btn-primary m-btn-block m-mb-3" data-open-bio>
+        ${mi('body', 19)} Aggiorna Peso, Sonno e Macro di oggi
+      </button>
+      <div class="m-label m-mb-2">Tocca un esercizio per registrare serie e carico</div>
+      <div class="m-list">
+        ${ranked.map(({ col, rec, todayEntry }) => {
+          const tag = todayEntry ? { cls: 'green', text: 'Fatto' } : (STATUS_TAG[rec.status] || STATUS_TAG.overdue);
+          return `
+            <button type="button" class="m-row" data-pick-col="${esc(col.id)}">
+              <span class="m-icon-badge ${todayEntry || rec.status === 'optimal' ? 'green' : rec.status === 'recovery' ? '' : 'amber'}">${mi('flame', 19)}</span>
+              <span class="m-row-main">
+                <span class="m-row-title">${esc(col.name)}</span>
+                <span class="m-row-sub">${esc(todayEntry ? todayEntry.raw_notation : (rec.lastTrainedDate ? `Ultima: ${relativeDay(rec.lastTrainedDate)}` : 'Mai registrato'))}</span>
+              </span>
+              <span class="m-row-end"><span class="m-tag ${tag.cls}">${tag.text}</span></span>
+            </button>`;
+        }).join('')}
+      </div>`,
+    footer: '<button type="button" class="m-btn" data-sheet-close>Chiudi</button>',
+    onMount(el, close) {
+      el.querySelector('[data-open-bio]').addEventListener('click', () => {
+        close();
+        setTimeout(() => openDailyLogSheet({ date, onChange }), 0);
+      });
+      el.querySelectorAll('[data-pick-col]').forEach(b => b.addEventListener('click', () => {
+        const col = columns.find(c => c.id === b.dataset.pickCol);
+        close();
+        if (col) setTimeout(() => openWorkoutSheet(col, { date, onChange }), 0);
+      }));
+    },
+  });
+}
+
 // ---------------------------------------------------------------------------
-// Cattura rapida con l'IA: salva subito, "Annulla" per 5 secondi
+// Clienti & Stato Pagamenti Preventivi (Nativo Mobile)
+// ---------------------------------------------------------------------------
+
+export function openClientQuickSheet(client = null, { onChange } = {}) {
+  const isEdit = Boolean(client?.id);
+  return formSheet({
+    title: isEdit ? 'Modifica cliente' : 'Nuovo cliente',
+    fields: [
+      { id: 'type', label: 'Tipologia', type: 'choice', value: client?.type || 'company', options: [{ value: 'company', label: 'Azienda' }, { value: 'individual', label: 'Privato' }] },
+      { id: 'company_name', label: 'Azienda / Nome Studio', value: client?.company_name || '', placeholder: 'es. TechCorp S.r.l.' },
+      { id: 'first_name', label: 'Nome referente', value: client?.first_name || '', half: true },
+      { id: 'last_name', label: 'Cognome', value: client?.last_name || '', half: true },
+      { id: 'email', label: 'Email', type: 'email', value: client?.email || '', placeholder: 'info@azienda.it', half: true },
+      { id: 'phone', label: 'Telefono', type: 'tel', value: client?.phone || '', placeholder: '+39 333…', half: true },
+      { id: 'city', label: 'Città', value: client?.city || '' },
+      { id: 'notes', label: 'Note operative', type: 'textarea', rows: 3, value: client?.notes || '' },
+    ],
+    submitLabel: isEdit ? 'Salva' : 'Crea cliente',
+    onSubmit: (v) => {
+      if (!v.company_name.trim() && !v.first_name.trim() && !v.last_name.trim()) {
+        throw new Error('Inserisci il nome dell\'azienda o del referente.');
+      }
+      const payload = {
+        type: v.type || 'company',
+        company_name: v.company_name.trim(),
+        contact_person: `${v.first_name.trim()} ${v.last_name.trim()}`.trim(),
+        first_name: v.first_name.trim(),
+        last_name: v.last_name.trim(),
+        email: v.email.trim(),
+        phone: v.phone.trim(),
+        city: v.city.trim(),
+        notes: v.notes.trim(),
+      };
+      const saved = isEdit ? store.update('clients', client.id, payload) : store.create('clients', payload);
+      if (saved) syncClientToBrain(saved);
+      showToast(isEdit ? 'Cliente aggiornato.' : 'Cliente aggiunto.', 'success', 2500);
+      onChange?.(saved);
+    },
+  });
+}
+
+export function openQuotePaymentSheet(quoteId, { onChange } = {}) {
+  const details = store.getQuoteWithDetails(quoteId);
+  if (!details?.quote) return;
+  const { quote, items, extraServices, payments } = details;
+  const totals = calculateQuoteTotals(quote, items, extraServices);
+  const balance = calculatePaymentBalance(totals.finalEffectiveTotal, payments);
+
+  openSheet({
+    title: `Preventivo ${quote.quote_number || ''}`,
+    body: `
+      <p class="m-muted m-mb-3">${esc(quote.title || 'Preventivo')} · Generazione PDF completa e modifica righe disponibili su Vista Desktop.</p>
+      <div class="m-stat-grid m-mb-3">
+        <div class="m-stat"><span class="m-stat-label">Totale</span><span class="m-stat-value m-stat-value-sm">${eur(totals.finalEffectiveTotal)}</span></div>
+        <div class="m-stat"><span class="m-stat-label">Incassato</span><span class="m-stat-value m-stat-value-sm m-tone-green">${eur(balance.collectedAmount)}</span></div>
+        <div class="m-stat"><span class="m-stat-label">Residuo</span><span class="m-stat-value m-stat-value-sm ${balance.residualAmount > 0 ? 'm-tone-red' : 'm-tone-sec'}">${eur(balance.residualAmount)}</span></div>
+      </div>
+      <div class="m-row2">
+        <div class="m-field">
+          <label for="qp-quote-status">Stato preventivo</label>
+          <select id="qp-quote-status" class="m-select">
+            ${['bozza', 'inviato', 'accettato', 'rifiutato', 'scaduto'].map(s => `<option value="${s}" ${(quote.status || 'bozza') === s ? 'selected' : ''}>${s.charAt(0).toUpperCase() + s.slice(1)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="m-field">
+          <label for="qp-work-status">Avanzamento</label>
+          <select id="qp-work-status" class="m-select">
+            ${['Da iniziare', 'In lavorazione', 'In revisione', 'Completato', 'Consegnato'].map(s => `<option value="${s}" ${(quote.work_status || 'Da iniziare') === s ? 'selected' : ''}>${s}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      <div class="m-section m-mt-2">
+        <div class="m-section-head">
+          <h2>Pagamenti registrati</h2>
+          <button type="button" class="m-link" data-add-pay>+ Registra incasso</button>
+        </div>
+        <div class="m-list">
+          ${payments.length ? payments.map(p => `
+            <div class="m-row">
+              <span class="m-row-main">
+                <span class="m-row-title">${esc((p.type || 'acconto').toUpperCase())} · ${eur(p.amount, { decimals: 2 })}</span>
+                <span class="m-row-sub">${esc(String(p.payment_date || p.due_date || '').slice(0, 10) || '—')} · ${esc(p.status || 'incassato')}</span>
+              </span>
+              <button type="button" class="m-icon-btn" data-del-pay="${esc(p.id)}" aria-label="Rimuovi pagamento">${mi('trash', 17)}</button>
+            </div>`).join('') : '<div class="m-empty">Nessun pagamento registrato.</div>'}
+        </div>
+      </div>`,
+    footer: `
+      <button type="button" class="m-btn m-btn-auto" data-sheet-close>Chiudi</button>
+      <button type="button" class="m-btn m-btn-primary" data-save-q>Salva stato</button>`,
+    onMount(el, close) {
+      el.querySelector('[data-save-q]').addEventListener('click', () => {
+        store.update('quotes', quoteId, {
+          status: el.querySelector('#qp-quote-status').value,
+          work_status: el.querySelector('#qp-work-status').value,
+        });
+        close();
+        showToast('Stato preventivo aggiornato.', 'success', 2200);
+        onChange?.();
+      });
+
+      el.querySelectorAll('[data-del-pay]').forEach(b => b.addEventListener('click', () => {
+        const pid = b.dataset.delPay;
+        store.moveToTrash('payments', pid);
+        onChange?.();
+        close();
+        setTimeout(() => openQuotePaymentSheet(quoteId, { onChange }), 0);
+      }));
+
+      el.querySelector('[data-add-pay]').addEventListener('click', () => {
+        close();
+        setTimeout(() => {
+          formSheet({
+            title: `Incasso · ${quote.quote_number || ''}`,
+            fields: [
+              { id: 'type', label: 'Tipo', type: 'choice', value: balance.residualAmount > 0 && payments.length > 0 ? 'saldo' : 'acconto', options: [{ value: 'acconto', label: 'Acconto' }, { value: 'saldo', label: 'Saldo' }] },
+              { id: 'amount', label: 'Importo (€)', type: 'number', value: balance.residualAmount > 0 ? balance.residualAmount : '', required: true, half: true },
+              { id: 'date', label: 'Data', type: 'date', value: todayIso(), half: true },
+              { id: 'status', label: 'Stato', type: 'select', value: 'incassato', options: [{ value: 'incassato', label: 'Incassato' }, { value: 'in_attesa', label: 'In attesa' }] },
+              { id: 'method', label: 'Metodo', value: 'Bonifico' },
+            ],
+            submitLabel: 'Registra',
+            onSubmit: (v) => {
+              const amt = Math.abs(parseFloat(String(v.amount).replace(',', '.')));
+              if (!Number.isFinite(amt) || amt <= 0) throw new Error('Inserisci un importo valido.');
+              store.create('payments', {
+                quote_id: quoteId,
+                client_id: quote.client_id || null,
+                type: v.type || 'acconto',
+                amount: amt,
+                status: v.status || 'incassato',
+                due_date: v.date || todayIso(),
+                payment_date: v.status === 'incassato' ? (v.date || todayIso()) : null,
+                method: v.method.trim() || 'Bonifico',
+              });
+              showToast('Pagamento registrato.', 'success', 2500);
+              onChange?.();
+              setTimeout(() => openQuotePaymentSheet(quoteId, { onChange }), 210);
+            },
+          });
+        }, 0);
+      });
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Cattura rapida IA + Coda Appunti
 // ---------------------------------------------------------------------------
 
 export function describeApplied(a) {
   const bits = [];
   if (a.finance) bits.push(`${a.finance} ${a.finance === 1 ? 'movimento' : 'movimenti'}`);
   if (a.trading) bits.push(`${a.trading} ${a.trading === 1 ? 'articolo' : 'articoli'}`);
-  if (a.todos) bits.push(`${a.todos} ${a.todos === 1 ? 'to-do' : 'to-do'}`);
+  if (a.todos) bits.push(`${a.todos} to-do`);
   if (a.appointments) bits.push(`${a.appointments} in agenda`);
   if (a.body) bits.push(a.workouts ? `corpo (${a.workouts} esercizi)` : 'diario corpo');
   return bits.join(' · ');
 }
 
-/**
- * Manda il testo all'IA, salva quello che ha capito e mostra "Annulla".
- * @returns {Promise<boolean>} true se l'IA ha risposto (anche senza nulla da salvare); false se c'è stato un errore
- */
-export async function runAiCapture(text, { onChange } = {}) {
-  const pending = showToast('Sto leggendo…', 'info', 60000);
+export async function runAiCapture(text, { onChange, imageBase64 = null, imageMimeType = null, audioBase64 = null, audioMimeType = null, activeModule = 'dashboard' } = {}) {
+  const pending = showToast('Elaborazione IA in corso…', 'info', 60000);
   try {
-    const result = await processAiPrompt({ prompt: text, activeModule: 'dashboard' });
+    const result = await processAiPrompt({
+      prompt: text,
+      imageBase64,
+      imageMimeType,
+      audioBase64,
+      audioMimeType,
+      activeModule,
+    });
     pending?.remove?.();
     const applied = applyAiResultToStore(result);
     const summary = describeApplied(applied);
     onChange?.();
     if (!summary) {
-      showToast(`Non ho trovato niente da salvare.${applied.clientsPending ? ' C\'è un possibile cliente: confermalo dal computer.' : ''}`, 'info', 6000);
+      showToast(
+        `Nessuna azione automatica salvata.${applied.clientsPending ? ' Nuovo cliente rilevato: confermalo su Desktop.' : ''}`,
+        'info',
+        5000,
+      );
       return true;
     }
     showToastWithAction(`Salvato: ${summary}`, 'Annulla', () => {
       undoAiResult(applied.undo);
       onChange?.();
-      showToast('Annullato.', 'info', 2500);
+      showToast('Operazione annullata.', 'info', 2500);
     }, { durationMs: 5000 });
     return true;
   } catch (err) {
     pending?.remove?.();
-    showToastWithAction(`L'IA non ha risposto: ${err.message}`, 'Metti in coda', () => {
-      store.addQueuedNote(text, 'web');
-      showToast('Messa in coda: la elaboro quando vuoi.', 'success', 3000);
-      onChange?.();
-    }, { type: 'error', durationMs: 12000 });
+    if (text && !imageBase64 && !audioBase64) {
+      showToastWithAction(`IA non raggiungibile: ${err.message}`, 'Metti in coda', () => {
+        store.addQueuedNote(text, 'web');
+        showToast('Nota aggiunta in coda.', 'success', 3000);
+        onChange?.();
+      }, { type: 'error', durationMs: 10000 });
+    } else {
+      showToast(`Errore IA: ${err.message}`, 'error', 6000);
+    }
     return false;
   }
 }

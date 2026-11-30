@@ -52,13 +52,13 @@ export function createDataDeps({ client, userId = null, today = todayIn() }) {
       return rows(res, 'Lettura del profilo')[0] || null;
     },
 
-    async searchChunks({ embedding, source, text, limit }) {
+    async searchChunks({ embedding, source, text, domain = null, limit }) {
       const res = await client.rpc('match_brain_memories_hybrid', {
         query_embedding: embedding ? JSON.stringify(embedding) : null,
         query_text: text,
         match_threshold: 0.35,
         match_count: limit,
-        filter_domain: null,
+        filter_domain: domain || null,
         filter_source: source || 'openai',
         filter_user: userId,
       });
@@ -69,6 +69,17 @@ export function createDataDeps({ client, userId = null, today = todayIn() }) {
     async getFacts() {
       const res = await own(client.from('brain_facts').select('*')).eq('is_active', true).limit(400);
       return rows(res, 'Lettura dei fatti');
+    },
+
+    async getGraph() {
+      const [nodesRes, edgesRes] = await Promise.all([
+        own(client.from('brain_nodes').select('id, label, node_type, properties')).limit(500),
+        own(client.from('brain_edges').select('id, source_node_id, target_node_id, relation_type, weight, evidence')).limit(1000),
+      ]);
+      return {
+        nodes: rows(nodesRes, 'Lettura nodi Knowledge Graph'),
+        edges: rows(edgesRes, 'Lettura archi Knowledge Graph'),
+      };
     },
 
     /** Si leggono SOLO le tabelle il cui interruttore è acceso: i dati spenti non lasciano mai il database. */

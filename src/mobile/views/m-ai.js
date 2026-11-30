@@ -196,6 +196,10 @@ async function openSource(src) {
     );
     return;
   }
+  if (src.type === 'graph') {
+    textSheet(src.label, src.text, `Relazione dal Knowledge Graph (${src.hop || 1}° hop).`);
+    return;
+  }
   textSheet(src.label, src.text, 'Dati vivi letti dallo store al momento della domanda.');
 }
 

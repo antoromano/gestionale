@@ -44,6 +44,7 @@ function localDeps() {
     embed: async (text) => generateEmbeddingDetailed(text),
     searchChunks: (q) => searchChunks(q),
     getFacts: async () => store.getActiveFacts(),
+    getGraph: async () => store.getBrainGraph(),
     getLiveData: async (permissions) => localLiveData(permissions),
     generate: (p) => aiGenerate(p),
   };

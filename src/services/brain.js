@@ -5,25 +5,29 @@
 
 import { aiGenerate, aiEmbed, aiEmbedBatch, isAiConfigured, GeminiError } from './ai-client.js';
 import { store } from './store.js';
+import { cloud } from './cloud.js';
 import { getSupabase } from './supabase.js';
+import { getAssistantProfile } from './assistant-profile.js';
+import { searchChunks } from './brain-docs.js';
+import {
+  CANONICAL_DOMAINS,
+  BRAIN_DOMAINS,
+  cosine,
+  tokenize,
+  searchMemoriesLocal,
+  selectRelevantFacts,
+  traverseKnowledgeGraph,
+  filterMemoriesByPrivacy,
+  filterFactsByPrivacy,
+  normalizeProfile,
+} from './rag-core.js';
 import {
   parseWorkoutNotation,
   calculateBodyTrends,
   calculateColumnRecoveryStatus,
 } from '../utils/body-parser.js';
 
-export const BRAIN_DOMAINS = {
-  work: { label: 'Lavoro / Dev', icon: '💻', badge: 'badge-blue' },
-  client: { label: 'Clienti', icon: '🏢', badge: 'badge-green' },
-  tech: { label: 'Architettura & Codice', icon: '⚙️', badge: 'badge-blue' },
-  body: { label: 'Body & Salute', icon: '🏋️', badge: 'badge-yellow' },
-  personal: { label: 'Personale & Regole', icon: '🧭', badge: 'badge-gray' },
-  idea: { label: 'Idee & Ricerca', icon: '💡', badge: 'badge-yellow' },
-  cucina: { label: 'Cucina & Ricette', icon: '🍳', badge: 'badge-yellow' },
-  finance: { label: 'Finanza & Asset', icon: '📈', badge: 'badge-green' },
-  auto: { label: 'Auto & Veicoli', icon: '🚗', badge: 'badge-gray' },
-  hobby: { label: 'Hobby & Interessi', icon: '🎯', badge: 'badge-blue' },
-};
+export { CANONICAL_DOMAINS, BRAIN_DOMAINS };
 
 export const NODE_TYPE_META = {
   person: { label: 'Persona', icon: '👤', color: '#2563eb', bg: '#dbeafe' },
@@ -104,23 +108,9 @@ export function computeLocalEmbedding(text = '') {
 }
 
 /**
- * Calcola la similarità del coseno tra due vettori della stessa dimensione
+ * Calcola la similarità del coseno tra due vettori della stessa dimensione (riusa rag-core.js)
  */
-export function cosineSimilarity(vecA, vecB) {
-  if (!Array.isArray(vecA) || !Array.isArray(vecB) || vecA.length !== vecB.length || vecA.length === 0) {
-    return 0;
-  }
-  let dot = 0;
-  let normA = 0;
-  let normB = 0;
-  for (let i = 0; i < vecA.length; i++) {
-    dot += vecA[i] * vecB[i];
-    normA += vecA[i] * vecA[i];
-    normB += vecB[i] * vecB[i];
-  }
-  const denom = Math.sqrt(normA) * Math.sqrt(normB);
-  return denom === 0 ? 0 : dot / denom;
-}
+export const cosineSimilarity = cosine;
 
 /**
  * Embedding a 768 dimensioni. `source` dichiara chi l'ha calcolato ('openai' | 'gemini' | 'local'): vettori di sorgenti diverse
@@ -614,7 +604,7 @@ export async function commitKnowledge({ text, content, title = '', domain = 'wor
   const rawText = (text || content || '').trim();
   if (!rawText) throw new Error('Il contenuto da memorizzare nel Second Brain non può essere vuoto.');
   const resolvedDomain = domain && String(domain).trim().length > 0 ? String(domain).trim() : 'work';
-  const validSources = ['manual', 'ai_chat', 'client_event', 'todo', 'body_log', 'telegram'];
+  const validSources = ['manual', 'ai_chat', 'client_event', 'client', 'quote', 'appointment', 'todo', 'body_log', 'telegram', 'document'];
   const resolvedSource = validSources.includes(sourceType) ? sourceType : 'manual';
 
   const mergedTags = Array.from(new Set([...(Array.isArray(tags) ? tags : []), ...(proposal.tags || [])].map(t => String(t).trim()).filter(Boolean)));
@@ -691,126 +681,84 @@ export async function ingestKnowledge(args) {
 }
 
 /**
- * INTERROGAZIONE IBRIDA (Hybrid GraphRAG Retrieval — Livello 1 + Livello 2 + Livello 3 a 2 Hop)
+ * INTERROGAZIONE IBRIDA UNIFICATA (Hybrid GraphRAG Retrieval — Livello 1 + Livello 2 + Livello 3 a 2 Hop)
+ * Riusa i contratti puri di `rag-core.js`, rispetta `brain_assistant_profiles` (`live_data_permissions`)
+ * e in modalità cloud interroga anche i chunk indicizzati su Supabase (`searchChunks` / `match_brain_memories_hybrid`).
  */
 export async function querySecondBrain(queryText = '', options = {}) {
-  const { domain = null, limit = 8 } = options;
-  const cleanQuery = (queryText || '').trim();
-  const lowerQuery = cleanQuery.toLowerCase();
+  const { domain = null, limit = 8, profile: explicitProfile = null } = options;
+  const cleanQuery = String(queryText || '').trim();
+  const profile = explicitProfile ? normalizeProfile(explicitProfile) : getAssistantProfile();
+  const perms = profile.live_data_permissions;
 
-  // Tokenizzazione query (rimuove stopword comuni italiane)
-  const stopwords = new Set([
-    'il', 'lo', 'la', 'i', 'gli', 'le', 'un', 'uno', 'una', 'di', 'a', 'da', 'in', 'con', 'su', 'per',
-    'tra', 'fra', 'che', 'chi', 'cosa', 'come', 'quando', 'dove', 'perché', 'qual', 'quale', 'quali',
-    'sono', 'è', 'ha', 'hanno', 'suo', 'sua', 'mio', 'mia', 'del', 'della', 'dei', 'delle', 'nel', 'nella'
-  ]);
-  const queryTokens = lowerQuery
-    .replace(/[^\p{L}\p{N}\s._-]/gu, ' ')
-    .split(/\s+/)
-    .filter(t => t.length >= 2 && !stopwords.has(t));
+  // --- LIVELLO 3: Knowledge Graph Traversal fino a 2 Hop (funzione pura da rag-core.js) ---
+  const graphResult = traverseKnowledgeGraph(store.getBrainGraph(), cleanQuery, { maxHops: 2, limit: 15 });
+  const graphConnections = graphResult.connections;
+  const expandedEntityLabels = graphResult.reachedLabels;
 
-  // --- LIVELLO 3: Knowledge Graph Traversal fino a 2 Hop ---
-  const { nodes: allNodes, edges: allEdges } = store.getBrainGraph();
-  const seedNodeIds = new Set();
+  // --- LIVELLO 2: Fatti Atomici Attivi (Mem0) filtrati per pertinenza e privacy ---
+  const permittedFacts = filterFactsByPrivacy(store.getActiveFacts(), perms);
+  let activeFacts = cleanQuery
+    ? selectRelevantFacts(permittedFacts, cleanQuery, { extraTerms: expandedEntityLabels })
+    : permittedFacts.slice(0, limit);
 
-  for (const node of allNodes) {
-    const nLabel = (node.label || '').toLowerCase();
-    if (
-      (lowerQuery && (lowerQuery.includes(nLabel) || nLabel.includes(lowerQuery))) ||
-      queryTokens.some(tok => nLabel.includes(tok) || tok.includes(nLabel))
-    ) {
-      seedNodeIds.add(node.id);
-    }
+  if (activeFacts.length === 0 && permittedFacts.length > 0 && tokenize(cleanQuery).length === 0) {
+    activeFacts = permittedFacts.slice(0, limit);
   }
 
-  const hop1NodeIds = new Set(seedNodeIds);
-  const visitedEdgeIds = new Set();
-  const graphConnections = [];
-
-  // Hop 1: Connessioni dirette dai nodi seme
-  for (const edge of allEdges) {
-    if (seedNodeIds.has(edge.source_node_id) || seedNodeIds.has(edge.target_node_id)) {
-      visitedEdgeIds.add(edge.id);
-      hop1NodeIds.add(edge.source_node_id);
-      hop1NodeIds.add(edge.target_node_id);
-      graphConnections.push({ ...edge, hop: 1 });
-    }
-  }
-
-  // Hop 2: Scoperta correlazioni indirette (nodi raggiungibili dai vicini di 1° livello)
-  const hop2NodeIds = new Set(hop1NodeIds);
-  for (const edge of allEdges) {
-    if (visitedEdgeIds.has(edge.id)) continue;
-    if (hop1NodeIds.has(edge.source_node_id) || hop1NodeIds.has(edge.target_node_id)) {
-      visitedEdgeIds.add(edge.id);
-      hop2NodeIds.add(edge.source_node_id);
-      hop2NodeIds.add(edge.target_node_id);
-      graphConnections.push({ ...edge, hop: 2 });
-    }
-  }
-
-  // Espande i termini di ricerca con le etichette dei nodi trovati nel grafo
-  const expandedEntityLabels = allNodes
-    .filter(n => hop2NodeIds.has(n.id))
-    .map(n => (n.label || '').toLowerCase());
-
-  // --- LIVELLO 2: Recupero Fatti Atomici Attivi (Mem0) ---
-  const allActiveFacts = store.getActiveFacts();
-  let activeFacts = allActiveFacts.filter(f => {
-    const s = (f.subject || '').toLowerCase();
-    const k = (f.fact_key || '').toLowerCase();
-    const v = (f.fact_value || '').toLowerCase();
-    if (!cleanQuery) return true;
-    if (lowerQuery.includes(s) || expandedEntityLabels.includes(s)) return true;
-    return queryTokens.some(tok => s.includes(tok) || k.includes(tok) || v.includes(tok));
-  });
-
-  // Se la query è generica e non ha match puntuali ma ci sono fatti attivi, restituisce i più recenti
-  if (activeFacts.length === 0 && allActiveFacts.length > 0 && queryTokens.length === 0) {
-    activeFacts = allActiveFacts.slice(0, limit);
-  }
-
-  // --- LIVELLO 1: Ricerca Ibrida Memorie Semantiche (Cosine Similarity + BM25-like Lexical Ranking) ---
+  // --- LIVELLO 1: Ricerca Ibrida Memorie Locali + Chunk Cloud (PDF, chat importate, record indicizzati) ---
   const queryEmb = cleanQuery ? await generateEmbeddingDetailed(cleanQuery) : null;
   const queryEmbedding = queryEmb ? queryEmb.values : null;
-  const candidateMemories = store.getMemoriesByDomain(domain);
+  const searchQueryWithGraph = [cleanQuery, ...expandedEntityLabels].filter(Boolean).join(' ');
 
-  const scoredMemories = candidateMemories.map(mem => {
-    const titleLower = (mem.title || '').toLowerCase();
-    const contentLower = (mem.content || '').toLowerCase();
-    const tagsLower = (mem.tags || []).map(t => t.toLowerCase());
+  const localCandidates = filterMemoriesByPrivacy(store.getMemoriesByDomain(domain), perms);
+  let localHits;
+  if (!cleanQuery) {
+    localHits = localCandidates.slice(0, limit).map(m => ({ ...m, similarity: 1, vectorScore: 0, lexicalScore: 1, score: 1 }));
+  } else {
+    localHits = searchMemoriesLocal(localCandidates, {
+      embedding: queryEmbedding,
+      source: queryEmb?.source || 'local',
+      text: searchQueryWithGraph || cleanQuery,
+      limit: limit * 2,
+      threshold: 0.12,
+      documents: store.getAll('brain_documents'),
+    }).map(h => ({
+      ...h,
+      vectorScore: Number((h.similarity || 0).toFixed(4)),
+      lexicalScore: Number((h.lexical_rank || 0).toFixed(4)),
+    }));
+  }
 
-    let lexicalScore = 0;
-    for (const tok of queryTokens) {
-      if (titleLower.includes(tok)) lexicalScore += 0.35;
-      if (contentLower.includes(tok)) lexicalScore += 0.2;
-      if (tagsLower.some(t => t.includes(tok))) lexicalScore += 0.3;
+  // In modalità cloud interroga anche Supabase per includere chunk di PDF e vecchie chat (che non risiedono nello store locale)
+  let cloudHits = [];
+  if (cleanQuery && cloud.started && cloud.client && cloud.userId) {
+    const rawCloudHits = await searchChunks({
+      embedding: queryEmbedding,
+      source: queryEmb?.source || 'openai',
+      text: cleanQuery,
+      domain: domain && domain !== 'all' ? domain : null,
+      limit: limit * 2,
+      threshold: 0.2,
+    });
+    cloudHits = filterMemoriesByPrivacy(rawCloudHits, perms).map(h => ({
+      ...h,
+      vectorScore: Number((h.similarity || 0).toFixed(4)),
+      lexicalScore: Number((h.lexical_rank || 0).toFixed(4)),
+    }));
+  }
+
+  const byId = new Map();
+  for (const hit of [...cloudHits, ...localHits]) {
+    if (!hit?.id) continue;
+    const prev = byId.get(hit.id);
+    if (!prev || (hit.score ?? hit.similarity ?? 0) > (prev.score ?? prev.similarity ?? 0)) {
+      byId.set(hit.id, hit);
     }
+  }
 
-    for (const entLabel of expandedEntityLabels) {
-      if (entLabel && contentLower.includes(entLabel)) {
-        lexicalScore += 0.15;
-      }
-    }
-
-    let vectorScore = 0;
-    // Si confrontano solo vettori della stessa sorgente (Gemini con Gemini, locale con locale)
-    if (queryEmbedding && Array.isArray(mem.embedding) && (mem.embedding_source || 'local') === queryEmb.source) {
-      vectorScore = Math.max(0, cosineSimilarity(queryEmbedding, mem.embedding));
-    }
-
-    const totalScore = cleanQuery ? Number((lexicalScore + vectorScore * 0.65).toFixed(4)) : 1;
-    return {
-      ...mem,
-      similarity: totalScore,
-      vectorScore: Number(vectorScore.toFixed(4)),
-      lexicalScore: Number(lexicalScore.toFixed(4)),
-    };
-  });
-
-  const relevantMemories = scoredMemories
-    .filter(m => !cleanQuery || m.lexicalScore > 0 || m.vectorScore > 0.12)
-    .sort((a, b) => b.similarity - a.similarity)
+  const relevantMemories = Array.from(byId.values())
+    .sort((a, b) => (b.score ?? b.similarity ?? 0) - (a.score ?? a.similarity ?? 0))
     .slice(0, limit);
 
   // --- SINTESI COGNITIVA (Hybrid GraphRAG Context) ---
@@ -831,8 +779,15 @@ export async function querySecondBrain(queryText = '', options = {}) {
   }
   if (relevantMemories.length > 0) {
     contextLines.push(
-      `📚 MEMORIE SEMANTICHE RILEVANTI:\n` +
-        relevantMemories.map(m => `- (${m.domain}) ${m.title}: ${m.content}`).join('\n')
+      `📚 MEMORIE E FONTI SEMANTICHE RILEVANTI:\n` +
+        relevantMemories
+          .map(m => {
+            const label = m.document_id
+              ? `[Fonte documento: ${m.document_title || m.title || 'Documento'} • pezzo #${(m.chunk_index || 0) + 1}]`
+              : `(${m.domain || 'general'}) ${m.title || 'Memoria'}`;
+            return `- ${label}: ${m.content}`;
+          })
+          .join('\n')
     );
   }
 
@@ -846,6 +801,7 @@ export async function querySecondBrain(queryText = '', options = {}) {
     activeFacts,
     graphConnections,
     synthesizedContext,
+    profile,
   };
 }
 
@@ -1198,15 +1154,39 @@ export function analyzeBodyWithSecondBrain() {
   };
 }
 
-// Registra l'hook automatico sullo store per mantenere sincronizzati Clienti, To-do e Modulo Body col Second Brain
-store.onEntityChange((collection, _action, item) => {
-  if (collection === 'clients') {
-    syncClientToBrain(item);
-  } else if (collection === 'todos') {
-    syncTodoToBrain(item);
-  } else if (collection === 'body_daily_logs') {
-    syncBodyDailyLogToBrain(item);
-  } else if (collection === 'body_workout_entries') {
-    syncBodyWorkoutEntryToBrain(item);
+import {
+  handleEntityChangeForIndexing,
+  reindexAllGestionaleEntities,
+  flushEntityIndexQueue,
+  indexClientMemory,
+  indexQuoteMemory,
+  indexAppointmentMemory,
+  indexBodyDayMemory,
+  removeEntityMemory,
+} from './brain-entity-indexer.js';
+
+export {
+  reindexAllGestionaleEntities,
+  flushEntityIndexQueue,
+  indexClientMemory,
+  indexQuoteMemory,
+  indexAppointmentMemory,
+  indexBodyDayMemory,
+  removeEntityMemory,
+};
+
+// Registra l'hook automatico sullo store per mantenere sincronizzati Clienti, Preventivi, Appuntamenti, To-do e Modulo Body col Second Brain
+store.onEntityChange((collection, action, item) => {
+  if (action !== 'delete' && collection !== '*') {
+    if (collection === 'clients') {
+      syncClientToBrain(item);
+    } else if (collection === 'todos') {
+      syncTodoToBrain(item);
+    } else if (collection === 'body_daily_logs') {
+      syncBodyDailyLogToBrain(item);
+    } else if (collection === 'body_workout_entries') {
+      syncBodyWorkoutEntryToBrain(item);
+    }
   }
+  handleEntityChangeForIndexing(collection, action, item);
 });

@@ -229,8 +229,27 @@ export function parseJsonLoose(text) {
 }
 
 /**
+ * Normalizza i metadati di consumo token restituiti da Gemini (`usageMetadata`).
+ * Restituisce `null` se il fornitore non li ha inclusi nella risposta.
+ * @returns {{inputTokens:number, outputTokens:number, totalTokens:number}|null}
+ */
+export function normalizeGeminiUsage(usageMetadata) {
+  if (!usageMetadata || typeof usageMetadata !== 'object') return null;
+  const rawIn = usageMetadata.promptTokenCount;
+  const rawOut = usageMetadata.candidatesTokenCount;
+  const rawThoughts = usageMetadata.thoughtsTokenCount;
+  const rawTotal = usageMetadata.totalTokenCount;
+  const hasAny = [rawIn, rawOut, rawThoughts, rawTotal].some(v => typeof v === 'number' && Number.isFinite(v));
+  if (!hasAny) return null;
+  const inputTokens = Number.isFinite(Number(rawIn)) ? Number(rawIn) : 0;
+  const outputTokens = (Number.isFinite(Number(rawOut)) ? Number(rawOut) : 0) + (Number.isFinite(Number(rawThoughts)) ? Number(rawThoughts) : 0);
+  const totalTokens = Number.isFinite(Number(rawTotal)) ? Number(rawTotal) : inputTokens + outputTokens;
+  return { inputTokens, outputTokens, totalTokens };
+}
+
+/**
  * @param {{apiKey:string, fetchFn?:Function, env?:object, system?:string, parts:Array, temperature?:number, json?:boolean}} opts
- * @returns {Promise<{data:any, model:string}>}
+ * @returns {Promise<{data:any, model:string, usage:{inputTokens:number, outputTokens:number, totalTokens:number}|null}>}
  */
 export async function generate({ apiKey, fetchFn = fetch, env = {}, system = '', parts, temperature = 0.1, json = true, timeoutMs = null, fast = false }) {
   if (!apiKey) throw new GeminiError('no_api_key', 'Chiave API Gemini non configurata.');
@@ -273,8 +292,11 @@ export async function generate({ apiKey, fetchFn = fetch, env = {}, system = '',
     throw new GeminiError(reason ? 'blocked' : 'bad_response', reason ? `Gemini ha bloccato la richiesta (${reason}).` : 'Gemini non ha restituito nessuna risposta.');
   }
   const text = (cand.content?.parts || []).map(p => p.text || '').join('');
-  return { data: json ? parseJsonLoose(text) : text, model };
+  const usage = normalizeGeminiUsage(data.usageMetadata);
+  return { data: json ? parseJsonLoose(text) : text, model, usage };
 }
+
+export const geminiGenerate = generate;
 
 /** Embedding a 768 dimensioni (colonna vector(768) di brain_memories). */
 export async function embed({ apiKey, fetchFn = fetch, env = {}, text, dims = 768 }) {

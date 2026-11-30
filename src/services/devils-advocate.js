@@ -88,9 +88,9 @@ export function analyzePromptEstimate(prompt = '', rate = getDevHourlyRate()) {
 // PREVENTIVI
 // ---------------------------------------------------------------------------
 
-export function buildQuoteEvidence(prompt = '', todayIso = localTodayIso()) {
+export function buildQuoteEvidence(prompt = '', todayIso = localTodayIso(), { includeStoredQuotes = true } = {}) {
   const rate = getDevHourlyRate();
-  const quotes = store.getAll('quotes');
+  const quotes = includeStoredQuotes ? store.getAll('quotes') : [];
   const open = quotes
     .filter(q => q.status === 'bozza' || q.status === 'inviato')
     .sort((a, b) => String(b.issue_date || '').localeCompare(String(a.issue_date || '')))
@@ -304,12 +304,20 @@ export function buildBodyEvidence(todayIso = localTodayIso()) {
 // Aggregazione, testo per il prompt e critica di fallback
 // ---------------------------------------------------------------------------
 
-export function buildDevilsAdvocateEvidence({ activeModule = null, prompt = '', todayIso = localTodayIso() } = {}) {
+export function buildDevilsAdvocateEvidence({ activeModule = null, prompt = '', todayIso = localTodayIso(), permissions = null } = {}) {
   const topics = inferDevilsTopics(activeModule, prompt);
   const evidence = { generatedAt: todayIso, topics };
-  if (topics.includes('quotes')) evidence.quotes = buildQuoteEvidence(prompt, todayIso);
-  if (topics.includes('trading')) evidence.trading = buildTradingEvidence(todayIso);
-  if (topics.includes('body')) evidence.body = buildBodyEvidence(todayIso);
+  if (topics.includes('quotes')) {
+    evidence.quotes = buildQuoteEvidence(prompt, todayIso, {
+      includeStoredQuotes: permissions ? permissions.clients === true : true,
+    });
+  }
+  if (topics.includes('trading') && (!permissions || permissions.finances === true)) {
+    evidence.trading = buildTradingEvidence(todayIso);
+  }
+  if (topics.includes('body') && (!permissions || permissions.body === true)) {
+    evidence.body = buildBodyEvidence(todayIso);
+  }
   return evidence;
 }
 

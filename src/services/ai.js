@@ -5,6 +5,14 @@
 import { store } from './store.js';
 import { aiGenerate, isAiConfigured, GeminiError } from './ai-client.js';
 import { querySecondBrain } from './brain.js';
+import { getAssistantProfile } from './assistant-profile.js';
+import {
+  CANONICAL_DOMAINS,
+  normalizeProfile,
+  detectDomain,
+  buildLiveSections,
+  todayIn,
+} from './rag-core.js';
 import { DEFAULT_BODY_COLUMNS, parseWorkoutNotation } from '../utils/body-parser.js';
 import {
   normalizeTradingItem,
@@ -201,9 +209,14 @@ export function buildAiPayload({
   activeModule = null,
   batchNotes = null,
   timezone = 'Europe/Rome',
+  assistantProfile = null,
+  liveSections = null,
+  domain = null,
 } = {}) {
   const profileId = selectAiProfile({ profile: explicitProfile, devilsAdvocate, activeModule });
   const profile = AI_PROFILES[profileId];
+  const resolvedAssistantProfile = assistantProfile ? normalizeProfile(assistantProfile) : null;
+  const detectedDomain = domain && CANONICAL_DOMAINS[domain] ? domain : detectDomain(prompt || '');
 
   const payload = {
     prompt,
@@ -222,11 +235,18 @@ export function buildAiPayload({
     profileLabel: profile.label,
     devilsAdvocate: profileId === 'devils_advocate',
     temperature: profile.temperature,
+    assistantProfile: resolvedAssistantProfile,
+    detectedDomain,
+    liveSections: Array.isArray(liveSections) ? liveSections : [],
   };
 
   let evidenceText = '';
   if (profileId === 'devils_advocate') {
-    payload.devilsEvidence = buildDevilsAdvocateEvidence({ activeModule, prompt });
+    payload.devilsEvidence = buildDevilsAdvocateEvidence({
+      activeModule,
+      prompt,
+      permissions: resolvedAssistantProfile?.live_data_permissions || null,
+    });
     evidenceText = formatDevilsEvidence(payload.devilsEvidence);
     payload.devilsEvidenceText = evidenceText;
   }
@@ -234,23 +254,64 @@ export function buildAiPayload({
   return payload;
 }
 
-/** Istruzione di sistema completa (schema di estrazione + profilo attivo + evidenze). */
+/** Istruzione di sistema completa (schema di estrazione + profilo utente/privacy + profilo attivo + evidenze). */
 export function composeSystemInstruction(payload) {
   const existingClients = payload.existingClients || [];
   const clientsListStr = existingClients.length > 0
     ? existingClients.map(c => `- ID: "${c.id}", Nome: "${c.name}"`).join('\n')
-    : 'Nessun cliente registrato.';
+    : 'Nessun cliente registrato (o lettura clienti disattivata per privacy).';
   const profile = AI_PROFILES[payload.profile] || AI_PROFILES.general_brain;
 
+  const extraBlocks = [];
+  if (payload.assistantProfile) {
+    if (payload.assistantProfile.global_instructions) {
+      extraBlocks.push(`=== ISTRUZIONI PERSONALI DELL'UTENTE ===\n${payload.assistantProfile.global_instructions}`);
+    }
+    const dom = payload.detectedDomain;
+    const domRule = dom ? payload.assistantProfile.domain_rules?.[dom] : '';
+    if (domRule) {
+      extraBlocks.push(`=== REGOLE PER L'AMBITO «${CANONICAL_DOMAINS[dom]?.label || dom}» ===\n${domRule}`);
+    }
+  }
+  if (Array.isArray(payload.liveSections) && payload.liveSections.length > 0) {
+    extraBlocks.push(
+      `=== DATI VIVI CONSENTITI DAL GESTIONALE ===\n` +
+        payload.liveSections.map(s => `${s.label}\n${s.text}`).join('\n\n')
+    );
+  }
+
   return `${BASE_SCHEMA_PROMPT(payload, clientsListStr)}
-=== PROFILO ATTIVO: ${profile.icon} ${profile.label} ===
+${extraBlocks.length > 0 ? `${extraBlocks.join('\n\n')}\n\n` : ''}=== PROFILO ATTIVO: ${profile.icon} ${profile.label} ===
 ${payload.personaInstruction || profile.systemPrompt}
 `;
 }
 
+function collectPermittedLiveData(perms = {}) {
+  const raw = {};
+  if (perms.body === true) {
+    raw.dailyLogs = store.getAll('body_daily_logs');
+    raw.workouts = store.getAll('body_workout_entries');
+    raw.columns = store.getAll('body_exercise_columns');
+  }
+  if (perms.todos_calendar === true) {
+    raw.todos = store.getAll('todos');
+    raw.appointments = store.getAll('appointments');
+  }
+  if (perms.clients === true) {
+    raw.clients = store.getAll('clients');
+    raw.quotes = store.getAll('quotes');
+  }
+  if (perms.finances === true) {
+    raw.transactions = store.getAll('finance_transactions');
+    raw.tradingItems = store.getAll('trading_items');
+  }
+  return raw;
+}
+
 /**
  * Elabora una richiesta con il profilo adatto.
- * Ordine: Edge Function Supabase → Gemini diretto (chiave utente) → euristica locale a zero token.
+ * Rispetta `brain_assistant_profiles` (istruzioni + regole per dominio + interruttori privacy)
+ * e interroga sia lo store locale sia i chunk cloud su Supabase.
  */
 export async function processAiPrompt({
   prompt,
@@ -264,19 +325,31 @@ export async function processAiPrompt({
   devilsAdvocate = false,
   activeModule = null,
   batchNotes = null,
+  domain = null,
 }) {
   const settings = store.getSettings();
-  const allClients = store.getAll('clients');
+  const tz = settings.timezone || 'Europe/Rome';
+  const assistantProfile = getAssistantProfile();
+  const perms = assistantProfile.live_data_permissions;
 
   const existingClients = Array.isArray(passedClients) && passedClients.length > 0
     ? passedClients
-    : allClients.map(c => ({
-        id: c.id,
-        name: c.company_name || `${c.first_name} ${c.last_name}`.trim(),
-      }));
+    : (perms.clients === true
+      ? store.getAll('clients').map(c => ({
+          id: c.id,
+          name: c.company_name || `${c.first_name} ${c.last_name}`.trim(),
+        }))
+      : []);
 
-  // Recupera il contesto cognitivo ibrido dal Second Brain (Livello 1 + 2 + 3)
-  const brainContext = await querySecondBrain(prompt || '');
+  // Recupera il contesto cognitivo ibrido dal Second Brain (Livello 1 locale + cloud chunks + Livello 2 + Livello 3)
+  const brainContext = await querySecondBrain(prompt || '', {
+    domain,
+    profile: assistantProfile,
+  });
+
+  const liveSections = buildLiveSections(collectPermittedLiveData(perms), perms, {
+    today: todayIn(tz),
+  });
 
   const payload = buildAiPayload({
     prompt,
@@ -291,10 +364,13 @@ export async function processAiPrompt({
     devilsAdvocate,
     activeModule,
     batchNotes,
-    timezone: settings.timezone || 'Europe/Rome',
+    timezone: tz,
+    assistantProfile,
+    liveSections,
+    domain,
   });
   const normalizeOptions = { profile: payload.profile, devilsEvidence: payload.devilsEvidence };
-  const finish = (res, source, aiError = null) => {
+  const finish = (res, source, usage = null) => {
     // L'Avvocato del Diavolo critica, non propone: scarta qualunque azione operativa restituita dal modello
     const base = payload.profile === 'devils_advocate'
       ? { ...res, clients_to_create: [], todos: [], appointments: [], body_log: null, finance_transactions: [], trading_items: [] }
@@ -306,6 +382,7 @@ export async function processAiPrompt({
       source,
       engine: 'ai',
       aiCalls: 1,
+      usage,
     };
   };
 
@@ -318,13 +395,13 @@ export async function processAiPrompt({
     if (payload.imageBase64) parts.push({ inline_data: { mime_type: payload.imageMimeType || 'image/jpeg', data: payload.imageBase64 } });
     if (payload.audioBase64) parts.push({ inline_data: { mime_type: payload.audioMimeType || 'audio/webm', data: payload.audioBase64 } });
 
-    const { data, via } = await aiGenerate({
+    const { data, via, usage } = await aiGenerate({
       system: composeSystemInstruction(payload),
       parts,
       temperature: payload.temperature ?? 0.1,
       json: true,
     });
-    return finish(normalizeAiResponse(data, existingClients, preselectedClientId, normalizeOptions), via === 'edge' ? 'edge_function' : 'gemini_direct');
+    return finish(normalizeAiResponse(data, existingClients, preselectedClientId, normalizeOptions), via === 'edge' ? 'edge_function' : 'gemini_direct', usage ?? null);
   } catch (err) {
     // Niente regole di ripiego: se l'IA non risponde l'errore arriva all'utente con il motivo
     console.warn('IA non disponibile:', err.code, err.message);

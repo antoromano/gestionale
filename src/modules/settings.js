@@ -11,6 +11,7 @@ import {
   syncClientToBrain,
   recalculateAllEmbeddings,
 } from '../services/brain.js';
+import { reindexAllGestionaleEntities } from '../services/brain-entity-indexer.js';
 import { recalculateDocumentEmbeddings } from '../services/brain-docs.js';
 import { openAssistantProfileModal } from './brain-profile.js';
 import { escapeHtml } from '../utils/formatters.js';
@@ -395,7 +396,9 @@ export function renderSettings(container, router) {
 
         <div class="cluster-sm mb-3">
           <button type="button" id="adv-profile-btn" class="btn btn-secondary">Istruzioni e privacy dell'assistente</button>
-          <button type="button" id="adv-sync-clients-btn" class="btn btn-secondary" title="Copia nel Second Brain i dati dei clienti già presenti">Aggiorna dal gestionale</button>
+          <button type="button" id="adv-index-entities-btn" class="btn btn-primary" title="Indicizza semanticamente clienti, preventivi, appuntamenti e sessioni Body in brain_memories">Indicizza dati gestionale nel Second Brain</button>
+          <button type="button" id="adv-sync-clients-btn" class="btn btn-secondary" title="Copia nel Second Brain i fatti e i nodi dei clienti già presenti">Aggiorna fatti clienti</button>
+          <span id="adv-index-entities-status" class="muted mono"></span>
         </div>
 
         <details class="ai-options">
@@ -627,6 +630,30 @@ export function renderSettings(container, router) {
     if (box) box.innerHTML = `<div class="notice ${kind}">${escapeHtml(msg)}</div>`;
   };
   container.querySelector('#adv-profile-btn')?.addEventListener('click', () => openAssistantProfileModal());
+  container.querySelector('#adv-index-entities-btn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const status = container.querySelector('#adv-index-entities-status');
+    btn.disabled = true;
+    try {
+      const stats = await reindexAllGestionaleEntities({
+        onProgress: ({ done, total, label }) => {
+          if (status) status.textContent = total > 0 ? `${done}/${total}${label ? ` · ${label}` : ''}…` : '';
+        },
+      });
+      if (status) status.textContent = '';
+      const summary = `Indicizzati ${stats.total} record (${stats.counts.clients} clienti, ${stats.counts.quotes} preventivi, ${stats.counts.appointments} appuntamenti, ${stats.counts.bodyDays} giornate Body): ${stats.created} creati, ${stats.updated} aggiornati, ${stats.unchanged} invariati${stats.removedOrphans ? `, ${stats.removedOrphans} obsoleti rimossi` : ''}${stats.source ? ` [vettori: ${stats.source}]` : ''}.`;
+      if (stats.errors.length > 0) {
+        advFeedback(`${summary} Errori (${stats.errors.length}): ${stats.errors.slice(0, 3).join(' · ')}`, 'warn');
+      } else {
+        advFeedback(summary, 'ok');
+      }
+    } catch (err) {
+      if (status) status.textContent = '';
+      advFeedback(`Indicizzazione non riuscita: ${err?.message || String(err)}`, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
   container.querySelector('#adv-sync-clients-btn')?.addEventListener('click', () => {
     const clients = store.getAll('clients');
     clients.forEach(c => syncClientToBrain(c));

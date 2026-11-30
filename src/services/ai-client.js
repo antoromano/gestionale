@@ -56,7 +56,7 @@ export async function aiGenerate({ system = '', parts, temperature = 0.1, json =
 
   try {
     const res = await viaEdge('generate', { system, parts, temperature, json, maxTokens, budgetMs });
-    if (res) return { data: res.data, model: res.model, provider: res.provider, via: 'edge' };
+    if (res) return { data: res.data, model: res.model, provider: res.provider, usage: res.usage ?? null, via: 'edge' };
   } catch (err) {
     edgeError = err;
     // Se il server non ha la chiave ma l'utente ne ha una personale, si prosegue; altrimenti l'errore è l'esito
@@ -65,7 +65,7 @@ export async function aiGenerate({ system = '', parts, temperature = 0.1, json =
 
   if (hasPersonal) {
     const res = await generateStructured({ openaiKey, geminiKey, env, system, parts, temperature, json, ...(maxTokens ? { maxTokens } : {}), ...(budgetMs ? { budgetMs } : {}) });
-    return { data: res.data, model: res.model, provider: res.provider, via: 'direct' };
+    return { data: res.data, model: res.model, provider: res.provider, usage: res.usage ?? null, via: 'direct' };
   }
   throw edgeError || new core.GeminiError('not_configured', 'IA non configurata: aggiungi la chiave sul server (secret OPENAI_API_KEY su Supabase) o una chiave personale in Impostazioni.');
 }

@@ -229,6 +229,9 @@ async function openSource(src) {
       text = `${fact.subject} — ${fact.fact_key}: ${fact.fact_value}`;
       meta = `Vale dal ${formatDate(fact.valid_from || fact.created_at)}${history.length > 1 ? ` · ${history.length - 1} ${history.length === 2 ? 'valore precedente' : 'valori precedenti'} nello storico (scheda Fatti)` : ''}`;
     }
+  } else if (src.type === 'graph') {
+    title = src.label;
+    meta = `Relazione dal Knowledge Graph (${src.hop || 1}° hop).`;
   } else if (src.type === 'live') {
     title = src.label;
     meta = 'Dati letti dal gestionale nel momento della domanda. Questo è esattamente ciò che è stato inviato all\'IA.';

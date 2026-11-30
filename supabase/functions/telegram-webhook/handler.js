@@ -13,7 +13,7 @@
 import { parseWorkoutNotation, DEFAULT_BODY_COLUMNS } from './body-parser.js';
 import { generateStructured } from './ai-providers.js';
 import { askPersonalRagServer } from './rag-server.js';
-import { formatAnswerText } from './rag-core.js';
+import { formatAnswerText, normalizeProfile, detectDomain, CANONICAL_DOMAINS } from './rag-core.js';
 
 const ok = (body = { ok: true }) => ({ status: 200, body });
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -259,7 +259,45 @@ output compatto, ZERO convenevoli, SOLO JSON valido con questa forma (ometti o u
 Regole: importi SEMPRE positivi (il segno lo dà "type"); più pasti nello stesso giorno si SOMMANO in un solo body_log; non inventare dati mancanti;
 usa "brain_note" solo per conoscenza da ricordare (ricette, fatti su clienti, regole), non per azioni operative.`;
 
-async function extractWithAi(deps, notes, date, media = []) {
+async function loadOwnerProfileContext(deps, owner, notes = []) {
+  if (!owner || !deps?.supabase) return '';
+  try {
+    const res = await deps.supabase
+      .from('brain_assistant_profiles')
+      .select('*')
+      .eq('user_id', owner)
+      .order('updated_at', { ascending: false })
+      .limit(1);
+    const raw = res?.data?.[0];
+    if (!raw) return '';
+    const flat = { ...(raw.extra && typeof raw.extra === 'object' ? raw.extra : {}), ...raw };
+    const profile = normalizeProfile(flat);
+    const dom = detectDomain(notes.join('\n'));
+    const blocks = [];
+    if (profile.global_instructions) {
+      blocks.push(`Istruzioni personali dell'utente:\n${profile.global_instructions}`);
+    }
+    const domRule = profile.domain_rules?.[dom];
+    if (domRule) {
+      blocks.push(`Regole per l'ambito «${CANONICAL_DOMAINS[dom]?.label || dom}»:\n${domRule}`);
+    }
+    if (profile.live_data_permissions?.clients === true) {
+      const cRes = await deps.supabase.from('clients').select('company_name, first_name, last_name').eq('user_id', owner).limit(50);
+      const names = (cRes?.data || [])
+        .map(c => c.company_name || `${c.first_name || ''} ${c.last_name || ''}`.trim())
+        .filter(Boolean);
+      if (names.length > 0) {
+        blocks.push(`Clienti registrati (consentiti dal profilo privacy): ${names.join(', ')}`);
+      }
+    }
+    return blocks.length > 0 ? `\n\n${blocks.join('\n\n')}` : '';
+  } catch {
+    return '';
+  }
+}
+
+async function extractWithAi(deps, notes, date, media = [], owner = null) {
+  const profileExtra = await loadOwnerProfileContext(deps, owner, notes);
   const parts = [{ text: `Data odierna: ${date}\n\nAPPUNTI:\n${notes.map((n, i) => `[${i + 1}] ${n}`).join('\n')}` }, ...media];
   const res = await generateStructured({
     openaiKey: deps.env.OPENAI_API_KEY || '',
@@ -267,11 +305,11 @@ async function extractWithAi(deps, notes, date, media = []) {
     anthropicKey: deps.env.ANTHROPIC_API_KEY || '',
     fetchFn: deps.fetch,
     env: deps.env,
-    system: EXTRACTION_PROMPT,
+    system: `${EXTRACTION_PROMPT}${profileExtra}`,
     parts,
     temperature: 0.05,
   });
-  return { extraction: res.data, model: res.model, provider: res.provider, ms: res.ms };
+  return { extraction: res.data, model: res.model, provider: res.provider, ms: res.ms, usage: res.usage ?? null };
 }
 
 // ---------------------------------------------------------------------------
@@ -386,7 +424,7 @@ async function handleCommand(deps, tg, owner, chatId, cmd, date) {
 
   let extraction;
   try {
-    ({ extraction } = await extractWithAi(deps, notes.map(n => n.content), date));
+    ({ extraction } = await extractWithAi(deps, notes.map(n => n.content), date, [], owner));
   } catch (err) {
     // Le note restano in coda: nessuna perdita
     const why = err.code === 'no_api_key' ? 'Nessuna chiave IA è configurata sul server.' : err.message;
@@ -448,7 +486,7 @@ async function handleMessage(deps, tg, msg) {
 
   // Solo IA: se non risponde, lo dico con il motivo e metto il messaggio da parte (mai perso, mai indovinato)
   try {
-    const { extraction } = await extractWithAi(deps, [text || '(vedi allegato)'], date, media);
+    const { extraction } = await extractWithAi(deps, [text || '(vedi allegato)'], date, media, owner);
     const result = await applyExtraction(deps, owner, extraction, date);
     const worked = result.saved.length > 0 || result.failed.length > 0;
     if (worked) {

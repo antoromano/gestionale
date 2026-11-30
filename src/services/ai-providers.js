@@ -108,6 +108,23 @@ export function partsToAnthropic(parts = []) {
 }
 
 /**
+ * Normalizza i token restituiti da OpenAI o Anthropic nel formato unico `{ inputTokens, outputTokens, totalTokens }`.
+ * Restituisce `null` se il provider non ha allegato metriche di utilizzo.
+ */
+export function normalizeProviderUsage(rawUsage) {
+  if (!rawUsage || typeof rawUsage !== 'object') return null;
+  const rawIn = rawUsage.prompt_tokens ?? rawUsage.input_tokens;
+  const rawOut = rawUsage.completion_tokens ?? rawUsage.output_tokens;
+  const rawTotal = rawUsage.total_tokens;
+  const hasAny = [rawIn, rawOut, rawTotal].some(v => typeof v === 'number' && Number.isFinite(v));
+  if (!hasAny) return null;
+  const inputTokens = Number.isFinite(Number(rawIn)) ? Number(rawIn) : 0;
+  const outputTokens = Number.isFinite(Number(rawOut)) ? Number(rawOut) : 0;
+  const totalTokens = Number.isFinite(Number(rawTotal)) ? Number(rawTotal) : inputTokens + outputTokens;
+  return { inputTokens, outputTokens, totalTokens };
+}
+
+/**
  * Genera con Claude. Per ottenere JSON valido si usa il "prefill": si fa iniziare la risposta con "{",
  * così il modello non può premettere frasi di cortesia.
  */
@@ -129,7 +146,8 @@ export async function anthropicGenerate({ apiKey, fetchFn = fetch, env = {}, sys
   const text = (data?.content || []).filter(b => b?.type === 'text').map(b => b.text || '').join('');
   if (!text && data?.stop_reason === 'refusal') throw new GeminiError('blocked', 'Claude ha rifiutato di rispondere a questa richiesta.');
   if (!text) throw new GeminiError('bad_response', 'Claude non ha restituito nessuna risposta.');
-  return { data: json ? parseJsonLoose(`{${text}`) : text, model };
+  const usage = normalizeProviderUsage(data?.usage);
+  return { data: json ? parseJsonLoose(`{${text}`) : text, model, usage };
 }
 
 // ---------------------------------------------------------------------------
@@ -353,7 +371,8 @@ export async function openaiGenerate({ apiKey, fetchFn = fetch, env = {}, system
   if (choice?.message?.refusal) throw new GeminiError('blocked', 'OpenAI ha rifiutato di rispondere a questa richiesta.');
   const text = String(choice?.message?.content || '').trim();
   if (!text) throw new GeminiError('bad_response', 'OpenAI non ha restituito nessuna risposta.');
-  return { data: json ? parseJsonLoose(text) : text, model };
+  const usage = normalizeProviderUsage(data?.usage);
+  return { data: json ? parseJsonLoose(text) : text, model, usage };
 }
 
 // ---------------------------------------------------------------------------
@@ -411,7 +430,13 @@ export async function generateStructured({
         if (hasAudio(parts)) throw new GeminiError('media_unsupported', 'Claude non accetta note vocali.');
         res = await anthropicGenerate({ apiKey: anthropicKey, fetchFn, env, system, parts, temperature, json, maxTokens });
       }
-      return { ...res, provider, ms: Date.now() - started, fallbackReason: failures.length ? failures.join(' | ') : null };
+      return {
+        ...res,
+        usage: res.usage ?? null,
+        provider,
+        ms: Date.now() - started,
+        fallbackReason: failures.length ? failures.join(' | ') : null,
+      };
     } catch (err) {
       lastErr = err;
       const nome = provider === 'openai' ? 'OpenAI' : provider === 'gemini' ? 'Gemini' : 'Claude';
@@ -422,4 +447,45 @@ export async function generateStructured({
   const code = lastErr?.code || 'unavailable';
   const message = failures.length > 1 ? `Nessun fornitore IA ha risposto. ${failures.join(' | ')}` : lastErr.message;
   throw new GeminiError(code, message, lastErr?.details || null);
+}
+
+/**
+ * Verifica esplicita dell'header `Authorization: Bearer <jwt>` e dell'utente autenticato tramite Supabase Auth
+ * per le Edge Function che usano segreti server-side (es. `gemini-assistant`).
+ * @returns {Promise<{ok:true, user:object, token:string} | {ok:false, error:{code:string, message:string}}>}
+ */
+export async function verifyEdgeBearerAuth({ authorization = '', supabaseUrl = '', supabaseAnonKey = '', createClientFn }) {
+  if (!supabaseUrl || !supabaseAnonKey) {
+    return {
+      ok: false,
+      error: { code: 'server_config', message: 'Configurazione del server incompleta (SUPABASE_URL / SUPABASE_ANON_KEY).' },
+    };
+  }
+  const header = String(authorization || '').trim();
+  if (!header || !/^Bearer\s+\S+/i.test(header)) {
+    return {
+      ok: false,
+      error: { code: 'unauthorized', message: 'Devi accedere per usare l\'assistente IA.' },
+    };
+  }
+  const token = header.replace(/^Bearer\s+/i, '').trim();
+  try {
+    const authClient = createClientFn(supabaseUrl, supabaseAnonKey, {
+      global: { headers: { Authorization: header } },
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const { data, error } = await authClient.auth.getUser(token);
+    if (error || !data?.user?.id) {
+      return {
+        ok: false,
+        error: { code: 'unauthorized', message: 'Sessione non valida o scaduta: effettua nuovamente l\'accesso.' },
+      };
+    }
+    return { ok: true, user: data.user, token };
+  } catch {
+    return {
+      ok: false,
+      error: { code: 'unauthorized', message: 'Impossibile verificare la sessione utente: effettua nuovamente l\'accesso.' },
+    };
+  }
 }

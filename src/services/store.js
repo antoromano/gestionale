@@ -81,7 +81,7 @@ const COLLECTION_ALIASES = {
 // Collezioni con elementi cestinabili (Soft Delete) mostrate nella sezione Cestino
 // Collezioni che notificano gli hook di sincronizzazione (Second Brain, coda appunti -> Supabase)
 const ENTITY_HOOK_COLLECTIONS = new Set([
-  'clients', 'todos', 'body_daily_logs', 'body_workout_entries', 'ai_note_queue',
+  'clients', 'quotes', 'todos', 'appointments', 'body_daily_logs', 'body_workout_entries', 'ai_note_queue',
 ]);
 
 const TRASHABLE_COLLECTIONS = [
@@ -388,8 +388,12 @@ class Store {
   permanentDelete(collection, id) {
     const { name, filter } = this._resolveCollection(collection);
     if (!this.data[name]) return false;
+    const removed = this.data[name].filter(item => item.id === id && (!filter || filter(item)));
     this.data[name] = this.data[name].filter(item => !(item.id === id && (!filter || filter(item))));
     this.save();
+    if (removed.length > 0 && ENTITY_HOOK_COLLECTIONS.has(name)) {
+      for (const item of removed) this.emitEntityChange(name, 'delete', item);
+    }
     return true;
   }
 
@@ -407,12 +411,19 @@ class Store {
 
   emptyTrash() {
     this.allowBulkDelete();
+    const purged = [];
     for (const col of TRASHABLE_COLLECTIONS) {
       if (this.data[col]) {
+        if (ENTITY_HOOK_COLLECTIONS.has(col)) {
+          for (const item of this.data[col]) {
+            if (item.is_deleted) purged.push({ col, item });
+          }
+        }
         this.data[col] = this.data[col].filter(item => !item.is_deleted);
       }
     }
     this.save();
+    for (const { col, item } of purged) this.emitEntityChange(col, 'delete', item);
     return true;
   }
 
@@ -693,6 +704,7 @@ class Store {
     }
 
     this.save();
+    this.emitEntityChange('quotes', 'update', savedQuote);
     return this.getQuoteWithDetails(quoteId);
   }
 
@@ -919,6 +931,7 @@ class Store {
   clearAll() {
     this.allowBulkDelete();
     this.data = createEmptyData();
+    this.emitEntityChange('*', 'clear', null);
     this.save();
   }
 }

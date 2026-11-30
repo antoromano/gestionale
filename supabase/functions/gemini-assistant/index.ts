@@ -1,19 +1,25 @@
 // supabase/functions/gemini-assistant/index.ts
-// Proxy autenticato verso l'IA: le chiavi restano sul server (secret GEMINI_API_KEY e ANTHROPIC_API_KEY) e solo
-// l'utente loggato può usarle (verify_jwt attivo). I modelli NON sono scritti nel codice: si scoprono dai fornitori.
-//
-// Due fornitori in fila: Gemini (modello "lite", senza ragionamento, con un tetto di pochi secondi) e, se fallisce,
-// Claude. La risposta dice sempre chi ha risposto, così nell'app non ci sono successi finti.
+// Proxy autenticato verso l'IA: le chiavi restano sul server (secret OPENAI_API_KEY, GEMINI_API_KEY, ANTHROPIC_API_KEY)
+// e solo un utente autenticato su Supabase può usarle (verify_jwt + verifica esplicita `auth.getUser()`).
 //
 // Azioni (POST JSON):
-//   { action: "generate", system?, parts: [{text}|{inline_data}], temperature?, json? }  → { ok, data, model, provider, ms }
-//   { action: "embed", text | texts: [...] }                                             → { ok, values, vectors, model, source }
+//   { action: "generate", system?, parts: [{text}|{inline_data}], temperature?, json? }  → { ok, data, model, provider, usage, ms }
+//   { action: "embed", text | texts: [...] }                                             → { ok, values, vectors, model, source, tokens }
 //   { action: "diagnose" }                                                               → { ok, openai: {...}, gemini: {...}, anthropic: {...} }
 // Errore: { ok: false, error: { code, message } } con HTTP 200 (così il client lo legge sempre e lo mostra).
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.8";
 import { embed, diagnose } from "./gemini-core.js";
-import { generateStructured, resolveAnthropicModel, anthropicGenerate, resolveOpenAIModel, openaiGenerate, openaiEmbed } from "./ai-providers.js";
+import {
+  generateStructured,
+  resolveAnthropicModel,
+  anthropicGenerate,
+  resolveOpenAIModel,
+  openaiGenerate,
+  openaiEmbed,
+  verifyEdgeBearerAuth,
+} from "./ai-providers.js";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -25,6 +31,17 @@ const json = (body: unknown, status = 200) =>
 
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+
+  // Verifica esplicita dell'header Authorization e dell'utente autenticato tramite Supabase Auth
+  const authCheck = await verifyEdgeBearerAuth({
+    authorization: req.headers.get("Authorization") || "",
+    supabaseUrl: Deno.env.get("SUPABASE_URL") || "",
+    supabaseAnonKey: Deno.env.get("SUPABASE_ANON_KEY") || "",
+    createClientFn: createClient,
+  });
+  if (!authCheck.ok) {
+    return json({ ok: false, error: authCheck.error });
+  }
 
   const openaiKey = Deno.env.get("OPENAI_API_KEY") || "";
   const geminiKey = Deno.env.get("GEMINI_API_KEY") || "";
@@ -60,12 +77,18 @@ serve(async (req) => {
         temperature: typeof body.temperature === "number" ? body.temperature : 0.1,
         json: body.json !== false,
       });
-      return json({ ok: true, data: res.data, model: res.model, provider: res.provider, ms: res.ms, fallbackReason: res.fallbackReason });
+      return json({
+        ok: true,
+        data: res.data,
+        model: res.model,
+        provider: res.provider,
+        usage: res.usage ?? null,
+        ms: res.ms,
+        fallbackReason: res.fallbackReason,
+      });
     }
 
     if (body.action === "embed") {
-      // Vettori di ricerca: OpenAI (anche molti testi insieme). Gemini resta solo se la chiave OpenAI non c'è proprio:
-      // vettori di fornitori diversi non sono confrontabili, quindi `source` dice sempre chi li ha calcolati.
       const texts: string[] = Array.isArray(body.texts) ? body.texts.slice(0, 96).map((t: unknown) => String(t || "")) : [String(body.text || "")];
       if (openaiKey) {
         const { vectors, model, tokens } = await openaiEmbed({ apiKey: openaiKey, env, fetchFn: fetch, texts });
@@ -89,7 +112,7 @@ serve(async (req) => {
           const t0 = Date.now();
           const model = await resolveOpenAIModel(openaiKey, { fetchFn: fetch, env, force: true });
           const probe = await openaiGenerate({ apiKey: openaiKey, env, fetchFn: fetch, parts: [{ text: 'Rispondi con questo JSON: {"ok":true}' }], timeoutMs: 20000 });
-          out.openai = { ok: true, model, probeOk: probe.data?.ok === true, ms: Date.now() - t0 };
+          out.openai = { ok: true, model, probeOk: probe.data?.ok === true, usage: probe.usage ?? null, ms: Date.now() - t0 };
         } catch (err: any) {
           out.openai = { ok: false, code: err?.code || "unavailable", message: err?.message };
         }
@@ -110,7 +133,7 @@ serve(async (req) => {
           const t0 = Date.now();
           const model = await resolveAnthropicModel(anthropicKey, { fetchFn: fetch, env, force: true });
           const probe = await anthropicGenerate({ apiKey: anthropicKey, env, fetchFn: fetch, parts: [{ text: 'Rispondi con {"ok":true}' }], temperature: 0 });
-          out.anthropic = { ok: true, model, probeOk: probe.data?.ok === true, ms: Date.now() - t0 };
+          out.anthropic = { ok: true, model, probeOk: probe.data?.ok === true, usage: probe.usage ?? null, ms: Date.now() - t0 };
         } catch (err: any) {
           out.anthropic = { ok: false, code: err?.code || "unavailable", message: err?.message };
         }

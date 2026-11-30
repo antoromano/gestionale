@@ -8,13 +8,21 @@
 //             3) dati vivi del gestionale, SOLO quelli che gli interruttori privacy consentono
 // Due livelli di istruzioni: regole generali + regole dell'ambito della domanda. Nessun addestramento del modello.
 
-export const RAG_DOMAINS = {
-  cucina: { label: 'Cucina', icon: '🍳' },
-  work: { label: 'Lavoro e carriera', icon: '💼' },
-  body: { label: 'Allenamento e salute', icon: '🏋️' },
-  tech: { label: 'Tecnica e codice', icon: '⚙️' },
-  personal: { label: 'Personale', icon: '🧭' },
+export const CANONICAL_DOMAINS = {
+  work: { label: 'Lavoro & Progetti', icon: '💼', badge: 'badge-blue' },
+  client: { label: 'Clienti & Relazioni', icon: '🤝', badge: 'badge-green' },
+  tech: { label: 'Codice & Architettura', icon: '💻', badge: 'badge-purple' },
+  body: { label: 'Body, Salute & Allenamento', icon: '🏋️', badge: 'badge-yellow' },
+  cucina: { label: 'Cucina & Ricette', icon: '🍝', badge: 'badge-green' },
+  finance: { label: 'Finanza & Investimenti', icon: '📈', badge: 'badge-yellow' },
+  personal: { label: 'Personale & Obiettivi', icon: '🧠', badge: 'badge-gray' },
+  idea: { label: 'Idee & Ricerca', icon: '💡', badge: 'badge-blue' },
+  auto: { label: 'Auto & Manutenzione', icon: '🚗', badge: 'badge-gray' },
+  hobby: { label: 'Hobby & Tempo Libero', icon: '🎯', badge: 'badge-purple' },
 };
+
+export const RAG_DOMAINS = CANONICAL_DOMAINS;
+export const BRAIN_DOMAINS = CANONICAL_DOMAINS;
 
 export const DEFAULT_LIVE_PERMISSIONS = { body: true, todos_calendar: true, clients: false, finances: false };
 
@@ -31,11 +39,16 @@ export const DEFAULT_GLOBAL_INSTRUCTIONS =
   'Se nelle fonti non c\'è la risposta, dillo chiaramente invece di inventare.';
 
 export const DEFAULT_DOMAIN_RULES = {
-  cucina: 'Porzioni per 1 persona, ingredienti reperibili nei supermercati italiani, tempi indicati in minuti.',
   work: 'Valuta sempre il rapporto tra guadagno e ore di lavoro e il rischio di dipendere da un solo cliente.',
-  body: 'Rispetta i miei schemi di allenamento e i tempi di recupero che trovi nelle fonti.',
+  client: 'Tieni conto di accordi attivi, referenti, stack tecnologico e storico dei lavori svolti per il cliente.',
   tech: 'Vai dritto alla soluzione, con esempi brevi. Niente teoria non richiesta.',
+  body: 'Rispetta i miei schemi di allenamento e i tempi di recupero che trovi nelle fonti.',
+  cucina: 'Porzioni per 1 persona, ingredienti reperibili nei supermercati italiani, tempi indicati in minuti.',
+  finance: 'Ragiona su marginalità netta, cash flow, costi ricorrenti e ROI reale; non inventare cifre assenti dalle fonti.',
   personal: '',
+  idea: 'Valuta fattibilità pratica, tempi di realizzazione e coerenza con i progetti già in corso.',
+  auto: 'Tieni traccia di scadenze, tagliandi, consumi e interventi di manutenzione documentati.',
+  hobby: '',
 };
 
 /** La data di oggi (AAAA-MM-GG) nel fuso dell'utente: sul server l'ora è UTC, e dopo mezzanotte "oggi" cambierebbe in anticipo. */
@@ -52,13 +65,17 @@ export function normalizeProfile(profile = null) {
   const p = profile || {};
   const perms = p.live_data_permissions && typeof p.live_data_permissions === 'object' ? p.live_data_permissions : {};
   const rules = p.domain_rules && typeof p.domain_rules === 'object' ? p.domain_rules : {};
+  const domainRules = Object.fromEntries(Object.keys(CANONICAL_DOMAINS).map(d => [
+    d, typeof rules[d] === 'string' ? rules[d].trim() : (DEFAULT_DOMAIN_RULES[d] ?? ''),
+  ]));
+  for (const [k, v] of Object.entries(rules)) {
+    if (!(k in domainRules) && typeof v === 'string') domainRules[k] = v.trim();
+  }
   return {
     global_instructions: typeof p.global_instructions === 'string' && p.global_instructions.trim()
       ? p.global_instructions.trim()
       : DEFAULT_GLOBAL_INSTRUCTIONS,
-    domain_rules: Object.fromEntries(Object.keys(RAG_DOMAINS).map(d => [
-      d, typeof rules[d] === 'string' ? rules[d].trim() : DEFAULT_DOMAIN_RULES[d],
-    ])),
+    domain_rules: domainRules,
     live_data_permissions: {
       body: perms.body === undefined ? DEFAULT_LIVE_PERMISSIONS.body : perms.body === true,
       todos_calendar: perms.todos_calendar === undefined ? DEFAULT_LIVE_PERMISSIONS.todos_calendar : perms.todos_calendar === true,
@@ -159,10 +176,15 @@ export function searchMemoriesLocal(memories, { embedding = null, source = null,
 // ---------------------------------------------------------------------------
 
 const DOMAIN_HINTS = {
-  cucina: ['cucin', 'ricett', 'mangi', 'cena', 'pranz', 'colazion', 'ingredient', 'forno', 'padell', 'piatt', 'spesa al', 'supermercat', 'cuocer', 'pasto', 'pasti'],
-  body: ['allen', 'palestr', 'kcal', 'calori', 'protein', 'macro', 'peso corpore', 'sonno', 'recuper', 'ripetizion', 'trazion', 'squat', 'panca', 'massa muscol', 'dimagr', 'corsa', 'scheda', 'workout'],
-  work: ['client', 'preventiv', 'fattur', 'trattativ', 'negozi', 'tariff', 'carrier', 'lavoro', 'contratt', 'freelanc', 'collabor', 'offerta', 'colloqui', 'stipendi', 'progetto', 'compenso'],
-  tech: ['codice', 'bug', 'deploy', 'server', 'database', 'api ', 'javascript', 'python', 'react', 'supabase', 'architettur', 'script', 'docker', 'framework', 'libreria', 'query', 'funzione'],
+  cucina: ['cucin', 'ricett', 'mangi', 'cena', 'pranz', 'colazion', 'ingredient', 'forno', 'padell', 'piatt', 'spesa al', 'supermercat', 'cuocer', 'pasto', 'pasti', 'zucchin', 'pollo', 'riso'],
+  body: ['allen', 'palestr', 'kcal', 'calori', 'protein', 'macro', 'peso corpore', 'sonno', 'recuper', 'ripetizion', 'trazion', 'pull up', 'pull-up', 'dips', 'squat', 'stacch', 'panca', 'massa muscol', 'dimagr', 'corsa', 'scheda', 'workout'],
+  work: ['client', 'preventiv', 'fattur', 'trattativ', 'negozi', 'tariff', 'canone', 'carrier', 'lavoro', 'contratt', 'freelanc', 'collabor', 'offerta', 'colloqui', 'stipendi', 'progetto', 'compenso', 'scadenz', 'consegn', 'accont', 'saldo'],
+  client: ['referent', 'anagrafic', 'ragione sociale', 'partita iva', 'p.iva', 'codice sdi', ' pec ', 'contatto cliente'],
+  tech: ['codice', 'bug', 'deploy', 'server', 'database', 'api ', 'javascript', 'typescript', 'python', 'react', 'next.js', 'nextjs', 'supabase', 'postgres', 'architettur', 'script', 'docker', 'framework', 'libreria', 'query', 'funzione', 'github', 'repo'],
+  finance: ['tass', 'f24', 'iva ', 'impost', 'investiment', 'cash flow', 'cashflow', 'marginalit', 'compravendit', 'vinted', 'subito', 'ebay', 'roi ', 'utile netto', 'spesa ricorrent', 'spese ricorrent', 'abbonament', 'bonific', 'entrate', 'uscite'],
+  idea: ['idea ', 'idee ', 'brainstorm', 'side project', 'side-project', 'prototip', 'validazion', 'mvp '],
+  auto: ['auto ', 'macchin', 'tagliand', 'revisione auto', 'pneumatic', 'gomme', 'assicurazion', 'bollo', 'carburant', 'benzin', 'diesel', 'officin'],
+  hobby: ['hobby', 'tempo libero', 'film', 'libro', 'libri', 'musica', 'chitarr', 'vacanz', 'viaggio', 'fotografi'],
 };
 
 /** Ambito della domanda dalle parole chiave. Nessuna parola riconosciuta → 'personal'. */
@@ -181,13 +203,145 @@ export function detectDomain(question = '') {
 }
 
 // ---------------------------------------------------------------------------
+// Filtri privacy per memorie e fatti indicizzati dal gestionale
+// ---------------------------------------------------------------------------
+
+/**
+ * Filtra i chunk/memorie secondo gli interruttori privacy `live_data_permissions`.
+ * Le note manuali e i documenti importati restano visibili, tranne il dominio `finance` quando `finances: false`.
+ * I record indicizzati automaticamente dal gestionale (`client`, `quote`, `appointment`, `body_log`, `finance`, `trading`)
+ * rispettano il relativo interruttore.
+ */
+export function filterMemoriesByPrivacy(memories = [], permissions = DEFAULT_LIVE_PERMISSIONS) {
+  const perms = normalizeProfile({ live_data_permissions: permissions }).live_data_permissions;
+  return (Array.isArray(memories) ? memories : []).filter(m => {
+    if (!m || m.is_deleted) return false;
+    const st = String(m.source_type || '').toLowerCase();
+    const dom = String(m.domain || '').toLowerCase();
+    if (!perms.finances && (dom === 'finance' || st === 'finance' || st === 'trading')) return false;
+    if (!perms.clients && (st === 'client' || st === 'quote')) return false;
+    if (!perms.body && st === 'body_log') return false;
+    if (!perms.todos_calendar && (st === 'appointment' || st === 'todo')) return false;
+    return true;
+  });
+}
+
+export function filterFactsByPrivacy(facts = [], permissions = DEFAULT_LIVE_PERMISSIONS) {
+  const perms = normalizeProfile({ live_data_permissions: permissions }).live_data_permissions;
+  return (Array.isArray(facts) ? facts : []).filter(f => {
+    if (!f || f.is_deleted || f.is_active === false) return false;
+    const cat = String(f.category || '').toLowerCase();
+    if (!perms.finances && (cat === 'finance' || cat === 'trading')) return false;
+    return true;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Knowledge Graph: attraversamento puro 1-2 hop sulle entità della domanda
+// ---------------------------------------------------------------------------
+
+/**
+ * Attraversa il Knowledge Graph (`{ nodes, edges }`) fino a `maxHops` (default 2) partendo dalle entità
+ * menzionate nella domanda. Funziona sia con archi già arricchiti (`store.getBrainGraph()`) sia con righe
+ * grezze lette da Supabase (`brain_nodes` + `brain_edges`).
+ * @returns {{seedNodes:Array, connections:Array, reachedLabels:string[]}}
+ */
+export function traverseKnowledgeGraph(graph, queryText = '', { maxHops = 2, limit = 15 } = {}) {
+  const rawNodes = Array.isArray(graph?.nodes) ? graph.nodes.filter(n => n && !n.is_deleted && n.id && n.label) : [];
+  const rawEdges = Array.isArray(graph?.edges) ? graph.edges.filter(e => e && !e.is_deleted) : [];
+  if (rawNodes.length === 0 || rawEdges.length === 0) {
+    return { seedNodes: [], connections: [], reachedLabels: [] };
+  }
+
+  const nodeMap = new Map(rawNodes.map(n => [n.id, n]));
+  const edges = [];
+  for (const e of rawEdges) {
+    const src = nodeMap.get(e.source_node_id);
+    const tgt = nodeMap.get(e.target_node_id);
+    const source_label = src?.label || e.source_label || '';
+    const target_label = tgt?.label || e.target_label || '';
+    if (!source_label || !target_label) continue;
+    edges.push({
+      ...e,
+      source_label,
+      source_type: src?.node_type || e.source_type || 'concept',
+      target_label,
+      target_type: tgt?.node_type || e.target_type || 'concept',
+    });
+  }
+  if (edges.length === 0) return { seedNodes: [], connections: [], reachedLabels: [] };
+
+  const qLower = String(queryText || '').trim().toLowerCase();
+  if (!qLower) return { seedNodes: [], connections: [], reachedLabels: [] };
+
+  const qTokens = new Set(tokenize(queryText));
+  const rawWords = qLower.replace(/[^\p{L}\p{N}\s._-]/gu, ' ').split(/\s+/).filter(w => w.length >= 3 && !STOPWORDS.has(w));
+
+  const seedNodes = rawNodes.filter(n => {
+    const labelLower = String(n.label || '').trim().toLowerCase();
+    if (!labelLower) return false;
+    if (labelLower.length >= 3 && qLower.includes(labelLower)) return true;
+    const nodeTokens = tokenize(labelLower);
+    if (nodeTokens.length > 0 && nodeTokens.some(t => t.length >= 3 && qTokens.has(t))) return true;
+    return rawWords.some(w => w.length >= 4 && labelLower.includes(w));
+  });
+
+  if (seedNodes.length === 0) return { seedNodes: [], connections: [], reachedLabels: [] };
+
+  const seedIds = new Set(seedNodes.map(n => n.id));
+  const seenEdges = new Set();
+  const connections = [];
+  const reachedNodeIds = new Set(seedIds);
+  const hop1NeighborIds = new Set();
+
+  const edgeKey = (e) => e.id || `${e.source_node_id}->${e.relation_type}->${e.target_node_id}`;
+
+  for (const e of edges) {
+    if (seedIds.has(e.source_node_id) || seedIds.has(e.target_node_id)) {
+      seenEdges.add(edgeKey(e));
+      connections.push({ ...e, hop: 1 });
+      if (e.source_node_id && !seedIds.has(e.source_node_id)) {
+        hop1NeighborIds.add(e.source_node_id);
+        reachedNodeIds.add(e.source_node_id);
+      }
+      if (e.target_node_id && !seedIds.has(e.target_node_id)) {
+        hop1NeighborIds.add(e.target_node_id);
+        reachedNodeIds.add(e.target_node_id);
+      }
+    }
+  }
+
+  if (maxHops >= 2 && hop1NeighborIds.size > 0) {
+    for (const e of edges) {
+      const k = edgeKey(e);
+      if (seenEdges.has(k)) continue;
+      if (hop1NeighborIds.has(e.source_node_id) || hop1NeighborIds.has(e.target_node_id)) {
+        seenEdges.add(k);
+        connections.push({ ...e, hop: 2 });
+        if (e.source_node_id) reachedNodeIds.add(e.source_node_id);
+        if (e.target_node_id) reachedNodeIds.add(e.target_node_id);
+      }
+    }
+  }
+
+  connections.sort((a, b) => (a.hop - b.hop) || ((Number(b.weight) || 1) - (Number(a.weight) || 1)));
+  const limited = connections.slice(0, limit);
+  const reachedLabels = [...reachedNodeIds].map(id => nodeMap.get(id)?.label).filter(Boolean);
+
+  return { seedNodes, connections: limited, reachedLabels };
+}
+
+// ---------------------------------------------------------------------------
 // Fonte 2: fatti attivi pertinenti
 // ---------------------------------------------------------------------------
 
-/** Regole e preferenze valgono sempre; gli altri fatti entrano se c'entrano con la domanda. */
-export function selectRelevantFacts(facts = [], question = '', { maxAlways = 25, maxMatched = 15 } = {}) {
+/** Regole e preferenze valgono sempre; gli altri fatti entrano se c'entrano con la domanda (o con entità del grafo). */
+export function selectRelevantFacts(facts = [], question = '', { maxAlways = 25, maxMatched = 15, extraTerms = [] } = {}) {
   const active = facts.filter(f => f && !f.is_deleted && f.is_active !== false);
-  const qTokens = new Set(tokenize(question));
+  const qTokens = new Set([
+    ...tokenize(question),
+    ...(Array.isArray(extraTerms) ? extraTerms.flatMap(t => tokenize(t)) : []),
+  ]);
   const always = [];
   const matched = [];
   for (const f of active) {
@@ -311,11 +465,20 @@ const monthOf = (v) => (v ? String(v).slice(0, 7) : '');
 export function chunkLabel(c) {
   const date = monthOf(c.source_date || c.created_at);
   if (c.document_id) return `📄 ${c.document_title || c.title || 'Documento'}${date ? ` (${date})` : ''} • pezzo #${(c.chunk_index || 0) + 1}`;
+  const st = String(c.source_type || '').toLowerCase();
+  if (st === 'client') return `🤝 ${c.title || 'Scheda cliente'}${date ? ` (${date})` : ''}`;
+  if (st === 'quote') return `💼 ${c.title || 'Preventivo'}${date ? ` (${date})` : ''}`;
+  if (st === 'appointment') return `📅 ${c.title || 'Appuntamento'}${date ? ` (${date})` : ''}`;
+  if (st === 'body_log') return `🏋️ ${c.title || 'Sessione Body'}${date ? ` (${date})` : ''}`;
   return `🗒️ Nota: ${c.title || String(c.content || '').slice(0, 40)}${date ? ` (${date})` : ''}`;
 }
 
 export function factLabel(f) {
   return `📌 Fatto: ${f.fact_key} = ${f.fact_value}`;
+}
+
+export function graphLabel(g) {
+  return `🕸️ Grafo (${g.hop || 1}° hop): ${g.source_label} —[${g.relation_type}]→ ${g.target_label}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -329,16 +492,16 @@ const clip = (text, max) => {
 
 /**
  * Costruisce le istruzioni per il modello: regole generali + regole dell'ambito + fonti numerate.
- * @returns {{system:string, index:Record<string, object>}} `index` collega ogni sigla ([S1], [F2], [L1]) alla sua fonte
+ * @returns {{system:string, index:Record<string, object>}} `index` collega ogni sigla ([S1], [F2], [G1], [L1]) alla sua fonte
  */
-export function buildRagPrompt({ profile, domain, chunks = [], facts = [], live = [], today = todayIn() }) {
+export function buildRagPrompt({ profile, domain, chunks = [], facts = [], graph = [], live = [], today = todayIn() }) {
   const p = normalizeProfile(profile);
   const index = {};
   const parts = [];
 
   parts.push(
     'Sei l\'assistente personale di chi ti scrive. Conosci la sua vita SOLO attraverso le FONTI elencate sotto ' +
-    '(suoi documenti e vecchie conversazioni, fatti che ha salvato, dati di oggi del suo gestionale) e ciò che dice in questa conversazione.\n' +
+    '(suoi documenti e vecchie conversazioni, fatti che ha salvato, relazioni del Knowledge Graph, dati di oggi del suo gestionale) e ciò che dice in questa conversazione.\n' +
     'Regole fisse:\n' +
     '- Rispondi usando le fonti. Se le fonti non bastano, dillo e spiega cosa manca: non inventare dati personali.\n' +
     '- Puoi usare la tua cultura generale per ragionare (es. valori nutrizionali, buone pratiche), ma distingui ciò che viene dalle sue fonti.\n' +
@@ -350,14 +513,14 @@ export function buildRagPrompt({ profile, domain, chunks = [], facts = [], live 
   parts.push(`## Come rispondere (regole generali)\n${p.global_instructions}`);
 
   const rule = p.domain_rules[domain];
-  if (rule) parts.push(`## Regole per l'ambito «${RAG_DOMAINS[domain]?.label || domain}»\n${rule}`);
+  if (rule) parts.push(`## Regole per l'ambito «${CANONICAL_DOMAINS[domain]?.label || domain}»\n${rule}`);
 
   const src = ['## FONTI'];
   if (chunks.length) {
     src.push('### Documenti, vecchie chat e note');
     chunks.forEach((c, i) => {
       const id = `S${i + 1}`;
-      index[id] = { id, type: 'chunk', label: chunkLabel(c), memory_id: c.id, document_id: c.document_id || null, chunk_index: c.chunk_index || 0, title: c.document_title || c.title || '', date: c.source_date || c.created_at || null, text: c.content || '' };
+      index[id] = { id, type: 'chunk', label: chunkLabel(c), memory_id: c.id, document_id: c.document_id || null, chunk_index: c.chunk_index || 0, title: c.document_title || c.title || '', source_type: c.source_type || 'manual', date: c.source_date || c.created_at || null, text: c.content || '' };
       src.push(`[${id}] ${chunkLabel(c)}\n${clip(c.content, 2400)}`);
     });
   }
@@ -367,6 +530,27 @@ export function buildRagPrompt({ profile, domain, chunks = [], facts = [], live 
       const id = `F${i + 1}`;
       index[id] = { id, type: 'fact', label: factLabel(f), fact_id: f.id, text: `${f.subject} — ${f.fact_key}: ${f.fact_value}`, date: f.valid_from || f.created_at || null };
       src.push(`[${id}] ${f.subject} — ${String(f.fact_key).replace(/_/g, ' ')}: ${f.fact_value}${f.valid_from ? ` (dal ${day(f.valid_from)})` : ''}`);
+    });
+  }
+  if (graph.length) {
+    src.push('### Relazioni dal Knowledge Graph (1-2 hop)');
+    graph.forEach((g, i) => {
+      const id = `G${i + 1}`;
+      const weightNote = Number(g.weight) > 1 ? ` (ricorrenze: ${g.weight})` : '';
+      const evidenceNote = g.evidence ? ` — evidenza: ${g.evidence}` : '';
+      const text = `[${g.source_label}] —(${g.relation_type})→ [${g.target_label}]${weightNote}${evidenceNote}`;
+      index[id] = {
+        id,
+        type: 'graph',
+        label: graphLabel(g),
+        edge_id: g.id || null,
+        hop: g.hop || 1,
+        source_label: g.source_label,
+        target_label: g.target_label,
+        relation_type: g.relation_type,
+        text,
+      };
+      src.push(`[${id}] (Hop ${g.hop || 1}) ${text}`);
     });
   }
   if (live.length) {
@@ -384,7 +568,7 @@ export function buildRagPrompt({ profile, domain, chunks = [], facts = [], live 
     '## Formato della risposta\n' +
     'Restituisci SOLO un oggetto JSON:\n' +
     '{"answer": "la risposta in testo semplice, senza sigle delle fonti dentro", ' +
-    '"used_sources": ["S1", "F2", "L1"], ' +
+    '"used_sources": ["S1", "F2", "G1", "L1"], ' +
     '"suggested_rule": null}\n' +
     '- "used_sources": le sigle delle fonti che hai DAVVERO usato (lista vuota se nessuna).\n' +
     '- "suggested_rule": se in questo scambio l\'utente ha preso una nuova decisione o regola stabile su di sé ' +
@@ -425,15 +609,17 @@ export function retrievalQuery(question, history = []) {
  * @param {(text:string) => Promise<{values:number[], source:string}|null>} args.deps.embed
  * @param {(q:{embedding:number[]|null, source:string|null, text:string, limit:number}) => Promise<Array>} args.deps.searchChunks
  * @param {() => Promise<Array>} args.deps.getFacts
+ * @param {() => Promise<{nodes:Array, edges:Array}>} [args.deps.getGraph]
  * @param {(permissions:object) => Promise<object>} args.deps.getLiveData
- * @param {(p:{system:string, parts:Array, json:boolean, temperature:number}) => Promise<{data:any, model?:string, provider?:string}>} args.deps.generate
+ * @param {(p:{system:string, parts:Array, json:boolean, temperature:number}) => Promise<{data:any, model?:string, provider?:string, usage?:object|null}>} args.deps.generate
  */
 export async function askRag({ question, history = [], domain = null, deps, today = todayIn() }) {
   const q = String(question || '').trim();
   if (!q) throw new Error('Scrivi una domanda.');
 
   const profile = normalizeProfile(await deps.getProfile());
-  const dom = domain && RAG_DOMAINS[domain] ? domain : detectDomain(q);
+  const perms = profile.live_data_permissions;
+  const dom = domain && CANONICAL_DOMAINS[domain] ? domain : detectDomain(q);
   const searchText = retrievalQuery(q, history);
 
   let emb = null;
@@ -444,11 +630,24 @@ export async function askRag({ question, history = [], domain = null, deps, toda
     embeddingError = err?.message || String(err); // si prosegue con le sole parole esatte
   }
 
-  const chunks = await deps.searchChunks({ embedding: emb?.values || null, source: emb?.source || null, text: searchText, limit: 8 });
-  const facts = selectRelevantFacts(await deps.getFacts(), searchText);
-  const live = buildLiveSections(await deps.getLiveData(profile.live_data_permissions), profile.live_data_permissions, { today });
+  const [rawChunks, rawFacts, rawGraph, rawLive] = await Promise.all([
+    deps.searchChunks({ embedding: emb?.values || null, source: emb?.source || null, text: searchText, limit: 12 }),
+    deps.getFacts(),
+    typeof deps.getGraph === 'function' ? deps.getGraph() : Promise.resolve({ nodes: [], edges: [] }),
+    deps.getLiveData(perms),
+  ]);
 
-  const { system, index } = buildRagPrompt({ profile, domain: dom, chunks, facts, live, today });
+  const chunks = filterMemoriesByPrivacy(rawChunks, perms).slice(0, 8);
+  const graphTraversal = traverseKnowledgeGraph(rawGraph, searchText, { maxHops: 2, limit: 15 });
+  const graph = graphTraversal.connections;
+  const facts = selectRelevantFacts(
+    filterFactsByPrivacy(rawFacts, perms),
+    searchText,
+    { extraTerms: graphTraversal.reachedLabels },
+  );
+  const live = buildLiveSections(rawLive, perms, { today });
+
+  const { system, index } = buildRagPrompt({ profile, domain: dom, chunks, facts, graph, live, today });
   const res = await deps.generate({ system, parts: [{ text: buildUserTurn(q, history) }], json: true, temperature: 0.3, maxTokens: 3000, budgetMs: 45000 });
 
   const data = res?.data && typeof res.data === 'object' ? res.data : { answer: String(res?.data || '') };
@@ -470,7 +669,15 @@ export async function askRag({ question, history = [], domain = null, deps, toda
     suggestedRule,
     model: res?.model || null,
     provider: res?.provider || null,
-    context: { chunks: chunks.length, facts: facts.length, live: live.map(l => l.kind), embeddingSource: emb?.source || null, embeddingError },
+    usage: res?.usage ?? null,
+    context: {
+      chunks: chunks.length,
+      facts: facts.length,
+      graph: graph.length,
+      live: live.map(l => l.kind),
+      embeddingSource: emb?.source || null,
+      embeddingError,
+    },
   };
 }
 

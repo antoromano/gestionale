@@ -2190,6 +2190,12 @@ export const CLOUD_SCHEMA = {
    "d": true,
    "g": false
   },
+  "identity_context": {
+   "t": "text",
+   "n": false,
+   "d": true,
+   "g": false
+  },
   "global_instructions": {
    "t": "text",
    "n": false,

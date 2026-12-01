@@ -2004,3 +2004,97 @@ body.is-mobile-ui :focus-visible {
     transition: opacity 160ms ease !important;
   }
 }
+
+/* ---------- AI Observability, Tier Selector, Feedback & Prompt Versioning ---------- */
+body.is-mobile-ui .m-tier-bar {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+body.is-mobile-ui .m-tier-chip {
+  flex: 1 1 0;
+  min-height: 34px;
+  border-radius: 999px;
+  border: 1px solid var(--m-border);
+  background: var(--m-surface);
+  color: var(--m-text-sec);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+body.is-mobile-ui .m-tier-chip[aria-pressed="true"] {
+  background: var(--m-text);
+  color: #FFFFFF;
+  border-color: var(--m-text);
+}
+
+body.is-mobile-ui .m-bubble-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+body.is-mobile-ui .m-trace-meta {
+  font-size: 11.5px;
+  color: var(--m-text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+body.is-mobile-ui .m-fb-group {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+body.is-mobile-ui .m-fb-btn {
+  min-width: 36px;
+  min-height: 32px;
+  border-radius: 999px;
+  border: 1px solid var(--m-border);
+  background: var(--m-surface);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+body.is-mobile-ui .m-fb-btn[aria-pressed="true"] {
+  border-color: var(--m-accent);
+  background: rgba(37, 99, 235, 0.12);
+}
+
+body.is-mobile-ui .m-collapse {
+  border: 1px solid var(--m-border);
+  border-radius: 12px;
+  background: var(--m-surface);
+  padding: 10px 12px;
+}
+
+body.is-mobile-ui .m-collapse summary {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--m-text);
+  cursor: pointer;
+}
+
+body.is-mobile-ui .m-collapse-body {
+  padding-top: 10px;
+}
+
+body.is-mobile-ui .m-code-box {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--m-surface-tint);
+  border: 1px solid var(--m-border);
+  border-radius: 10px;
+  padding: 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--m-text);
+}

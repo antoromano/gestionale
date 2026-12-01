@@ -9,6 +9,9 @@
 //             3) dati vivi del gestionale, SOLO quelli che gli interruttori privacy consentono
 // Due livelli di istruzioni: regole generali + regole dell'ambito della domanda. Nessun addestramento del modello.
 
+import { routeAiRequest } from './ai-router.js';
+import { createTraceTimer, hashPrompt, estimateCostEur } from './ai-trace.js';
+
 export const CANONICAL_DOMAINS = {
   work: { label: 'Lavoro & Progetti', icon: '💼', badge: 'badge-blue' },
   client: { label: 'Clienti & Relazioni', icon: '🤝', badge: 'badge-green' },
@@ -72,7 +75,11 @@ export function normalizeProfile(profile = null) {
   for (const [k, v] of Object.entries(rules)) {
     if (!(k in domainRules) && typeof v === 'string') domainRules[k] = v.trim();
   }
+  const rawIdentity = typeof p.identity_context === 'string'
+    ? p.identity_context
+    : (typeof p.extra?.identity_context === 'string' ? p.extra.identity_context : '');
   return {
+    identity_context: rawIdentity.trim(),
     global_instructions: typeof p.global_instructions === 'string' && p.global_instructions.trim()
       ? p.global_instructions.trim()
       : DEFAULT_GLOBAL_INSTRUCTIONS,
@@ -511,6 +518,10 @@ export function buildRagPrompt({ profile, domain, chunks = [], facts = [], graph
     `- Oggi è ${today}.`,
   );
 
+  if (p.identity_context) {
+    parts.push(`## Identità e Contesto Aziendale\n${p.identity_context}`);
+  }
+
   parts.push(`## Come rispondere (regole generali)\n${p.global_instructions}`);
 
   const rule = p.domain_rules[domain];
@@ -614,10 +625,20 @@ export function retrievalQuery(question, history = []) {
  * @param {(permissions:object) => Promise<object>} args.deps.getLiveData
  * @param {(p:{system:string, parts:Array, json:boolean, temperature:number}) => Promise<{data:any, model?:string, provider?:string, usage?:object|null}>} args.deps.generate
  */
-export async function askRag({ question, history = [], domain = null, deps, today = todayIn() }) {
+export async function askRag({
+  question,
+  history = [],
+  domain = null,
+  deps,
+  today = todayIn(),
+  tierOverride = null,
+  routingConfig = null,
+  task = 'rag_chat',
+}) {
   const q = String(question || '').trim();
   if (!q) throw new Error('Scrivi una domanda.');
 
+  const timer = createTraceTimer();
   const profile = normalizeProfile(await deps.getProfile());
   const perms = profile.live_data_permissions;
   const dom = domain && CANONICAL_DOMAINS[domain] ? domain : detectDomain(q);
@@ -625,18 +646,20 @@ export async function askRag({ question, history = [], domain = null, deps, toda
 
   let emb = null;
   let embeddingError = null;
-  try {
-    emb = await deps.embed(searchText);
-  } catch (err) {
-    embeddingError = err?.message || String(err); // si prosegue con le sole parole esatte
-  }
+  await timer.measure('embed', async () => {
+    try {
+      emb = await deps.embed(searchText);
+    } catch (err) {
+      embeddingError = err?.message || String(err); // si prosegue con le sole parole esatte
+    }
+  });
 
-  const [rawChunks, rawFacts, rawGraph, rawLive] = await Promise.all([
+  const [rawChunks, rawFacts, rawGraph, rawLive] = await timer.measure('retrieval', () => Promise.all([
     deps.searchChunks({ embedding: emb?.values || null, source: emb?.source || null, text: searchText, limit: 12 }),
     deps.getFacts(),
     typeof deps.getGraph === 'function' ? deps.getGraph() : Promise.resolve({ nodes: [], edges: [] }),
     deps.getLiveData(perms),
-  ]);
+  ]));
 
   const chunks = filterMemoriesByPrivacy(rawChunks, perms).slice(0, 8);
   const graphTraversal = traverseKnowledgeGraph(rawGraph, searchText, { maxHops: 2, limit: 15 });
@@ -648,12 +671,92 @@ export async function askRag({ question, history = [], domain = null, deps, toda
   );
   const live = buildLiveSections(rawLive, perms, { today });
 
+  const route = routeAiRequest({
+    task,
+    question: q,
+    domain: dom,
+    chunkCount: chunks.length,
+    factCount: facts.length,
+    manualTier: tierOverride,
+    routingConfig,
+  });
+
+  const retrievedContext = {
+    chunks: chunks.map(c => ({
+      id: c.id,
+      title: c.document_title || c.title || '',
+      source_type: c.source_type || 'manual',
+      score: c.score ?? null,
+      similarity: c.similarity ?? null,
+      lexical_rank: c.lexical_rank ?? null,
+    })),
+    factIds: facts.map(f => f.id).filter(Boolean),
+    facts: facts.map(f => ({ id: f.id, subject: f.subject, fact_key: f.fact_key, fact_value: f.fact_value })),
+    graphEdges: graph.map(g => ({
+      id: g.id || null,
+      hop: g.hop || 1,
+      source: g.source_label,
+      relation: g.relation_type,
+      target: g.target_label,
+    })),
+    liveSections: live.map(l => l.kind),
+    embeddingSource: emb?.source || null,
+    embeddingError,
+  };
+
   const { system, index } = buildRagPrompt({ profile, domain: dom, chunks, facts, graph, live, today });
-  const res = await deps.generate({ system, parts: [{ text: buildUserTurn(q, history) }], json: true, temperature: 0.3, maxTokens: 3000, budgetMs: 45000 });
+  const promptHash = hashPrompt(system);
+
+  let res;
+  try {
+    res = await timer.measure('llm', () => deps.generate({
+      system,
+      parts: [{ text: buildUserTurn(q, history) }],
+      json: true,
+      temperature: 0.3,
+      maxTokens: 3000,
+      budgetMs: 45000,
+      tier: route.tier,
+      providerOrder: route.providerOrder,
+      modelOverrides: route.modelOverrides,
+    }));
+  } catch (err) {
+    const snap = timer.snapshot();
+    err.traceMeta = {
+      domain: dom,
+      routerTier: route.tier,
+      routerReason: route.reason,
+      systemPrompt: system,
+      promptHash,
+      retrievedContext,
+      latencyMs: snap.latencyMs,
+      breakdownMs: snap.breakdownMs,
+    };
+    throw err;
+  }
 
   const data = res?.data && typeof res.data === 'object' ? res.data : { answer: String(res?.data || '') };
   const answer = String(data.answer || '').trim();
-  if (!answer) throw new Error('L\'IA ha risposto senza testo. Riprova.');
+  if (!answer) {
+    const emptyErr = new Error('L\'IA ha risposto senza testo. Riprova.');
+    const snap = timer.snapshot();
+    emptyErr.traceMeta = {
+      domain: dom,
+      routerTier: route.tier,
+      routerReason: route.reason,
+      provider: res?.provider || null,
+      model: res?.model || null,
+      fallbackReason: res?.fallbackReason || null,
+      usage: res?.usage ?? null,
+      systemPrompt: system,
+      promptHash,
+      retrievedContext,
+      rawOutput: data,
+      latencyMs: snap.latencyMs,
+      breakdownMs: snap.breakdownMs,
+    };
+    throw emptyErr;
+  }
 
   const used = Array.isArray(data.used_sources) ? data.used_sources.map(s => String(s).replace(/[[\]\s]/g, '')) : [];
   const sources = [...new Set(used)].map(id => index[id]).filter(Boolean);
@@ -663,6 +766,15 @@ export async function askRag({ question, history = [], domain = null, deps, toda
     ? { subject: String(sr.subject || 'Io'), fact_key: String(sr.fact_key), fact_value: String(sr.fact_value), category: String(sr.category || 'rule') }
     : null;
 
+  const snap = timer.snapshot();
+  const usage = res?.usage ?? null;
+  const estimatedCostEur = estimateCostEur({
+    provider: res?.provider || null,
+    model: res?.model || null,
+    inputTokens: usage?.inputTokens ?? null,
+    outputTokens: usage?.outputTokens ?? null,
+  });
+
   return {
     answer,
     sources,
@@ -670,7 +782,17 @@ export async function askRag({ question, history = [], domain = null, deps, toda
     suggestedRule,
     model: res?.model || null,
     provider: res?.provider || null,
-    usage: res?.usage ?? null,
+    fallbackReason: res?.fallbackReason || null,
+    usage,
+    estimatedCostEur,
+    latencyMs: snap.latencyMs,
+    breakdownMs: snap.breakdownMs,
+    routerTier: route.tier,
+    routerReason: route.reason,
+    systemPrompt: system,
+    promptHash,
+    retrievedContext,
+    rawOutput: data,
     context: {
       chunks: chunks.length,
       facts: facts.length,

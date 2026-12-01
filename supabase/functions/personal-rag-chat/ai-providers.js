@@ -65,14 +65,39 @@ async function anthropicRequest(fetchFn, path, apiKey, init = {}, timeoutMs = an
   }
 }
 
-/** Sceglie il modello Claude: override esplicito → il più recente "haiku" (veloce ed economico) → il più recente in assoluto. */
-export function pickAnthropicModel(models, override = '') {
+/** Restituisce la lista filtrata dei modelli Claude usabili in chat (per `Verifica IA` e Impostazioni). */
+export function listUsableAnthropicModels(models = []) {
+  const byNewest = (a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')) || String(b.id || '').localeCompare(String(a.id || ''));
+  const chat = [...models]
+    .filter(m => /^claude-/i.test(String(m?.id || m?.name || '')))
+    .sort(byNewest)
+    .map(m => String(m.id || m.name));
+  return { chat: [...new Set(chat)], embedding: [] };
+}
+
+/**
+ * Sceglie il modello Claude in base a override o fascia (`fast` / `balanced` / `strong`):
+ * - default / `fast`: il più recente "haiku" (veloce ed economico)
+ * - `balanced`: il più recente "sonnet" se presente, altrimenti "haiku"
+ * - `strong`: il più recente "opus" o "sonnet" (di punta), altrimenti il più recente disponibile
+ */
+export function pickAnthropicModel(models, override = '', { tier = null } = {}) {
   const ids = models.map(m => String(m.id || m.name || ''));
   if (override) {
     if (!ids.includes(override)) throw new GeminiError('model_unavailable', `Il modello Claude impostato "${override}" non è disponibile.`);
     return override;
   }
   const byNewest = (a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')) || String(b.id).localeCompare(String(a.id));
+
+  if (tier === 'strong') {
+    const strong = models.filter(m => /opus|sonnet/i.test(String(m.id || ''))).sort(byNewest);
+    if (strong.length) return String(strong[0].id);
+  }
+  if (tier === 'balanced') {
+    const sonnet = models.filter(m => /sonnet/i.test(String(m.id || ''))).sort(byNewest);
+    if (sonnet.length) return String(sonnet[0].id);
+  }
+
   const haiku = models.filter(m => /haiku/i.test(String(m.id || ''))).sort(byNewest);
   if (haiku.length) return String(haiku[0].id);
   const any = [...models].sort(byNewest);
@@ -80,14 +105,24 @@ export function pickAnthropicModel(models, override = '') {
   throw new GeminiError('model_unavailable', 'Nessun modello Claude disponibile per questa chiave.');
 }
 
-export async function resolveAnthropicModel(apiKey, { fetchFn = fetch, env = {}, force = false } = {}) {
+async function anthropicModelsList(apiKey, { fetchFn = fetch, force = false } = {}) {
   const cacheKey = `${apiKey.slice(0, 8)}…${apiKey.slice(-4)}`;
   const hit = anthropicModelCache.get(cacheKey);
   if (!force && hit && Date.now() - hit.at < ANTHROPIC_CACHE_MS) return hit.value;
   const data = await anthropicRequest(fetchFn, '/models?limit=100', apiKey, { method: 'GET' }, 10000);
-  const model = pickAnthropicModel(data?.data || [], env.ANTHROPIC_MODEL || '');
-  anthropicModelCache.set(cacheKey, { at: Date.now(), value: model });
-  return model;
+  const value = data?.data || [];
+  anthropicModelCache.set(cacheKey, { at: Date.now(), value });
+  return value;
+}
+
+export async function resolveAnthropicModel(apiKey, { fetchFn = fetch, env = {}, force = false, tier = null, modelOverride = '' } = {}) {
+  const models = await anthropicModelsList(apiKey, { fetchFn, force });
+  return pickAnthropicModel(models, modelOverride || env.ANTHROPIC_MODEL || '', { tier });
+}
+
+export async function listAnthropicAvailableModels(apiKey, { fetchFn = fetch, force = false } = {}) {
+  const models = await anthropicModelsList(apiKey, { fetchFn, force });
+  return listUsableAnthropicModels(models);
 }
 
 export function clearAnthropicCache() {
@@ -129,9 +164,20 @@ export function normalizeProviderUsage(rawUsage) {
  * Genera con Claude. Per ottenere JSON valido si usa il "prefill": si fa iniziare la risposta con "{",
  * così il modello non può premettere frasi di cortesia.
  */
-export async function anthropicGenerate({ apiKey, fetchFn = fetch, env = {}, system = '', parts, temperature = 0.1, json = true, maxTokens = 2048 }) {
+export async function anthropicGenerate({
+  apiKey,
+  fetchFn = fetch,
+  env = {},
+  system = '',
+  parts,
+  temperature = 0.1,
+  json = true,
+  maxTokens = 2048,
+  tier = null,
+  modelOverride = '',
+}) {
   if (!apiKey) throw new GeminiError('no_api_key', 'Chiave API di Claude non configurata.');
-  const model = await resolveAnthropicModel(apiKey, { fetchFn, env });
+  const model = await resolveAnthropicModel(apiKey, { fetchFn, env, tier, modelOverride });
   const content = partsToAnthropic(parts);
   const messages = [{ role: 'user', content }];
   if (json) messages.push({ role: 'assistant', content: [{ type: 'text', text: '{' }] });
@@ -233,23 +279,51 @@ export async function openaiEmbed({ apiKey, fetchFn = fetch, env = {}, texts, di
 const OPENAI_NOT_CHAT = /audio|realtime|transcribe|tts|image|search|codex|instruct|embedding|moderation|whisper|dall|sora|davinci|babbage|computer|deep-research|omni-moderation/i;
 const openaiVersion = id => {
   const m = String(id).match(/gpt-(\d+(?:\.\d+)?)/);
-  return m ? parseFloat(m[1]) : 0;
+  if (m) return parseFloat(m[1]);
+  const o = String(id).match(/^o(\d+(?:\.\d+)?)/);
+  return o ? parseFloat(o[1]) : 0;
 };
 
-/** Sceglie il modello di chat: override → il più recente "mini" (veloce ed economico) → il più recente "gpt". Ignora le versioni con data. */
-export function pickOpenAIModel(models, override = '') {
+/** Restituisce la lista filtrata dei modelli OpenAI usabili per chat ed embedding (per `Verifica IA` e Impostazioni). */
+export function listUsableOpenAIModels(models = []) {
+  const ids = models.map(m => String(m?.id || '')).filter(Boolean);
+  const byNewest = (a, b) => openaiVersion(b) - openaiVersion(a) || a.localeCompare(b);
+  const chat = ids
+    .filter(id => (/^gpt-/.test(id) || /^o[134](?:-|$)/.test(id)) && !OPENAI_NOT_CHAT.test(id) && !/-\d{4}-\d{2}-\d{2}$/.test(id) && !/-\d{4}$/.test(id) && !/preview/.test(id))
+    .sort(byNewest);
+  const embedding = ids
+    .filter(id => /^text-embedding-/.test(id))
+    .sort((a, b) => b.localeCompare(a));
+  return { chat: [...new Set(chat)], embedding: [...new Set(embedding)] };
+}
+
+/**
+ * Sceglie il modello di chat OpenAI:
+ * - override esplicito → quel modello
+ * - `tier === 'strong'`: il più recente modello di punta `gpt-*` (non-mini/non-nano) oppure `o3`/`o4` di ragionamento, con fallback a mini
+ * - default / `fast` / `balanced`: il più recente "mini" (veloce ed economico) → il più recente "gpt"
+ */
+export function pickOpenAIModel(models, override = '', { tier = null } = {}) {
   const ids = models.map(m => String(m.id || '')).filter(Boolean);
   if (override) {
     if (!ids.includes(override)) throw new GeminiError('model_unavailable', `Il modello OpenAI impostato "${override}" non è disponibile.`);
     return override;
   }
-  const clean = ids.filter(id => /^gpt-/.test(id) && !OPENAI_NOT_CHAT.test(id) && !/-\d{4}-\d{2}-\d{2}$/.test(id) && !/-\d{4}$/.test(id) && !/preview/.test(id));
+  const cleanGpt = ids.filter(id => /^gpt-/.test(id) && !OPENAI_NOT_CHAT.test(id) && !/-\d{4}-\d{2}-\d{2}$/.test(id) && !/-\d{4}$/.test(id) && !/preview/.test(id));
   const byNewest = (a, b) => openaiVersion(b) - openaiVersion(a) || a.localeCompare(b);
-  const mini = clean.filter(id => /-mini$/.test(id)).sort(byNewest);
+
+  if (tier === 'strong') {
+    const flagship = cleanGpt.filter(id => !/mini|nano/i.test(id)).sort(byNewest);
+    if (flagship.length) return flagship[0];
+    const reasoning = ids.filter(id => /^o[134](?:-mini)?$/.test(id)).sort(byNewest);
+    if (reasoning.length) return reasoning[0];
+  }
+
+  const mini = cleanGpt.filter(id => /-mini$/.test(id)).sort(byNewest);
   if (mini.length) return mini[0];
-  const anyMini = clean.filter(id => /mini/.test(id)).sort(byNewest);
+  const anyMini = cleanGpt.filter(id => /mini/.test(id)).sort(byNewest);
   if (anyMini.length) return anyMini[0];
-  const any = clean.sort(byNewest);
+  const any = cleanGpt.sort(byNewest);
   if (any.length) return any[0];
   throw new GeminiError('model_unavailable', 'Nessun modello OpenAI di chat disponibile per questa chiave.');
 }
@@ -275,8 +349,12 @@ async function openaiModels(apiKey, { fetchFn = fetch, force = false } = {}) {
   return value;
 }
 
-export async function resolveOpenAIModel(apiKey, { fetchFn = fetch, env = {}, force = false } = {}) {
-  return pickOpenAIModel(await openaiModels(apiKey, { fetchFn, force }), env.OPENAI_MODEL || '');
+export async function resolveOpenAIModel(apiKey, { fetchFn = fetch, env = {}, force = false, tier = null, modelOverride = '' } = {}) {
+  return pickOpenAIModel(await openaiModels(apiKey, { fetchFn, force }), modelOverride || env.OPENAI_MODEL || '', { tier });
+}
+
+export async function listOpenAIAvailableModels(apiKey, { fetchFn = fetch, force = false } = {}) {
+  return listUsableOpenAIModels(await openaiModels(apiKey, { fetchFn, force }));
 }
 
 export function clearOpenAICache() {
@@ -322,9 +400,20 @@ export async function openaiTranscribe({ apiKey, fetchFn = fetch, env = {}, base
  * Genera con OpenAI. Parametri che alcuni modelli non accettano (temperatura, impegno di ragionamento) vengono
  * tolti automaticamente al primo rifiuto, senza dover conoscere in anticipo ogni modello.
  */
-export async function openaiGenerate({ apiKey, fetchFn = fetch, env = {}, system = '', parts, json = true, maxTokens = 2048, timeoutMs = 20000 }) {
+export async function openaiGenerate({
+  apiKey,
+  fetchFn = fetch,
+  env = {},
+  system = '',
+  parts,
+  json = true,
+  maxTokens = 2048,
+  timeoutMs = 20000,
+  tier = null,
+  modelOverride = '',
+}) {
   if (!apiKey) throw new GeminiError('no_api_key', 'Chiave API di OpenAI non configurata.');
-  const model = await resolveOpenAIModel(apiKey, { fetchFn, env });
+  const model = await resolveOpenAIModel(apiKey, { fetchFn, env, tier, modelOverride });
 
   let workingParts = parts;
   const audio = parts.filter(p => String((p?.inline_data || p?.inlineData)?.mime_type || (p?.inline_data || p?.inlineData)?.mimeType || '').startsWith('audio/'));
@@ -345,11 +434,12 @@ export async function openaiGenerate({ apiKey, fetchFn = fetch, env = {}, system
   if (system) messages.push({ role: 'system', content: system });
   messages.push({ role: 'user', content: partsToOpenAI(workingParts) });
 
-  const body = { model, messages, max_completion_tokens: maxTokens, reasoning_effort: 'minimal' };
+  const initialEffort = tier === 'strong' ? 'medium' : tier === 'balanced' ? 'low' : 'minimal';
+  const body = { model, messages, max_completion_tokens: maxTokens, reasoning_effort: initialEffort };
   if (json) body.response_format = { type: 'json_object' };
 
   let data;
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; attempt < 5; attempt++) {
     try {
       data = await openaiRequest(fetchFn, '/chat/completions', apiKey, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, timeoutMs);
       break;
@@ -377,7 +467,7 @@ export async function openaiGenerate({ apiKey, fetchFn = fetch, env = {}, system
 }
 
 // ---------------------------------------------------------------------------
-// Fornitori in fila: OpenAI → Gemini → Claude (si salta chi non ha la chiave)
+// Fornitori in fila: ordine configurabile (default OpenAI → Gemini → Claude)
 // ---------------------------------------------------------------------------
 
 const hasAudio = (parts = []) => parts.some(p => {
@@ -385,12 +475,14 @@ const hasAudio = (parts = []) => parts.some(p => {
   return inline?.data && String(inline.mime_type || inline.mimeType || '').startsWith('audio/');
 });
 
+const DEFAULT_ORDER = ['openai', 'gemini', 'anthropic'];
+
 /**
- * Prova i fornitori nell'ordine OpenAI, Gemini, Claude (solo quelli con la chiave configurata). Se uno non risponde
- * entro il suo tetto di tempo o dà errore, si passa al successivo. Restituisce sempre chi ha risposto e quanto ci ha messo.
- * Se falliscono tutti, l'errore elenca il motivo di ciascuno.
+ * Prova i fornitori nell'ordine configurato (default OpenAI → Gemini → Claude, solo quelli con la chiave presente).
+ * Se uno non risponde entro il suo tetto di tempo o dà errore, si passa automaticamente al successivo.
+ * Restituisce sempre chi ha risposto, il modello usato, i token e l'eventuale motivo di fallback.
  *
- * @returns {Promise<{data:any, model:string, provider:'openai'|'gemini'|'anthropic', ms:number, fallbackReason:string|null}>}
+ * @returns {Promise<{data:any, model:string, provider:'openai'|'gemini'|'anthropic', usage:object|null, ms:number, fallbackReason:string|null}>}
  */
 export async function generateStructured({
   system = '',
@@ -404,15 +496,30 @@ export async function generateStructured({
   anthropicKey = '',
   budgetMs = null,
   maxTokens = 2048,
+  tier = null,
+  providerOrder = null,
+  modelOverrides = null,
+  openaiModel = '',
+  geminiModel = '',
+  anthropicModel = '',
 }) {
   const started = Date.now();
-  const order = [];
-  if (openaiKey) order.push('openai');
-  if (geminiKey) order.push('gemini');
-  if (anthropicKey) order.push('anthropic');
+  const keysByProvider = { openai: openaiKey, gemini: geminiKey, anthropic: anthropicKey };
+  const requestedOrder = Array.isArray(providerOrder) && providerOrder.length > 0
+    ? [...new Set([...providerOrder.map(p => String(p || '').toLowerCase()), ...DEFAULT_ORDER])].filter(p => DEFAULT_ORDER.includes(p))
+    : DEFAULT_ORDER;
+
+  const order = requestedOrder.filter(p => Boolean(keysByProvider[p]));
   if (!order.length) {
     throw new GeminiError('not_configured', 'Nessuna IA configurata: servono OPENAI_API_KEY, GEMINI_API_KEY o ANTHROPIC_API_KEY sul server.');
   }
+
+  const effectiveTier = tier || 'fast';
+  const overrides = {
+    openai: openaiModel || modelOverrides?.openai || '',
+    gemini: geminiModel || modelOverrides?.gemini || '',
+    anthropic: anthropicModel || modelOverrides?.anthropic || '',
+  };
 
   const failures = [];
   let lastErr = null;
@@ -423,13 +530,48 @@ export async function generateStructured({
     try {
       let res;
       if (provider === 'openai') {
-        res = await openaiGenerate({ apiKey: openaiKey, fetchFn, env, system, parts, json, maxTokens, timeoutMs: isLast ? Math.max(25000, budgetMs || 0) : (budgetMs ?? openaiBudgetMs) });
+        const defaultBudget = effectiveTier === 'strong' ? Math.max(openaiBudgetMs, 25000) : openaiBudgetMs;
+        res = await openaiGenerate({
+          apiKey: openaiKey,
+          fetchFn,
+          env,
+          system,
+          parts,
+          json,
+          maxTokens,
+          tier: effectiveTier,
+          modelOverride: overrides.openai,
+          timeoutMs: isLast ? Math.max(30000, budgetMs || 0) : (budgetMs ?? defaultBudget),
+        });
       } else if (provider === 'gemini') {
-        // Con altri fornitori pronti si fa un solo tentativo breve; se è l'ultimo si insiste come al solito.
-        res = await geminiGenerate({ apiKey: geminiKey, fetchFn, env, system, parts, temperature, json, timeoutMs: isLast ? null : (budgetMs ?? geminiBudgetMs), fast: true });
+        const defaultBudget = effectiveTier === 'strong' ? Math.max(geminiBudgetMs, 20000) : geminiBudgetMs;
+        res = await geminiGenerate({
+          apiKey: geminiKey,
+          fetchFn,
+          env,
+          system,
+          parts,
+          temperature,
+          json,
+          tier: effectiveTier,
+          fast: effectiveTier === 'fast',
+          modelOverride: overrides.gemini,
+          timeoutMs: isLast ? null : (budgetMs ?? defaultBudget),
+        });
       } else {
         if (hasAudio(parts)) throw new GeminiError('media_unsupported', 'Claude non accetta note vocali.');
-        res = await anthropicGenerate({ apiKey: anthropicKey, fetchFn, env, system, parts, temperature, json, maxTokens });
+        res = await anthropicGenerate({
+          apiKey: anthropicKey,
+          fetchFn,
+          env,
+          system,
+          parts,
+          temperature,
+          json,
+          maxTokens,
+          tier: effectiveTier,
+          modelOverride: overrides.anthropic,
+        });
       }
       return {
         ...res,

@@ -12,8 +12,10 @@
 
 import { parseWorkoutNotation, DEFAULT_BODY_COLUMNS } from './body-parser.js';
 import { generateStructured } from './ai-providers.js';
-import { askPersonalRagServer } from './rag-server.js';
+import { askPersonalRagServer, loadUserRoutingConfig } from './rag-server.js';
 import { formatAnswerText, normalizeProfile, detectDomain, CANONICAL_DOMAINS } from './rag-core.js';
+import { routeAiRequest } from './ai-router.js';
+import { recordTrace, estimateCostEur, hashPrompt } from './ai-trace.js';
 
 const ok = (body = { ok: true }) => ({ status: 200, body });
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -260,7 +262,8 @@ Regole: importi SEMPRE positivi (il segno lo dà "type"); più pasti nello stess
 usa "brain_note" solo per conoscenza da ricordare (ricette, fatti su clienti, regole), non per azioni operative.`;
 
 async function loadOwnerProfileContext(deps, owner, notes = []) {
-  if (!owner || !deps?.supabase) return '';
+  if (!owner || !deps?.supabase) return { text: '', domain: 'personal' };
+  const dom = detectDomain(notes.join('\n'));
   try {
     const res = await deps.supabase
       .from('brain_assistant_profiles')
@@ -269,17 +272,19 @@ async function loadOwnerProfileContext(deps, owner, notes = []) {
       .order('updated_at', { ascending: false })
       .limit(1);
     const raw = res?.data?.[0];
-    if (!raw) return '';
+    if (!raw) return { text: '', domain: dom };
     const flat = { ...(raw.extra && typeof raw.extra === 'object' ? raw.extra : {}), ...raw };
     const profile = normalizeProfile(flat);
-    const dom = detectDomain(notes.join('\n'));
     const blocks = [];
+    if (profile.identity_context) {
+      blocks.push(`## Identità e Contesto Aziendale\n${profile.identity_context}`);
+    }
     if (profile.global_instructions) {
-      blocks.push(`Istruzioni personali dell'utente:\n${profile.global_instructions}`);
+      blocks.push(`## Come rispondere (regole generali)\n${profile.global_instructions}`);
     }
     const domRule = profile.domain_rules?.[dom];
     if (domRule) {
-      blocks.push(`Regole per l'ambito «${CANONICAL_DOMAINS[dom]?.label || dom}»:\n${domRule}`);
+      blocks.push(`## Regole per l'ambito «${CANONICAL_DOMAINS[dom]?.label || dom}»\n${domRule}`);
     }
     if (profile.live_data_permissions?.clients === true) {
       const cRes = await deps.supabase.from('clients').select('company_name, first_name, last_name').eq('user_id', owner).limit(50);
@@ -290,26 +295,94 @@ async function loadOwnerProfileContext(deps, owner, notes = []) {
         blocks.push(`Clienti registrati (consentiti dal profilo privacy): ${names.join(', ')}`);
       }
     }
-    return blocks.length > 0 ? `\n\n${blocks.join('\n\n')}` : '';
+    return { text: blocks.length > 0 ? `\n\n${blocks.join('\n\n')}` : '', domain: dom };
   } catch {
-    return '';
+    return { text: '', domain: dom };
   }
 }
 
 async function extractWithAi(deps, notes, date, media = [], owner = null) {
-  const profileExtra = await loadOwnerProfileContext(deps, owner, notes);
-  const parts = [{ text: `Data odierna: ${date}\n\nAPPUNTI:\n${notes.map((n, i) => `[${i + 1}] ${n}`).join('\n')}` }, ...media];
-  const res = await generateStructured({
-    openaiKey: deps.env.OPENAI_API_KEY || '',
-    geminiKey: deps.env.GEMINI_API_KEY || '',
-    anthropicKey: deps.env.ANTHROPIC_API_KEY || '',
-    fetchFn: deps.fetch,
-    env: deps.env,
-    system: `${EXTRACTION_PROMPT}${profileExtra}`,
-    parts,
-    temperature: 0.05,
+  const startedAt = Date.now();
+  const [profileCtx, routingConfig] = await Promise.all([
+    loadOwnerProfileContext(deps, owner, notes),
+    loadUserRoutingConfig(deps?.supabase, owner),
+  ]);
+  const joinedNotes = notes.join('\n');
+  const route = routeAiRequest({
+    task: 'telegram_extract',
+    question: joinedNotes,
+    domain: profileCtx.domain,
+    routingConfig,
   });
-  return { extraction: res.data, model: res.model, provider: res.provider, ms: res.ms, usage: res.usage ?? null };
+  const systemPrompt = `${EXTRACTION_PROMPT}${profileCtx.text}`;
+  const promptHash = hashPrompt(systemPrompt);
+  const parts = [{ text: `Data odierna: ${date}\n\nAPPUNTI:\n${notes.map((n, i) => `[${i + 1}] ${n}`).join('\n')}` }, ...media];
+
+  try {
+    const res = await generateStructured({
+      openaiKey: deps.env.OPENAI_API_KEY || '',
+      geminiKey: deps.env.GEMINI_API_KEY || '',
+      anthropicKey: deps.env.ANTHROPIC_API_KEY || '',
+      fetchFn: deps.fetch,
+      env: deps.env,
+      system: systemPrompt,
+      parts,
+      temperature: 0.05,
+      tier: route.tier,
+      providerOrder: route.providerOrder,
+      modelOverrides: route.modelOverrides,
+    });
+
+    await recordTrace({
+      source: 'telegram',
+      domain: profileCtx.domain,
+      router_tier: route.tier,
+      router_reason: route.reason,
+      provider: res.provider,
+      model: res.model,
+      fallback_reason: res.fallbackReason,
+      user_input: joinedNotes,
+      system_prompt: systemPrompt,
+      prompt_hash: promptHash,
+      retrieved_context: { notesCount: notes.length, mediaCount: media.length },
+      raw_output: res.data,
+      usage: res.usage ?? null,
+      estimated_cost_eur: estimateCostEur({
+        provider: res.provider,
+        model: res.model,
+        inputTokens: res.usage?.inputTokens ?? null,
+        outputTokens: res.usage?.outputTokens ?? null,
+      }),
+      latency_ms: res.ms,
+      breakdown_ms: { llm: res.ms },
+      status: 'ok',
+    }, { client: deps?.supabase || null, userId: owner });
+
+    return {
+      extraction: res.data,
+      model: res.model,
+      provider: res.provider,
+      ms: res.ms,
+      usage: res.usage ?? null,
+      routerTier: route.tier,
+    };
+  } catch (err) {
+    await recordTrace({
+      source: 'telegram',
+      domain: profileCtx.domain,
+      router_tier: route.tier,
+      router_reason: route.reason,
+      user_input: joinedNotes,
+      system_prompt: systemPrompt,
+      prompt_hash: promptHash,
+      retrieved_context: { notesCount: notes.length, mediaCount: media.length },
+      latency_ms: Date.now() - startedAt,
+      status: 'error',
+      error_code: err?.code || 'unavailable',
+      error_message: err?.message || String(err),
+    }, { client: deps?.supabase || null, userId: owner });
+    throw err;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -399,7 +472,7 @@ async function handleCommand(deps, tg, owner, chatId, cmd, date) {
     }
     await tg.typing(chatId);
     try {
-      const result = await askPersonalRagServer({ client: supabase, userId: owner, env: deps.env, fetchFn: deps.fetch, question: cmd.args, today: date });
+      const result = await askPersonalRagServer({ client: supabase, userId: owner, env: deps.env, fetchFn: deps.fetch, question: cmd.args, today: date, traceSource: 'telegram' });
       for (const piece of splitForTelegram(esc(formatAnswerText(result)))) await tg.send(chatId, piece);
     } catch (err) {
       const why = err.code === 'not_configured' || err.code === 'no_api_key' ? 'Nessuna chiave IA è configurata sul server.' : err.message;

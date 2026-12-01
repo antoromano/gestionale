@@ -5,11 +5,12 @@
 // - Coach: Avvocato del Diavolo, Elabora Coda Appunti e Input Multimodale (voce/foto)
 
 import { store } from '../../services/store.js';
-import { askPersonalRag, saveRuleFromChat } from '../../services/personal-rag.js';
+import { askPersonalRag, saveRuleFromChat, sendAiResponseFeedback } from '../../services/personal-rag.js';
 import { getAssistantProfile } from '../../services/assistant-profile.js';
 import { processAiPrompt, processNoteQueueBatch, applyAiResultToStore, undoAiResult } from '../../services/ai.js';
 import { getMemoryById } from '../../services/brain-docs.js';
 import { LIVE_SOURCES } from '../../services/rag-core.js';
+import { AI_TIERS } from '../../services/ai-router.js';
 import { showToast, showToastWithAction } from '../../utils/toast.js';
 import {
   header, mi, esc, todayIso, dayOf, timeOf, greeting, longDate, relativeDay, eur, num,
@@ -18,7 +19,7 @@ import {
 import { todayTodos, trainingStatus, upcomingAppointments } from './m-home.js';
 import { describeApplied, runAiCapture, openMobileAssistantProfileSheet } from '../forms.js';
 
-const chat = { messages: [], busy: false, draft: '' };
+const chat = { messages: [], tierOverride: 'auto', busy: false, draft: '' };
 let activeTab = 'briefing';
 
 // ---------------------------------------------------------------------------
@@ -140,6 +141,14 @@ function renderChat() {
       ${chat.busy ? '<div class="m-bubble-row assistant"><div class="m-bubble assistant pending">Consulto il tuo archivio…</div></div>' : ''}
     </div>
 
+    <div class="m-tier-bar" role="group" aria-label="Fascia modello IA">
+      ${[
+        { id: 'auto', label: 'Auto' },
+        { id: 'fast', label: 'Economico' },
+        { id: 'strong', label: 'Potente' },
+      ].map(t => `<button type="button" class="m-tier-chip" data-chat-tier="${t.id}" aria-pressed="${chat.tierOverride === t.id}">${t.label}</button>`).join('')}
+    </div>
+
     <div class="m-chat-input">
       <textarea id="chat-input" class="m-textarea" rows="1" maxlength="4000" placeholder="Scrivi una domanda…" aria-label="Domanda per l'archivio" ${chat.busy ? 'disabled' : ''}>${esc(chat.draft)}</textarea>
       <button type="button" class="m-send" id="chat-send" aria-label="Invia domanda" ${chat.busy ? 'disabled' : ''}>${mi('send', 19)}</button>
@@ -162,6 +171,8 @@ function renderBubble(m, i) {
       </div>`;
   }
   const sources = m.sources || [];
+  const tierLabel = m.routerTier ? (AI_TIERS[m.routerTier]?.shortLabel || m.routerTier) : '';
+  const modelMeta = [tierLabel, [m.provider, m.model].filter(Boolean).join('/')].filter(Boolean).join(' · ');
   return `
     <div class="m-bubble-row assistant">
       <div class="m-bubble assistant">${esc(m.content)}</div>
@@ -170,7 +181,15 @@ function renderBubble(m, i) {
           ? sources.map((s, k) => `<button type="button" class="m-source" data-src="${i}:${k}">${mi('doc', 14)}<span>${esc(s.label)}</span></button>`).join('')
           : '<span class="m-small">Nessuna fonte citata dall\'archivio.</span>'}
       </div>
-      <button type="button" class="m-link" data-rule="${i}">+ Salva regola${m.suggestedRule ? ' (proposta pronta)' : ''}</button>
+      <div class="m-bubble-meta">
+        <button type="button" class="m-link" data-rule="${i}">+ Salva regola${m.suggestedRule ? ' (proposta pronta)' : ''}</button>
+        ${modelMeta ? `<span class="m-trace-meta">${esc(modelMeta)}</span>` : ''}
+        ${m.traceId ? `
+          <span class="m-fb-group" role="group" aria-label="Valuta risposta">
+            <button type="button" class="m-fb-btn" data-mfb="${i}:1" aria-pressed="${m.feedback === 1}" aria-label="Risposta utile">👍</button>
+            <button type="button" class="m-fb-btn" data-mfb="${i}:-1" aria-pressed="${m.feedback === -1}" aria-label="Risposta da migliorare">👎</button>
+          </span>` : ''}
+      </div>
     </div>`;
 }
 
@@ -256,13 +275,22 @@ async function sendQuestion(text, rerender) {
   chat.draft = '';
   rerender();
   try {
-    const res = await askPersonalRag({ question, history });
+    const res = await askPersonalRag({
+      question,
+      history,
+      tierOverride: chat.tierOverride === 'auto' ? null : chat.tierOverride,
+    });
     chat.messages.push({
       role: 'assistant',
       content: res.answer,
       sources: res.sources,
       domain: res.domain,
       suggestedRule: res.suggestedRule,
+      provider: res.provider,
+      model: res.model,
+      traceId: res.traceId || null,
+      routerTier: res.routerTier || null,
+      feedback: null,
     });
   } catch (err) {
     chat.messages.push({ role: 'assistant', content: '', error: err.message || String(err) });
@@ -729,6 +757,20 @@ export function render(container, ctx) {
       chat.draft = '';
       rerender();
     });
+    container.querySelectorAll('[data-chat-tier]').forEach(b => b.addEventListener('click', () => {
+      chat.tierOverride = b.dataset.chatTier || 'auto';
+      rerender();
+    }));
+    container.querySelectorAll('[data-mfb]').forEach(b => b.addEventListener('click', async () => {
+      const [idxStr, valStr] = b.dataset.mfb.split(':');
+      const m = chat.messages[Number(idxStr)];
+      const val = Number(valStr);
+      if (!m?.traceId) return;
+      const nextVal = m.feedback === val ? null : val;
+      m.feedback = nextVal;
+      rerender();
+      await sendAiResponseFeedback(m.traceId, nextVal);
+    }));
     container.querySelector('#chat-privacy').addEventListener('click', () => openMobileAssistantProfileSheet(rerender));
     container.querySelectorAll('[data-src]').forEach(b => b.addEventListener('click', () => {
       const [i, k] = b.dataset.src.split(':').map(Number);

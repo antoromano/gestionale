@@ -20,7 +20,7 @@ const POLL_MS = 60000;
 const PULL_MARGIN_MS = 3000;
 
 // Impostazioni che NON devono mai finire nel cloud (restano su questo dispositivo)
-export const LOCAL_ONLY_SETTINGS = ['gemini_api_key', 'openai_api_key', 'telegram_bot_token', 'github_token', 'supabase_url', 'supabase_anon_key'];
+export const LOCAL_ONLY_SETTINGS = ['gemini_api_key', 'openai_api_key', 'anthropic_api_key', 'telegram_bot_token', 'github_token', 'supabase_url', 'supabase_anon_key'];
 
 // Archivio personale: i "pezzi" dei documenti importati (brain_memories con document_id) e il testo originale dei
 // documenti (brain_documents.raw_content) vivono SOLO nel cloud. Sono migliaia di righe con un vettore ciascuna:

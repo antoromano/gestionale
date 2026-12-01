@@ -14,10 +14,17 @@ const CHECKS = {
   finance_transactions: { type: ['income', 'expense'], recurrence_frequency: ['monthly', 'yearly', 'weekly', 'annual'] },
   trading_items: { status: ['in_stock', 'sold', 'reserved', 'returned'] },
   ai_note_queue: { source: ['web', 'telegram'], status: ['queued', 'processed'] },
+  ai_traces: { status: ['ok', 'error'], router_tier: ['fast', 'balanced', 'strong'], user_feedback: [-1, 1] },
 };
 
-// Tabelle (oltre a quelle in CLOUD_SCHEMA) usate solo dal bot
-const EXTRA_TABLES = ['telegram_pending_actions', 'telegram_bot_subscribers', 'telegram_processed_updates'];
+// Tabelle (oltre a quelle in CLOUD_SCHEMA) non incluse in SYNCED_TABLES (bot Telegram, log trace on-demand, versioni profilo)
+const EXTRA_TABLES = [
+  'telegram_pending_actions',
+  'telegram_bot_subscribers',
+  'telegram_processed_updates',
+  'ai_traces',
+  'brain_assistant_profile_versions',
+];
 
 let uuidCounter = 0;
 const uuid = () => `00000000-0000-4000-8000-${String(++uuidCounter).padStart(12, '0')}`;

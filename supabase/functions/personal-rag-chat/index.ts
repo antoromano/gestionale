@@ -1,13 +1,12 @@
 // supabase/functions/personal-rag-chat/index.ts
 // "Chiedi a te stesso": risponde a una domanda usando SOLO l'archivio personale dell'utente collegato
-// (pezzi di documenti e vecchie chat, fatti salvati, dati vivi del gestionale consentiti dagli interruttori privacy).
+// (pezzi di documenti e vecchie chat, fatti salvati, Knowledge Graph, dati vivi del gestionale consentiti dagli interruttori privacy)
+// e registra il trace in `public.ai_traces`.
 //
-// Sicurezza: verify_jwt attivo. Il database viene letto con il token dell'utente che chiama, quindi valgono le
-// regole RLS: ognuno può interrogare solo i propri dati. Le chiavi dell'IA restano sul server.
+// Sicurezza: verify_jwt attivo + verifica utente. Il database viene letto con il token dell'utente che chiama (RLS attiva).
 //
-// POST JSON: { question, history?: [{role:'user'|'assistant', content}], domain?: 'cucina'|'work'|'body'|'tech'|'personal' }
-// Risposta:  { ok:true, answer, sources:[{id,type,label,...}], domain, suggestedRule, model, provider, context }
-// Errore:    { ok:false, error:{ code, message } } con HTTP 200 (così l'app lo legge sempre e lo mostra).
+// POST JSON: { question, history?: [{role:'user'|'assistant', content}], domain?: string, tierOverride?: 'fast'|'balanced'|'strong'|'auto'|null }
+// Risposta:  { ok:true, answer, sources:[...], domain, suggestedRule, model, provider, traceId, usage, estimatedCostEur, latencyMs, routerTier, routerReason, context }
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.8";
@@ -47,7 +46,7 @@ serve(async (req) => {
     return json({ ok: false, error: { code: "no_api_key", message: "Nessuna chiave IA configurata sul server." } });
   }
 
-  // Client con il token di chi chiama: le regole RLS limitano ogni lettura ai suoi dati
+  // Client con il token di chi chiama: le regole RLS limitano ogni lettura e la scrittura su `ai_traces` ai suoi dati
   const client = createClient(url, anonKey, {
     global: { headers: { Authorization: authorization } },
     auth: { persistSession: false, autoRefreshToken: false },
@@ -57,7 +56,17 @@ serve(async (req) => {
     const history = Array.isArray(body.history)
       ? body.history.slice(-8).map((h: any) => ({ role: h?.role === "assistant" ? "assistant" : "user", content: String(h?.content || "").slice(0, 4000) }))
       : [];
-    const result = await askPersonalRagServer({ client, env, fetchFn: fetch, question, history, domain: typeof body.domain === "string" ? body.domain : null });
+    const tierOverride = typeof body.tierOverride === "string" ? body.tierOverride : null;
+    const result = await askPersonalRagServer({
+      client,
+      env,
+      fetchFn: fetch,
+      question,
+      history,
+      domain: typeof body.domain === "string" ? body.domain : null,
+      tierOverride,
+      traceSource: "rag_chat",
+    });
     return json({ ok: true, ...result });
   } catch (err: any) {
     return json({ ok: false, error: { code: err?.code || "unavailable", message: err?.message || "Errore sconosciuto" } });

@@ -13,7 +13,9 @@ import {
 } from '../services/brain.js';
 import { reindexAllGestionaleEntities } from '../services/brain-entity-indexer.js';
 import { recalculateDocumentEmbeddings } from '../services/brain-docs.js';
+import { AI_TIERS, VALID_PROVIDERS, normalizeRoutingConfig, normalizeProviderOrder } from '../services/ai-router.js';
 import { openAssistantProfileModal } from './brain-profile.js';
+import { openAiTracesModal } from './ai-traces-modal.js';
 import { escapeHtml } from '../utils/formatters.js';
 import { getUiMode, setUiMode } from '../utils/device.js';
 import { showToast } from '../utils/toast.js';
@@ -24,8 +26,69 @@ import {
   registerTelegramWebhook,
 } from '../services/telegram.js';
 
+const PROVIDER_LABELS = {
+  openai: 'OpenAI (ChatGPT)',
+  gemini: 'Google Gemini',
+  anthropic: 'Claude (Anthropic)',
+};
+
+let lastDiagnoseSnapshot = {
+  openai: [],
+  gemini: [],
+  anthropic: [],
+  embeddingActive: null,
+};
+
+function detectCurrentEmbeddingInfo() {
+  if (lastDiagnoseSnapshot.embeddingActive?.provider) {
+    return `${PROVIDER_LABELS[lastDiagnoseSnapshot.embeddingActive.provider] || lastDiagnoseSnapshot.embeddingActive.provider} — ${lastDiagnoseSnapshot.embeddingActive.model}`;
+  }
+  const docs = store.getAll('brain_documents');
+  const mems = store.getAll('brain_memories');
+  const sources = new Set([
+    ...docs.map(d => d.embedding_source).filter(Boolean),
+    ...mems.map(m => m.embedding_source).filter(Boolean),
+  ]);
+  if (sources.has('openai')) return 'OpenAI — text-embedding-3-small (768 dim)';
+  if (sources.has('gemini')) return 'Google Gemini — gemini-embedding-001 (768 dim)';
+  if (sources.has('local')) return 'Locale deterministico (senza chiave cloud)';
+  return 'Premi «Verifica IA» per rilevare il modello di embedding attivo sul server';
+}
+
+function buildTierModelOptionsHtml(tier, prefProvider, savedModel) {
+  const autoDesc = tier === 'fast'
+    ? 'Automatico per fascia (-mini / flash-lite / haiku)'
+    : tier === 'strong'
+      ? 'Automatico per fascia (gpt flagship / gemini-pro / sonnet-opus)'
+      : 'Automatico per fascia (modello bilanciato standard)';
+
+  const groups = [];
+  const providersToInclude = VALID_PROVIDERS.includes(prefProvider) ? [prefProvider] : VALID_PROVIDERS;
+  let foundSaved = false;
+
+  for (const p of providersToInclude) {
+    const models = lastDiagnoseSnapshot[p] || [];
+    if (models.length > 0) {
+      groups.push(`<optgroup label="${escapeHtml(PROVIDER_LABELS[p])}">
+        ${models.map(m => {
+          const sel = m === savedModel ? 'selected' : '';
+          if (sel) foundSaved = true;
+          return `<option value="${escapeHtml(m)}" ${sel}>${escapeHtml(m)}</option>`;
+        }).join('')}
+      </optgroup>`);
+    }
+  }
+
+  const customSavedOpt = savedModel && !foundSaved
+    ? `<option value="${escapeHtml(savedModel)}" selected>${escapeHtml(savedModel)} (override salvato)</option>`
+    : '';
+
+  return `<option value="" ${!savedModel ? 'selected' : ''}>${escapeHtml(autoDesc)}</option>${customSavedOpt}${groups.join('')}`;
+}
+
 export function renderSettings(container, router) {
   const settings = store.getSettings();
+  const routing = normalizeRoutingConfig(settings.ai_routing);
   const tgStatus = getTelegramIntegrationStatus();
 
   const primaryVal = settings.primary_color || '#1D1D1F';
@@ -215,28 +278,95 @@ export function renderSettings(container, router) {
           </div>
 
           <div class="form-group">
-            <label class="form-label">Intelligenza artificiale</label>
+            <label class="form-label">Intelligenza artificiale & Osservabilità</label>
             <div class="muted mb-2">
-              La chiave principale è custodita sul server (Supabase). Premi il pulsante per verificare la connettività effettiva dei modelli.
+              Le chiavi principali sono custodite sul server (Supabase). Premi «Verifica IA» per controllare la connettività e popolare l'elenco dei modelli disponibili nel router qui sotto.
             </div>
-            <button type="button" id="ai-diagnose-btn" class="btn btn-secondary">Verifica IA</button>
+            <div class="cluster-sm">
+              <button type="button" id="ai-diagnose-btn" class="btn btn-secondary">Verifica IA & Scopri Modelli</button>
+              <button type="button" id="settings-open-traces-btn" class="btn btn-secondary">${icon('activity', 14)} <span>Log & Trace IA</span></button>
+            </div>
             <div id="ai-diagnose-result" class="mt-2"></div>
+
+            <div class="surface-box mt-3" id="ai-routing-config-box">
+              <div class="row-between mb-2">
+                <div>
+                  <div class="font-semibold text-base text-primary">Router Modelli & Ordine Fallback (Sincronizzato)</div>
+                  <div class="text-xs text-tertiary">Configura l'ordine di preferenza dei provider e il modello per ciascuna fascia di complessità (senza mai esporre chiavi segrete).</div>
+                </div>
+              </div>
+
+              <div class="form-row mb-3">
+                ${[0, 1, 2].map(idx => {
+                  const currentP = routing.providerOrder[idx] || VALID_PROVIDERS[idx];
+                  const roleLabel = idx === 0 ? '1° Provider principale' : idx === 1 ? '2° Prima riserva (fallback)' : '3° Seconda riserva';
+                  return `
+                    <div class="form-group flex-1 mb-0">
+                      <label class="form-label" for="ai-order-${idx}">${roleLabel}</label>
+                      <select id="ai-order-${idx}" class="form-select">
+                        ${VALID_PROVIDERS.map(p => `<option value="${p}" ${currentP === p ? 'selected' : ''}>${escapeHtml(PROVIDER_LABELS[p])}</option>`).join('')}
+                      </select>
+                    </div>`;
+                }).join('')}
+              </div>
+
+              <div class="stack-xs mb-3">
+                ${Object.values(AI_TIERS).map(meta => {
+                  const tCfg = routing.tiers[meta.id] || { preferredProvider: 'auto', model: '' };
+                  return `
+                    <div class="surface-box py-2 px-3">
+                      <div class="row-between mb-1">
+                        <span class="font-semibold text-sm text-primary">${escapeHtml(meta.badge)} · ${escapeHtml(meta.label)}</span>
+                        <span class="text-xs text-tertiary">${escapeHtml(meta.description)}</span>
+                      </div>
+                      <div class="form-row">
+                        <div class="form-group flex-1 mb-0">
+                          <label class="form-label text-xs" for="ai-tier-${meta.id}-provider">Provider preferito</label>
+                          <select id="ai-tier-${meta.id}-provider" class="form-select" data-tier-provider="${meta.id}">
+                            <option value="auto" ${tCfg.preferredProvider === 'auto' ? 'selected' : ''}>Usa ordine globale</option>
+                            ${VALID_PROVIDERS.map(p => `<option value="${p}" ${tCfg.preferredProvider === p ? 'selected' : ''}>${escapeHtml(PROVIDER_LABELS[p])}</option>`).join('')}
+                          </select>
+                        </div>
+                        <div class="form-group flex-2 mb-0">
+                          <label class="form-label text-xs" for="ai-tier-${meta.id}-select">Modello scoperto (o Automatico)</label>
+                          <select id="ai-tier-${meta.id}-select" class="form-select mono" data-tier-select="${meta.id}">
+                            ${buildTierModelOptionsHtml(meta.id, tCfg.preferredProvider, tCfg.model)}
+                          </select>
+                        </div>
+                        <div class="form-group flex-1 mb-0">
+                          <label class="form-label text-xs" for="ai-tier-${meta.id}-custom">Override manuale</label>
+                          <input type="text" id="ai-tier-${meta.id}-custom" class="form-input mono" data-tier-custom="${meta.id}" value="${escapeHtml(tCfg.model || '')}" placeholder="vuoto = auto" autocomplete="off" />
+                        </div>
+                      </div>
+                    </div>`;
+                }).join('')}
+              </div>
+
+              <div class="notice warn mb-0 text-xs" id="ai-embedding-info-box">
+                <div><strong>Modello di Embedding attivo (vettori 768 dim):</strong> <span class="mono" id="ai-embedding-active-label">${escapeHtml(detectCurrentEmbeddingInfo())}</span></div>
+                <div class="mt-1">Attenzione: i vettori calcolati da provider diversi (es. OpenAI vs Gemini) non sono confrontabili tra loro. Se cambi il provider di embedding sul server o nelle chiavi locali, apri <strong>Avanzate → Ricalcola tutto</strong> per riallineare l'intero archivio.</div>
+              </div>
+            </div>
 
             <details class="ai-options mt-3 mb-0">
               <summary>Uso una mia chiave personale (solo su questo dispositivo)</summary>
               <div class="ai-options-body-stack">
-                <div class="muted mb-2">Servono solo se la chiave sul server non è presente. Non vengono mai sincronizzate né salvate nel cloud.</div>
+                <div class="muted mb-2">Servono solo se la chiave sul server non è presente. Restano esclusivamente in questo browser e non vengono mai sincronizzate nel cloud.</div>
                 <div class="form-group">
                   <label class="form-label" for="set-openai-key">Chiave OpenAI (ChatGPT)</label>
                   <input type="password" id="set-openai-key" class="form-input mono" value="${escapeHtml(settings.openai_api_key || '')}" placeholder="sk-..." autocomplete="off" />
                 </div>
                 <div class="form-group">
-                  <label class="form-label" for="set-openai-model">Modello OpenAI con chiave personale</label>
-                  <input type="text" id="set-openai-model" class="form-input mono" value="${escapeHtml(settings.openai_chat_model || '')}" placeholder="vuoto = modello 'mini' più recente" autocomplete="off" />
+                  <label class="form-label" for="set-openai-model">Modello OpenAI predefinito con chiave personale</label>
+                  <input type="text" id="set-openai-model" class="form-input mono" value="${escapeHtml(settings.openai_chat_model || '')}" placeholder="vuoto = scelto dal router per fascia" autocomplete="off" />
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="set-gemini-key">Chiave Google Gemini</label>
+                  <input type="password" id="set-gemini-key" class="form-input mono" value="${escapeHtml(settings.gemini_api_key || '')}" placeholder="AIzaSy..." autocomplete="off" />
                 </div>
                 <div class="form-group form-group-last">
-                  <label class="form-label" for="set-gemini-key">Chiave Gemini (riserva)</label>
-                  <input type="password" id="set-gemini-key" class="form-input mono" value="${escapeHtml(settings.gemini_api_key || '')}" placeholder="AIzaSy..." autocomplete="off" />
+                  <label class="form-label" for="set-anthropic-key">Chiave Claude (Anthropic)</label>
+                  <input type="password" id="set-anthropic-key" class="form-input mono" value="${escapeHtml(settings.anthropic_api_key || '')}" placeholder="sk-ant-..." autocomplete="off" />
                 </div>
               </div>
             </details>
@@ -396,6 +526,7 @@ export function renderSettings(container, router) {
 
         <div class="cluster-sm mb-3">
           <button type="button" id="adv-profile-btn" class="btn btn-secondary">Istruzioni e privacy dell'assistente</button>
+          <button type="button" id="adv-traces-btn" class="btn btn-secondary">${icon('activity', 14)} <span>Log & Trace IA</span></button>
           <button type="button" id="adv-index-entities-btn" class="btn btn-primary" title="Indicizza semanticamente clienti, preventivi, appuntamenti e sessioni Body in brain_memories">Indicizza dati gestionale nel Second Brain</button>
           <button type="button" id="adv-sync-clients-btn" class="btn btn-secondary" title="Copia nel Second Brain i fatti e i nodi dei clienti già presenti">Aggiorna fatti clienti</button>
           <span id="adv-index-entities-status" class="muted mono"></span>
@@ -597,7 +728,23 @@ export function renderSettings(container, router) {
       quote_default_conditions: container.querySelector('#set-default-conditions').value.trim(),
       gemini_api_key: container.querySelector('#set-gemini-key').value.trim(),
       openai_api_key: container.querySelector('#set-openai-key').value.trim(),
+      anthropic_api_key: container.querySelector('#set-anthropic-key')?.value.trim() || '',
       openai_chat_model: container.querySelector('#set-openai-model').value.trim(),
+      ai_routing: normalizeRoutingConfig({
+        providerOrder: normalizeProviderOrder([
+          container.querySelector('#ai-order-0')?.value,
+          container.querySelector('#ai-order-1')?.value,
+          container.querySelector('#ai-order-2')?.value,
+        ]),
+        tiers: Object.fromEntries(
+          Object.keys(AI_TIERS).map(t => {
+            const pref = container.querySelector(`#ai-tier-${t}-provider`)?.value || 'auto';
+            const customVal = container.querySelector(`#ai-tier-${t}-custom`)?.value.trim() || '';
+            const selVal = container.querySelector(`#ai-tier-${t}-select`)?.value.trim() || '';
+            return [t, { preferredProvider: pref, model: customVal || selVal }];
+          }),
+        ),
+      }),
       dev_hourly_rate: parseFloat(container.querySelector('#set-dev-hourly-rate').value) || 50,
       supabase_url: container.querySelector('#set-supabase-url').value.trim(),
       supabase_anon_key: container.querySelector('#set-supabase-key').value.trim(),
@@ -630,6 +777,41 @@ export function renderSettings(container, router) {
     if (box) box.innerHTML = `<div class="notice ${kind}">${escapeHtml(msg)}</div>`;
   };
   container.querySelector('#adv-profile-btn')?.addEventListener('click', () => openAssistantProfileModal());
+  container.querySelector('#adv-traces-btn')?.addEventListener('click', () => openAiTracesModal());
+  container.querySelector('#settings-open-traces-btn')?.addEventListener('click', () => openAiTracesModal());
+
+  // Sincronizzazione controlli Router Modelli per fascia
+  function refreshTierSelects() {
+    for (const tier of Object.keys(AI_TIERS)) {
+      const provSel = container.querySelector(`#ai-tier-${tier}-provider`);
+      const modSel = container.querySelector(`#ai-tier-${tier}-select`);
+      const modCustom = container.querySelector(`#ai-tier-${tier}-custom`);
+      if (!provSel || !modSel || !modCustom) continue;
+      modSel.innerHTML = buildTierModelOptionsHtml(tier, provSel.value, modCustom.value.trim());
+    }
+    const embLabel = container.querySelector('#ai-embedding-active-label');
+    if (embLabel) embLabel.textContent = detectCurrentEmbeddingInfo();
+  }
+
+  for (const tier of Object.keys(AI_TIERS)) {
+    const provSel = container.querySelector(`#ai-tier-${tier}-provider`);
+    const modSel = container.querySelector(`#ai-tier-${tier}-select`);
+    const modCustom = container.querySelector(`#ai-tier-${tier}-custom`);
+    provSel?.addEventListener('change', () => {
+      if (modSel && modCustom) {
+        modSel.innerHTML = buildTierModelOptionsHtml(tier, provSel.value, modCustom.value.trim());
+      }
+    });
+    modSel?.addEventListener('change', () => {
+      if (modCustom) modCustom.value = modSel.value;
+    });
+    modCustom?.addEventListener('input', () => {
+      if (modSel) {
+        const val = modCustom.value.trim();
+        if ([...modSel.options].some(o => o.value === val)) modSel.value = val;
+      }
+    });
+  }
   container.querySelector('#adv-index-entities-btn')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     const status = container.querySelector('#adv-index-entities-status');
@@ -759,30 +941,46 @@ export function renderSettings(container, router) {
     const btn = ev.currentTarget;
     const out = container.querySelector('#ai-diagnose-result');
     btn.disabled = true;
-    out.innerHTML = '<div class="muted">Controllo in corso…</div>';
+    out.innerHTML = '<div class="muted">Controllo connettività e scoperta modelli in corso…</div>';
     try {
-      const typed = container.querySelector('#set-gemini-key')?.value.trim();
-      if (typed && typed !== store.getSettings().gemini_api_key) store.updateSettings({ gemini_api_key: typed });
+      const localUpdates = {};
+      const typedGem = container.querySelector('#set-gemini-key')?.value.trim();
+      const typedOa = container.querySelector('#set-openai-key')?.value.trim();
+      const typedAnt = container.querySelector('#set-anthropic-key')?.value.trim();
+      const cur = store.getSettings();
+      if (typedGem !== undefined && typedGem !== cur.gemini_api_key) localUpdates.gemini_api_key = typedGem;
+      if (typedOa !== undefined && typedOa !== cur.openai_api_key) localUpdates.openai_api_key = typedOa;
+      if (typedAnt !== undefined && typedAnt !== cur.anthropic_api_key) localUpdates.anthropic_api_key = typedAnt;
+      if (Object.keys(localUpdates).length > 0) store.updateSettings(localUpdates);
+
       const r = await aiDiagnose();
+      lastDiagnoseSnapshot = {
+        openai: r.openai?.availableModels?.chat || [],
+        gemini: r.gemini?.availableModels?.chat || r.availableModels?.chat || [],
+        anthropic: r.anthropic?.availableModels?.chat || [],
+        embeddingActive: r.embeddingActive || null,
+      };
+      refreshTierSelects();
+
       const esc = (t) => String(t ?? '').replace(/</g, '&lt;');
-      if (!r.ok && !r.gemini) {
+      if (!r.ok && !r.gemini && !r.openai && !r.anthropic) {
         out.innerHTML = `<div class="notice err">L'IA non funziona: ${esc(r.message || 'risposta non valida')}</div>`;
-      } else if (r.via === 'direct') {
-        out.innerHTML = `<div class="notice ok">L'IA funziona con la tua chiave personale. Modello: <strong>${esc(r.generateModel || '?')}</strong>.</div>`;
       } else {
+        const prefix = r.via === 'direct' ? 'Chiavi personali locali' : 'Server Cloud';
         const attivi = [['OpenAI', r.openai], ['Gemini', r.gemini], ['Claude', r.anthropic]].filter(([, d]) => d && d.code !== 'no_api_key');
         const righe = attivi.map(([nome, d], i) => {
           const ruolo = i === 0 ? 'principale' : 'riserva';
           if (d.ok && d.probeOk !== false) {
-            return `<div class="notice ok"><strong>${nome}</strong> (${ruolo}) attivo. Modello: <strong class="mono">${esc(d.generateModel || d.model || '?')}</strong>${d.ms ? ` — <span class="mono">${(d.ms / 1000).toFixed(1)}s</span>` : ''}.</div>`;
+            const countChat = d.availableModels?.chat?.length || 0;
+            return `<div class="notice ok"><strong>${nome}</strong> (${ruolo} · ${prefix}) attivo. Modello rapido: <strong class="mono">${esc(d.generateModel || d.model || '?')}</strong>${d.strongModel || d.generateStrongModel ? ` · potente: <strong class="mono">${esc(d.strongModel || d.generateStrongModel)}</strong>` : ''}${countChat ? ` · <span class="mono">${countChat} modelli scoperti</span>` : ''}${d.ms ? ` — <span class="mono">${(d.ms / 1000).toFixed(1)}s</span>` : ''}.</div>`;
           }
           return `<div class="notice ${i === 0 ? 'err' : 'warn'}"><strong>${nome}</strong> (${ruolo}) non disponibile: ${esc(d.message || 'errore sconosciuto')}</div>`;
         });
         const funzionanti = attivi.filter(([, d]) => d.ok && d.probeOk !== false).map(([nome]) => nome);
         let verdetto;
-        if (!attivi.length) verdetto = '<div class="notice err"><strong>In sintesi:</strong> nessuna chiave IA è configurata sul server.</div>';
+        if (!attivi.length) verdetto = '<div class="notice err"><strong>In sintesi:</strong> nessuna chiave IA è configurata.</div>';
         else if (!funzionanti.length) verdetto = '<div class="notice err"><strong>In sintesi:</strong> nessun fornitore risponde, l\'assistente non può funzionare.</div>';
-        else if (funzionanti[0] === attivi[0][0]) verdetto = `<div class="notice ok"><strong>In sintesi:</strong> l'assistente funziona con <strong>${funzionanti[0]}</strong>${funzionanti.length > 1 ? ', con fallback automatico attivo.' : '.'}</div>`;
+        else if (funzionanti[0] === attivi[0][0]) verdetto = `<div class="notice ok"><strong>In sintesi:</strong> l'assistente funziona con <strong>${funzionanti[0]}</strong>${funzionanti.length > 1 ? ', con fallback automatico attivo. Le tendine del Router Modelli qui sotto sono state popolate.' : '. Le tendine del Router Modelli qui sotto sono state popolate.'}</div>`;
         else verdetto = `<div class="notice warn"><strong>In sintesi:</strong> il principale non risponde; sta lavorando la riserva (<strong>${funzionanti[0]}</strong>).</div>`;
         out.innerHTML = righe.join('') + verdetto;
       }

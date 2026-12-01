@@ -1,8 +1,8 @@
 // src/services/personal-rag.js
 // "Chiedi a te stesso" visto dall'app. Con il cloud collegato la domanda va alla funzione sul server
-// (personal-rag-chat), che cerca nel database e chiama l'IA con le chiavi del server. Senza cloud (uso locale e
-// test) lo stesso motore (rag-core.js) gira nel browser sui dati dello store. Stesse regole in entrambi i casi:
-// tre fonti, istruzioni a strati, interruttori privacy, fonti citate.
+// (personal-rag-chat), che cerca nel database, chiama l'IA con le chiavi del server e scrive il trace in `ai_traces`.
+// Senza cloud (uso locale e test) lo stesso motore (`rag-core.js`) gira nel browser sui dati dello store e registra
+// il trace nel buffer locale (ultimi 50 trace).
 
 import { store } from './store.js';
 import { cloud } from './cloud.js';
@@ -12,6 +12,7 @@ import { generateEmbeddingDetailed, upsertFact } from './brain.js';
 import { searchChunks } from './brain-docs.js';
 import { getAssistantProfileRow } from './assistant-profile.js';
 import { askRag, todayIn } from './rag-core.js';
+import { recordTrace, submitTraceFeedback, upsertLocalTrace } from './ai-trace.js';
 
 const EDGE_TIMEOUT_MS = 110000;
 
@@ -46,12 +47,12 @@ function localDeps() {
     getFacts: async () => store.getActiveFacts(),
     getGraph: async () => store.getBrainGraph(),
     getLiveData: async (permissions) => localLiveData(permissions),
-    generate: (p) => aiGenerate(p),
+    generate: (p) => aiGenerate({ ...p, skipEdgeTrace: true }),
   };
 }
 
 async function askViaEdge(client, body) {
-  // le modifiche appena fatte (istruzioni, nuovi fatti) devono essere nel database prima che il server le legga
+  // le modifiche appena fatte (istruzioni, `ai_routing`, nuovi fatti) devono essere nel database prima che il server le legga
   if (cloud.started) await cloud.flush().catch(() => {});
   const { data, error } = await Promise.race([
     client.functions.invoke('personal-rag-chat', { body }),
@@ -78,18 +79,117 @@ async function askViaEdge(client, body) {
  * @param {string} args.question
  * @param {Array<{role:'user'|'assistant', content:string}>} [args.history] scambi precedenti della stessa conversazione
  * @param {string|null} [args.domain] ambito scelto a mano; null = dedotto dalla domanda
- * @returns {Promise<{answer:string, sources:Array, domain:string, suggestedRule:object|null, model:string|null, provider:string|null, context:object, via:'edge'|'local'}>}
+ * @param {'fast'|'balanced'|'strong'|'auto'|null} [args.tierOverride] fascia scelta prima dell'invio
+ * @returns {Promise<{answer:string, sources:Array, domain:string, suggestedRule:object|null, model:string|null, provider:string|null, traceId:string|null, usage:object|null, estimatedCostEur:number|null, latencyMs:number|null, routerTier:string|null, routerReason:string|null, context:object, via:'edge'|'local'}>}
  */
-export async function askPersonalRag({ question, history = [], domain = null }) {
+export async function askPersonalRag({ question, history = [], domain = null, tierOverride = null }) {
   const q = String(question || '').trim();
   if (!q) throw new Error('Scrivi una domanda.');
   const client = getSupabase();
   if (client) {
-    const res = await askViaEdge(client, { question: q, history, domain });
-    return { ...res, via: 'edge' };
+    const res = await askViaEdge(client, { question: q, history, domain, tierOverride });
+    if (res.traceId) {
+      upsertLocalTrace({
+        trace_id: res.traceId,
+        source: 'rag_chat',
+        domain: res.domain || domain || null,
+        router_tier: res.routerTier || null,
+        router_reason: res.routerReason || null,
+        provider: res.provider || null,
+        model: res.model || null,
+        fallback_reason: res.fallbackReason || null,
+        user_input: q,
+        input_tokens: res.usage?.inputTokens ?? null,
+        output_tokens: res.usage?.outputTokens ?? null,
+        estimated_cost_eur: res.estimatedCostEur ?? null,
+        latency_ms: res.latencyMs ?? null,
+        breakdown_ms: res.breakdownMs || {},
+        status: 'ok',
+        created_at: new Date().toISOString(),
+      });
+    }
+    return {
+      ...res,
+      traceId: res.traceId || null,
+      usage: res.usage ?? null,
+      estimatedCostEur: res.estimatedCostEur ?? null,
+      latencyMs: res.latencyMs ?? null,
+      routerTier: res.routerTier ?? null,
+      routerReason: res.routerReason ?? null,
+      via: 'edge',
+    };
   }
-  const res = await askRag({ question: q, history, domain, deps: localDeps(), today: todayIn(store.getSettings().timezone || 'Europe/Rome') });
-  return { ...res, via: 'local' };
+
+  const startedAt = Date.now();
+  const settings = store.getSettings();
+  try {
+    const res = await askRag({
+      question: q,
+      history,
+      domain,
+      deps: localDeps(),
+      today: todayIn(settings.timezone || 'Europe/Rome'),
+      tierOverride,
+      routingConfig: settings.ai_routing || null,
+      task: 'rag_chat',
+    });
+
+    const { traceId } = await recordTrace({
+      source: 'rag_chat',
+      domain: res.domain,
+      router_tier: res.routerTier,
+      router_reason: res.routerReason,
+      provider: res.provider,
+      model: res.model,
+      fallback_reason: res.fallbackReason,
+      user_input: q,
+      system_prompt: res.systemPrompt,
+      prompt_hash: res.promptHash,
+      retrieved_context: res.retrievedContext,
+      raw_output: res.rawOutput,
+      usage: res.usage,
+      estimated_cost_eur: res.estimatedCostEur,
+      latency_ms: res.latencyMs,
+      breakdown_ms: res.breakdownMs,
+      status: 'ok',
+    });
+
+    const { systemPrompt: _sp, rawOutput: _ro, retrievedContext: _rc, ...publicResult } = res;
+    return { ...publicResult, traceId, via: 'local' };
+  } catch (err) {
+    const meta = err?.traceMeta || {};
+    await recordTrace({
+      source: 'rag_chat',
+      domain: meta.domain || domain || null,
+      router_tier: meta.routerTier || null,
+      router_reason: meta.routerReason || null,
+      provider: meta.provider || null,
+      model: meta.model || null,
+      fallback_reason: meta.fallbackReason || null,
+      user_input: q,
+      system_prompt: meta.systemPrompt || null,
+      prompt_hash: meta.promptHash || null,
+      retrieved_context: meta.retrievedContext || {},
+      raw_output: meta.rawOutput ?? null,
+      usage: meta.usage ?? null,
+      latency_ms: meta.latencyMs ?? (Date.now() - startedAt),
+      breakdown_ms: meta.breakdownMs || {},
+      status: 'error',
+      error_code: err?.code || 'error',
+      error_message: err?.message || String(err),
+    });
+    throw err;
+  }
+}
+
+/**
+ * Invia feedback 👍 (`1`) o 👎 (`-1`) su una risposta IA identificata da `traceId`.
+ */
+export async function sendAiResponseFeedback(traceId, feedback) {
+  return submitTraceFeedback(traceId, feedback, {
+    client: getSupabase(),
+    userId: cloud?.userId || null,
+  });
 }
 
 /**

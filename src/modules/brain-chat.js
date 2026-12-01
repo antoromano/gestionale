@@ -1,19 +1,21 @@
 // src/modules/brain-chat.js
-// Scheda "Chiedi" del Second Brain: conversazione con il proprio archivio personale e fonti verificabili.
+// Scheda "Chiedi" del Second Brain: conversazione con il proprio archivio personale, fonti verificabili,
+// selettore rapido di fascia modello (`Auto` / `Economico` / `Potente`) e feedback 👍/👎 su ogni risposta.
 
 import { store } from '../services/store.js';
 import { escapeHtml, formatDate } from '../utils/formatters.js';
 import { showToast } from '../utils/toast.js';
 import { openFormModal } from '../utils/form-modal.js';
 import { RAG_DOMAINS, LIVE_SOURCES } from '../services/rag-core.js';
-import { askPersonalRag, saveRuleFromChat } from '../services/personal-rag.js';
+import { AI_TIERS } from '../services/ai-router.js';
+import { askPersonalRag, saveRuleFromChat, sendAiResponseFeedback } from '../services/personal-rag.js';
 import { getAssistantProfile } from '../services/assistant-profile.js';
 import { getMemoryById } from '../services/brain-docs.js';
 import { openAssistantProfileModal } from './brain-profile.js';
 import { openDocumentPreview } from './brain-sources.js';
 import { icon } from '../utils/icons.js';
 
-const chat = { messages: [], domain: '', busy: false, draft: '' };
+const chat = { messages: [], domain: '', tierOverride: 'auto', busy: false, draft: '' };
 
 const EXAMPLES = [
   'Cosa posso cucinare stasera in 20 minuti?',
@@ -37,6 +39,21 @@ function permissionsLine() {
     ${off.length ? `<span class="text-tertiary">Non leggo: ${off.map(escapeHtml).join(' · ')}</span>` : ''}`;
 }
 
+function formatModelMeta(m) {
+  const parts = [];
+  if (m.routerTier) {
+    const tierLabel = AI_TIERS[m.routerTier]?.shortLabel || m.routerTier;
+    parts.push(`fascia ${tierLabel}`);
+  }
+  if (m.provider || m.model) {
+    parts.push([m.provider, m.model].filter(Boolean).join('/'));
+  }
+  if (typeof m.latencyMs === 'number') {
+    parts.push(`${(m.latencyMs / 1000).toFixed(1)}s`);
+  }
+  return parts.join(' · ');
+}
+
 function renderMessage(m, i) {
   if (m.role === 'user') {
     return `
@@ -55,6 +72,7 @@ function renderMessage(m, i) {
       </div>`;
   }
   const sources = m.sources || [];
+  const metaText = formatModelMeta(m);
   return `
     <div class="chat-row chat-assistant">
       <div class="chat-bubble chat-bubble-assistant">${escapeHtml(m.content)}</div>
@@ -67,6 +85,12 @@ function renderMessage(m, i) {
       <div class="chat-actions">
         <button type="button" class="link-btn chat-save-rule" data-i="${i}">+ Salva regola in memoria${m.suggestedRule ? ' (proposta pronta)' : ''}</button>
         <span class="text-xs text-tertiary">ambito: ${escapeHtml(RAG_DOMAINS[m.domain]?.label || m.domain || '—')}</span>
+        ${metaText ? `<span class="text-xs text-tertiary mono" title="${escapeHtml(m.routerReason || '')}">${escapeHtml(metaText)}</span>` : ''}
+        ${m.traceId ? `
+          <span class="chat-feedback-group" role="group" aria-label="Valuta questa risposta">
+            <button type="button" class="chat-fb-btn ${m.feedback === 1 ? 'is-active' : ''}" data-fb-i="${i}" data-fb-val="1" aria-pressed="${m.feedback === 1}" title="Risposta utile">👍</button>
+            <button type="button" class="chat-fb-btn ${m.feedback === -1 ? 'is-active is-neg' : ''}" data-fb-i="${i}" data-fb-val="-1" aria-pressed="${m.feedback === -1}" title="Risposta imprecisa">👎</button>
+          </span>` : ''}
       </div>
     </div>`;
 }
@@ -117,13 +141,22 @@ export function mountBrainChat(root, router) {
       <form class="chat-form" id="chat-form">
         <textarea id="chat-input" class="form-textarea" rows="2" maxlength="4000" placeholder="Scrivi una domanda… (Invio per inviare, Maiusc+Invio per andare a capo)" ${chat.busy ? 'disabled' : ''}>${escapeHtml(chat.draft)}</textarea>
         <div class="chat-form-row">
-          <label class="cluster-sm text-sm text-secondary" for="chat-domain">
-            <span>Argomento</span>
-            <select id="chat-domain" class="form-select w-auto">
-              <option value="" ${chat.domain === '' ? 'selected' : ''}>Lo capisco da solo</option>
-              ${Object.entries(RAG_DOMAINS).map(([k, m]) => `<option value="${k}" ${chat.domain === k ? 'selected' : ''}>${m.icon} ${escapeHtml(m.label)}</option>`).join('')}
-            </select>
-          </label>
+          <div class="cluster-md">
+            <label class="cluster-sm text-sm text-secondary" for="chat-domain">
+              <span>Argomento</span>
+              <select id="chat-domain" class="form-select w-auto">
+                <option value="" ${chat.domain === '' ? 'selected' : ''}>Lo capisco da solo</option>
+                ${Object.entries(RAG_DOMAINS).map(([k, m]) => `<option value="${k}" ${chat.domain === k ? 'selected' : ''}>${m.icon} ${escapeHtml(m.label)}</option>`).join('')}
+              </select>
+            </label>
+            <div class="tier-pill-group" role="group" aria-label="Fascia modello IA">
+              ${[
+                { id: 'auto', label: 'Auto' },
+                { id: 'fast', label: 'Economico' },
+                { id: 'strong', label: 'Potente' },
+              ].map(t => `<button type="button" class="tier-pill-btn ${chat.tierOverride === t.id ? 'is-active' : ''}" data-chat-tier="${t.id}" aria-pressed="${chat.tierOverride === t.id}">${t.label}</button>`).join('')}
+            </div>
+          </div>
           <button type="submit" class="btn btn-primary" ${chat.busy ? 'disabled' : ''}>${chat.busy ? 'Sto rispondendo…' : 'Chiedi'}</button>
         </div>
       </form>
@@ -142,8 +175,27 @@ export function mountBrainChat(root, router) {
     chat.draft = '';
     rerender();
     try {
-      const res = await askPersonalRag({ question, history, domain: chat.domain || null });
-      chat.messages.push({ role: 'assistant', content: res.answer, sources: res.sources, domain: res.domain, suggestedRule: res.suggestedRule, provider: res.provider, model: res.model });
+      const res = await askPersonalRag({
+        question,
+        history,
+        domain: chat.domain || null,
+        tierOverride: chat.tierOverride === 'auto' ? null : chat.tierOverride,
+      });
+      chat.messages.push({
+        role: 'assistant',
+        content: res.answer,
+        sources: res.sources,
+        domain: res.domain,
+        suggestedRule: res.suggestedRule,
+        provider: res.provider,
+        model: res.model,
+        traceId: res.traceId || null,
+        routerTier: res.routerTier || null,
+        routerReason: res.routerReason || null,
+        latencyMs: res.latencyMs ?? null,
+        estimatedCostEur: res.estimatedCostEur ?? null,
+        feedback: null,
+      });
     } catch (err) {
       chat.messages.push({ role: 'assistant', content: '', error: err.message || String(err) });
       chat.draft = question;
@@ -168,12 +220,34 @@ export function mountBrainChat(root, router) {
   });
   input.addEventListener('input', () => { chat.draft = input.value; });
   root.querySelector('#chat-domain').addEventListener('change', (e) => { chat.domain = e.target.value; });
+  root.querySelectorAll('[data-chat-tier]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      chat.tierOverride = btn.dataset.chatTier || 'auto';
+      rerender();
+    });
+  });
   root.querySelectorAll('.chat-example').forEach(b => b.addEventListener('click', () => send(b.textContent)));
   root.querySelector('#chat-profile-btn').addEventListener('click', () => openAssistantProfileModal(rerender));
   root.querySelector('#chat-new-btn').addEventListener('click', () => {
     chat.messages = [];
     chat.draft = '';
     rerender();
+  });
+
+  root.querySelectorAll('[data-fb-i]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const idx = Number(btn.dataset.fbI);
+      const val = Number(btn.dataset.fbVal);
+      const msg = chat.messages[idx];
+      if (!msg?.traceId) return;
+      const nextVal = msg.feedback === val ? null : val;
+      msg.feedback = nextVal;
+      rerender();
+      await sendAiResponseFeedback(msg.traceId, nextVal);
+      if (nextVal !== null) {
+        showToast(nextVal === 1 ? 'Feedback salvato (👍)' : 'Feedback salvato (👎)', 'success', 2000);
+      }
+    });
   });
 
   root.querySelectorAll('.chat-source').forEach(btn => btn.addEventListener('click', () => {
@@ -271,4 +345,5 @@ export function resetChatForTests() {
   chat.draft = '';
   chat.busy = false;
   chat.domain = '';
+  chat.tierOverride = 'auto';
 }

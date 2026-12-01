@@ -8,7 +8,7 @@ import { signOut } from '../../services/auth.js';
 import { aiDiagnose } from '../../services/ai-client.js';
 import { setUiMode, getUiMode } from '../../utils/device.js';
 import { header, mi, esc, confirmSheet } from '../ui.js';
-import { openMobileAssistantProfileSheet } from '../forms.js';
+import { openMobileAssistantProfileSheet, openMobileTracesSheet } from '../forms.js';
 
 const STATE_TEXT = {
   idle: { text: 'Sincronizzato con il cloud', tone: 'green' },
@@ -68,8 +68,16 @@ export function render(container, ctx) {
           <button type="button" class="m-row" id="pf-profile">
             <span class="m-icon-badge purple">${mi('shield', 20)}</span>
             <span class="m-row-main">
-              <span class="m-row-title">Istruzioni e privacy</span>
-              <span class="m-row-sub">Stile risposte e permessi sui dati vivi della chat</span>
+              <span class="m-row-title">Istruzioni, identità e privacy</span>
+              <span class="m-row-sub">Contesto aziendale, versioni prompt e permessi dati vivi</span>
+            </span>
+            <span class="m-row-end">${mi('chevron', 18)}</span>
+          </button>
+          <button type="button" class="m-row" id="pf-traces">
+            <span class="m-icon-badge amber">${mi('bolt', 20)}</span>
+            <span class="m-row-main">
+              <span class="m-row-title">Log & Trace IA</span>
+              <span class="m-row-sub">Chiamate recenti, modelli, token, costi e system prompt</span>
             </span>
             <span class="m-row-end">${mi('chevron', 18)}</span>
           </button>
@@ -165,6 +173,7 @@ export function render(container, ctx) {
   });
 
   container.querySelector('#pf-profile').addEventListener('click', () => openMobileAssistantProfileSheet());
+  container.querySelector('#pf-traces')?.addEventListener('click', () => openMobileTracesSheet());
   container.querySelector('#pf-desktop').addEventListener('click', () => setUiMode('desktop'));
   container.querySelector('#pf-auto')?.addEventListener('click', () => setUiMode('auto'));
   container.querySelector('#pf-logout').addEventListener('click', () => {

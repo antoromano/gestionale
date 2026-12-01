@@ -25,6 +25,7 @@ import { openFormModal } from '../utils/form-modal.js';
 import { showToast } from '../utils/toast.js';
 import { mountBrainChat } from './brain-chat.js';
 import { mountBrainSources } from './brain-sources.js';
+import { openAiTracesModal } from './ai-traces-modal.js';
 
 const FACT_CATEGORIES = [
   { value: 'rule', label: 'Regola (vale sempre nelle risposte)' },
@@ -96,6 +97,10 @@ export function renderBrain(container, router) {
             ${t.count !== null ? `<span class="badge badge-gray badge-sm mono">${t.count}</span>` : ''}
           </button>`).join('')}
       </div>
+      <button type="button" class="btn btn-sm btn-secondary" id="brain-open-traces-btn" title="Apri ispettore chiamate, costi, latenze e system prompt">
+        ${icon('activity', 14)}
+        <span>Log & Trace IA</span>
+      </button>
     </div>
 
     <div id="brain-tab-content">
@@ -120,6 +125,7 @@ export function renderBrain(container, router) {
   if (activeTab === 'ask') mountBrainChat(container.querySelector('#brain-chat-root'), router);
   if (activeTab === 'sources') mountBrainSources(container.querySelector('#brain-sources-root'), router, () => renderBrain(container, router));
 
+  container.querySelector('#brain-open-traces-btn')?.addEventListener('click', () => openAiTracesModal());
   bindBrainEvents(container, router);
 }
 

@@ -12,6 +12,9 @@
 // 4. Privacy finanziaria: `finance_transactions` e `trading_items` NON vengono mai auto-indicizzati in `brain_memories`.
 
 import { store } from './store.js';
+import { cloud } from './cloud.js';
+import { getSupabase } from './supabase.js';
+import { recordTrace } from './ai-trace.js';
 import { generateEmbeddingDetailed, syncClientToBrain, syncBodyDailyLogToBrain, syncBodyWorkoutEntryToBrain } from './brain.js';
 
 export const ENTITY_SOURCE_TYPES = new Set(['client', 'quote', 'appointment', 'body_log']);
@@ -583,5 +586,14 @@ export async function reindexAllGestionaleEntities({ onProgress = null, force = 
     }
   }
   onProgress?.({ done: jobs.length, total: jobs.length, label: '' });
+  await recordTrace({
+    source: 'reindex',
+    provider: stats.source || null,
+    user_input: `Indicizzazione entità gestionale (force=${Boolean(force)})`,
+    retrieved_context: { counts: stats.counts, created: stats.created, updated: stats.updated, unchanged: stats.unchanged, removedOrphans: stats.removedOrphans },
+    raw_output: stats,
+    status: stats.errors.length > 0 ? 'error' : 'ok',
+    error_message: stats.errors.length > 0 ? stats.errors.slice(0, 3).join(' | ') : null,
+  }, { client: getSupabase(), userId: cloud?.userId || null });
   return stats;
 }

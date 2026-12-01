@@ -1,0 +1,6 @@
+#!/usr/bin/env sh
+set -e
+
+echo "🔍 [pre-push] Esecuzione controlli automatici (npm run check)..."
+npm run check
+echo "✅ [pre-push] Tutti i controlli superati."

@@ -13,6 +13,8 @@ import { cloud } from './cloud.js';
 import { aiGenerate, aiEmbedBatch, isAiConfigured, GeminiError } from './ai-client.js';
 import { upsertFact, deleteFact, computeLocalEmbedding } from './brain.js';
 import { searchMemoriesLocal } from './rag-core.js';
+import { routeAiRequest } from './ai-router.js';
+import { createTraceTimer, recordTrace, estimateCostEur, hashPrompt } from './ai-trace.js';
 import { generateId } from '../utils/id.js';
 import {
   itemToCleanText,
@@ -56,16 +58,78 @@ async function embedTexts(texts) {
 /**
  * Ricava i fatti permanenti da una chat/documento. Solo dalle parole dell'autore: ogni fatto deve citare una
  * frase che compare davvero nei tuoi messaggi, altrimenti viene scartato.
+ * Registra anche i trace `import_facts` su `ai_traces` in modo non bloccante.
  * @returns {Promise<{summary:string, kept:Array, discarded:Array}>}
  */
 export async function extractAuthorFacts(item) {
   const requests = buildFactExtractionRequests(item);
   const all = [];
   let summary = '';
+  const routingConfig = store.getSettings()?.ai_routing || null;
+  const route = routeAiRequest({
+    task: 'import_facts',
+    question: String(item?.title || '').slice(0, 200),
+    routingConfig,
+  });
+
   for (const req of requests) {
-    const { data } = await aiGenerate({ system: req.system, parts: [{ text: req.text }], temperature: 0, json: true });
-    if (data && Array.isArray(data.facts)) all.push(...data.facts);
-    if (!summary && data?.summary) summary = String(data.summary);
+    const timer = createTraceTimer();
+    try {
+      const res = await timer.measure('llm', () => aiGenerate({
+        system: req.system,
+        parts: [{ text: req.text }],
+        temperature: 0,
+        json: true,
+        tier: route.tier,
+        providerOrder: route.providerOrder,
+        modelOverrides: route.modelOverrides,
+        skipEdgeTrace: true,
+      }));
+      const snap = timer.snapshot();
+      await recordTrace({
+        source: 'import_facts',
+        router_tier: route.tier,
+        router_reason: route.reason,
+        provider: res.provider || null,
+        model: res.model || null,
+        fallback_reason: res.fallbackReason || null,
+        user_input: `[${item?.title || 'Documento'}] ${String(req.text || '').slice(0, 1200)}`,
+        system_prompt: req.system,
+        prompt_hash: hashPrompt(req.system),
+        retrieved_context: { documentTitle: item?.title || '', provider: item?.provider || 'manual' },
+        raw_output: res.data,
+        usage: res.usage ?? null,
+        estimated_cost_eur: estimateCostEur({
+          provider: res.provider || null,
+          model: res.model || null,
+          inputTokens: res.usage?.inputTokens ?? null,
+          outputTokens: res.usage?.outputTokens ?? null,
+        }),
+        latency_ms: snap.latencyMs,
+        breakdown_ms: snap.breakdownMs,
+        status: 'ok',
+      }, { client: isCloudMode() ? cloud.client : null, userId: cloud?.userId || null });
+
+      if (res.data && Array.isArray(res.data.facts)) all.push(...res.data.facts);
+      if (!summary && res.data?.summary) summary = String(res.data.summary);
+    } catch (err) {
+      const snap = timer.snapshot();
+      await recordTrace({
+        source: 'import_facts',
+        router_tier: route.tier,
+        router_reason: route.reason,
+        user_input: `[${item?.title || 'Documento'}] ${String(req.text || '').slice(0, 1200)}`,
+        system_prompt: req.system,
+        prompt_hash: hashPrompt(req.system),
+        retrieved_context: { documentTitle: item?.title || '', provider: item?.provider || 'manual' },
+        latency_ms: snap.latencyMs,
+        breakdown_ms: snap.breakdownMs,
+        status: 'error',
+        error_code: err?.code || 'error',
+        error_message: err?.message || String(err),
+      }, { client: isCloudMode() ? cloud.client : null, userId: cloud?.userId || null });
+      throw err;
+    }
   }
   const { kept, discarded } = filterFactsByEvidence(all, authorText(item));
   return { summary, kept, discarded };

@@ -13,7 +13,16 @@ import {
 import { processAiPrompt, applyAiResultToStore, undoAiResult } from '../services/ai.js';
 import { BRAIN_DOMAINS, proposeKnowledge, commitKnowledge, upsertFact, syncClientToBrain } from '../services/brain.js';
 import { RAG_DOMAINS, LIVE_SOURCES } from '../services/rag-core.js';
-import { getAssistantProfile, saveAssistantProfile } from '../services/assistant-profile.js';
+import {
+  getAssistantProfile,
+  saveAssistantProfile,
+  fetchAssistantProfileVersions,
+  restoreAssistantProfileVersion,
+  buildSystemPromptPreview,
+} from '../services/assistant-profile.js';
+import { cloud } from '../services/cloud.js';
+import { getSupabase } from '../services/supabase.js';
+import { fetchTraces, summarizeTraces } from '../services/ai-trace.js';
 import { parseWorkoutNotation, calculateColumnRecoveryStatus } from '../utils/body-parser.js';
 import { calculateQuoteTotals, calculatePaymentBalance } from '../utils/calculations.js';
 import { showToast, showToastWithAction } from '../utils/toast.js';
@@ -374,12 +383,17 @@ const LIVE_HINTS = {
   finances: 'Entrate, uscite e compravendita (attivalo solo se necessario).',
 };
 
-/** Sheet iOS nativo per Istruzioni e Privacy dell'assistente RAG ("Chiedi a te stesso"). */
+/** Sheet iOS nativo per Istruzioni, Identità Aziendale, Versioning e Privacy dell'assistente RAG ("Chiedi a te stesso"). */
 export function openMobileAssistantProfileSheet(onSaved = null) {
   const profile = getAssistantProfile();
   return openSheet({
-    title: 'Istruzioni e privacy IA',
+    title: 'Istruzioni, identità e privacy IA',
     body: `
+      <div class="m-field">
+        <label for="map-identity">Chi sono / Contesto aziendale</label>
+        <textarea id="map-identity" class="m-textarea" rows="3" placeholder="Es. Sviluppatore freelance Next.js/Supabase per PMI, tariffa target 60€/h.">${esc(profile.identity_context || '')}</textarea>
+        <span class="m-hint">Inserito come sezione «Identità e Contesto Aziendale» prima delle regole di risposta.</span>
+      </div>
       <div class="m-field">
         <label for="map-global">Come vuoi che ti risponda (vale sempre)</label>
         <textarea id="map-global" class="m-textarea" rows="3" placeholder="Es. Risposte dirette, sintetiche e con numeri concreti.">${esc(profile.global_instructions || '')}</textarea>
@@ -405,24 +419,145 @@ export function openMobileAssistantProfileSheet(onSaved = null) {
             <label for="map-dom-${key}">${esc(meta.label)}</label>
             <textarea id="map-dom-${key}" class="m-textarea" rows="2" placeholder="Regole per ${esc(meta.label.toLowerCase())}…">${esc(profile.domain_rules[key] || '')}</textarea>
           </div>`).join('')}
-      </div>`,
+      </div>
+      <div class="m-field">
+        <label for="map-note">Nota versione (opzionale)</label>
+        <input type="text" id="map-note" class="m-input" maxlength="200" placeholder="Es. Aggiornate tariffe e regole clienti" />
+      </div>
+      <details class="m-collapse" id="map-preview-details">
+        <summary>Vedi System Prompt completo</summary>
+        <div class="m-collapse-body">
+          <pre id="map-preview-box" class="m-code-box"></pre>
+        </div>
+      </details>
+      <details class="m-collapse m-mt-2" id="map-versions-details">
+        <summary>Storico versioni (<span id="map-versions-count">…</span>)</summary>
+        <div class="m-collapse-body" id="map-versions-list">
+          <div class="m-small">Caricamento versioni…</div>
+        </div>
+      </details>`,
     footer: `
       <button type="button" class="m-btn m-btn-auto" data-sheet-close>Annulla</button>
       <button type="button" class="m-btn m-btn-primary" data-map-save>Salva</button>`,
     onMount(el, close) {
-      el.querySelector('[data-map-save]').addEventListener('click', () => {
-        saveAssistantProfile({
-          global_instructions: el.querySelector('#map-global').value,
-          domain_rules: Object.fromEntries(
-            Object.keys(RAG_DOMAINS).map(k => [k, el.querySelector(`#map-dom-${k}`).value.trim()]),
-          ),
-          live_data_permissions: Object.fromEntries(
-            Object.keys(LIVE_SOURCES).map(k => [k, el.querySelector(`#map-live-${k}`).checked]),
-          ),
+      const readDraft = () => ({
+        identity_context: el.querySelector('#map-identity').value,
+        global_instructions: el.querySelector('#map-global').value,
+        domain_rules: Object.fromEntries(
+          Object.keys(RAG_DOMAINS).map(k => [k, el.querySelector(`#map-dom-${k}`).value.trim()]),
+        ),
+        live_data_permissions: Object.fromEntries(
+          Object.keys(LIVE_SOURCES).map(k => [k, el.querySelector(`#map-live-${k}`).checked]),
+        ),
+      });
+
+      const refreshPreview = () => {
+        const box = el.querySelector('#map-preview-box');
+        if (box) box.textContent = buildSystemPromptPreview(readDraft(), { domain: 'work' });
+      };
+      el.addEventListener('input', refreshPreview);
+      refreshPreview();
+
+      fetchAssistantProfileVersions().then(versions => {
+        const countEl = el.querySelector('#map-versions-count');
+        const listEl = el.querySelector('#map-versions-list');
+        if (countEl) countEl.textContent = String(versions.length);
+        if (!listEl) return;
+        if (!versions.length) {
+          listEl.innerHTML = '<div class="m-small">Nessuna versione precedente salvata.</div>';
+          return;
+        }
+        listEl.innerHTML = `<div class="m-list">${versions.map(v => `
+          <div class="m-row">
+            <span class="m-row-main">
+              <span class="m-row-title">#${Number(v.version_number) || 1} · ${esc(String(v.created_at || '').slice(0, 16).replace('T', ' '))}</span>
+              <span class="m-row-sub">${esc(v.note || (v.snapshot?.identity_context || v.snapshot?.global_instructions || '').slice(0, 70))}</span>
+            </span>
+            <button type="button" class="m-pill" data-map-restore="${esc(String(v.id || v.version_number))}">Ripristina</button>
+          </div>`).join('')}</div>`;
+        listEl.querySelectorAll('[data-map-restore]').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            btn.disabled = true;
+            try {
+              await restoreAssistantProfileVersion(btn.dataset.mapRestore);
+              close();
+              showToast('Versione ripristinata.', 'success', 2500);
+              onSaved?.();
+            } catch (err) {
+              btn.disabled = false;
+              showToast(`Errore ripristino: ${err.message}`, 'error', 3500);
+            }
+          });
         });
+      });
+
+      el.querySelector('[data-map-save]').addEventListener('click', () => {
+        const note = el.querySelector('#map-note')?.value.trim() || '';
+        saveAssistantProfile(readDraft(), { note });
         close();
         showToast('Istruzioni e privacy salvate.', 'success', 2500);
         onSaved?.();
+      });
+    },
+  });
+}
+
+/** Sheet iOS nativo per "Log & Trace IA" su Mobile. */
+export function openMobileTracesSheet() {
+  return openSheet({
+    title: 'Log & Trace IA',
+    body: '<div id="m-traces-host"><p class="m-muted">Caricamento chiamate IA…</p></div>',
+    footer: '<button type="button" class="m-btn m-btn-primary" data-sheet-close>Chiudi</button>',
+    onMount(el) {
+      const host = el.querySelector('#m-traces-host');
+      fetchTraces({ days: 7, limit: 40 }, { client: getSupabase(), userId: cloud?.userId || null }).then(traces => {
+        if (!host) return;
+        const kpi = summarizeTraces(traces);
+        const costStr = kpi.estimatedCostEur > 0
+          ? `${kpi.estimatedCostEur.toLocaleString('it-IT', { minimumFractionDigits: 4, maximumFractionDigits: 4 })} €`
+          : '0,0000 €';
+        host.innerHTML = `
+          <div class="m-card m-card-compact m-mb-3">
+            <div class="m-small"><strong>Ultimi 7 giorni:</strong> ${kpi.totalCalls} chiamate · errori ${kpi.errorRatePercent}% · ${kpi.totalTokens.toLocaleString('it-IT')} token · stima ${esc(costStr)}</div>
+          </div>
+          ${traces.length === 0 ? '<p class="m-muted">Nessuna chiamata IA registrata negli ultimi 7 giorni.</p>' : `
+            <div class="m-list">
+              ${traces.map((t, idx) => `
+                <button type="button" class="m-row" data-mtrace="${idx}">
+                  <span class="m-dot ${t.status === 'error' ? 'red' : 'green'}" aria-hidden="true"></span>
+                  <span class="m-row-main">
+                    <span class="m-row-title">${esc(t.source)} · ${esc(t.router_tier || 'auto')} · ${esc(t.model || t.provider || '—')}</span>
+                    <span class="m-row-sub">${esc(String(t.user_input || t.error_message || '').slice(0, 72))}</span>
+                  </span>
+                  <span class="m-row-end"><span class="m-small">${t.latency_ms != null ? `${t.latency_ms}ms` : ''}</span>${mi('chevron', 16)}</span>
+                </button>`).join('')}
+            </div>`}`;
+
+        host.querySelectorAll('[data-mtrace]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const t = traces[Number(btn.dataset.mtrace)];
+            if (!t) return;
+            openSheet({
+              title: `Trace ${t.source}`,
+              body: `
+                <div class="m-small m-mb-2"><strong>Modello:</strong> ${esc(t.provider || '—')} / ${esc(t.model || '—')} (${esc(t.router_tier || '—')})</div>
+                ${t.router_reason ? `<div class="m-small m-mb-2"><strong>Router:</strong> ${esc(t.router_reason)}</div>` : ''}
+                ${t.fallback_reason ? `<div class="m-error m-mb-2">Fallback: ${esc(t.fallback_reason)}</div>` : ''}
+                ${t.status === 'error' ? `<div class="m-error m-mb-2">${esc(t.error_code || 'error')}: ${esc(t.error_message || '')}</div>` : ''}
+                <div class="m-label m-mb-2">Input</div>
+                <pre class="m-code-box m-mb-3">${esc(t.user_input || '')}</pre>
+                <details class="m-collapse m-mb-2">
+                  <summary>System Prompt (${esc(t.prompt_hash || '—')})</summary>
+                  <div class="m-collapse-body"><pre class="m-code-box">${esc(t.system_prompt || '')}</pre></div>
+                </details>
+                <details class="m-collapse" open>
+                  <summary>Output grezzo</summary>
+                  <div class="m-collapse-body"><pre class="m-code-box">${esc(t.raw_output || '')}</pre></div>
+                </details>`,
+              footer: '<button type="button" class="m-btn m-btn-primary" data-sheet-close>Chiudi</button>',
+            });
+          });
+        });
       });
     },
   });

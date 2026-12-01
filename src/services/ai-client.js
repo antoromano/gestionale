@@ -1,24 +1,35 @@
 // src/services/ai-client.js
 // Unico punto di accesso all'IA per l'app. Ordine: Edge Function (chiavi sul server) → chiavi personali su questo
-// browser (facoltative: OpenAI, poi Gemini) → ERRORE ESPLICITO. I modelli per rispondere si scoprono dai fornitori.
+// browser (facoltative: OpenAI, Gemini, Claude) → ERRORE ESPLICITO. I modelli per rispondere si scoprono dai fornitori.
 
 import { getSupabase } from './supabase.js';
 import { store } from './store.js';
 import * as core from './gemini-core.js';
-import { generateStructured, openaiEmbed } from './ai-providers.js';
+import {
+  generateStructured,
+  openaiEmbed,
+  openaiGenerate,
+  resolveOpenAIModel,
+  listOpenAIAvailableModels,
+  anthropicGenerate,
+  resolveAnthropicModel,
+  listAnthropicAvailableModels,
+  OPENAI_EMBED_MODEL,
+} from './ai-providers.js';
+import { routeAiRequest } from './ai-router.js';
 
 export { GeminiError } from './gemini-core.js';
 
 /** L'IA è disponibile in linea di principio? (cloud collegato o chiave personale presente) */
 export function isAiConfigured() {
   const s = store.getSettings();
-  return Boolean(getSupabase()) || Boolean(s.gemini_api_key) || Boolean(s.openai_api_key);
+  return Boolean(getSupabase()) || Boolean(s.gemini_api_key) || Boolean(s.openai_api_key) || Boolean(s.anthropic_api_key);
 }
 
 async function viaEdge(action, body) {
   const client = getSupabase();
   if (!client) return null;
-  const timeoutMs = 110000; // il server puo impiegare fino a ~90s nel caso peggiore (elenco modelli + generazione, ciascuno riprovato fino a 3 volte)
+  const timeoutMs = 110000;
   const { data, error } = await Promise.race([
     client.functions.invoke('gemini-assistant', { body: { action, ...body } }),
     new Promise((_, rej) => setTimeout(() => rej(new core.GeminiError('timeout', `La funzione IA sul cloud non ha risposto entro ${timeoutMs / 1000} secondi.`)), timeoutMs)),
@@ -41,31 +52,96 @@ async function viaEdge(action, body) {
 /** Chiavi personali salvate solo su questo dispositivo (facoltative: di norma le chiavi stanno sul server). */
 function personalKeys() {
   const s = store.getSettings();
-  return { openaiKey: s.openai_api_key || '', geminiKey: s.gemini_api_key || '', env: s.openai_chat_model ? { OPENAI_MODEL: s.openai_chat_model } : {} };
+  return {
+    openaiKey: s.openai_api_key || '',
+    geminiKey: s.gemini_api_key || '',
+    anthropicKey: s.anthropic_api_key || '',
+    routingConfig: s.ai_routing || null,
+    env: s.openai_chat_model ? { OPENAI_MODEL: s.openai_chat_model } : {},
+  };
 }
 
 /**
- * Genera testo/JSON con l'IA.
- * @returns {Promise<{data:any, model:string, via:'edge'|'direct', provider?:string}>}
- * @throws {GeminiError} con code: not_configured | no_api_key | invalid_api_key | model_unavailable | quota | network | ...
+ * Genera testo/JSON con l'IA rispettando `tier`, `providerOrder` e `modelOverrides`.
+ * @returns {Promise<{data:any, model:string, via:'edge'|'direct', provider?:string, usage?:object|null, fallbackReason?:string|null, ms?:number, traceId?:string|null}>}
  */
-export async function aiGenerate({ system = '', parts, temperature = 0.1, json = true, maxTokens = undefined, budgetMs = undefined }) {
-  const { openaiKey, geminiKey, env } = personalKeys();
-  const hasPersonal = Boolean(openaiKey || geminiKey);
+export async function aiGenerate({
+  system = '',
+  parts,
+  temperature = 0.1,
+  json = true,
+  maxTokens = undefined,
+  budgetMs = undefined,
+  tier = null,
+  providerOrder = null,
+  modelOverrides = null,
+  skipEdgeTrace = false,
+  traceSource = undefined,
+}) {
+  const { openaiKey, geminiKey, anthropicKey, routingConfig, env } = personalKeys();
+  const hasPersonal = Boolean(openaiKey || geminiKey || anthropicKey);
   let edgeError = null;
 
   try {
-    const res = await viaEdge('generate', { system, parts, temperature, json, maxTokens, budgetMs });
-    if (res) return { data: res.data, model: res.model, provider: res.provider, usage: res.usage ?? null, via: 'edge' };
+    const res = await viaEdge('generate', {
+      system,
+      parts,
+      temperature,
+      json,
+      maxTokens,
+      budgetMs,
+      tier,
+      providerOrder,
+      modelOverrides,
+      skipEdgeTrace,
+      traceSource,
+    });
+    if (res) {
+      return {
+        data: res.data,
+        model: res.model,
+        provider: res.provider,
+        usage: res.usage ?? null,
+        fallbackReason: res.fallbackReason ?? null,
+        ms: res.ms ?? null,
+        traceId: res.traceId ?? null,
+        via: 'edge',
+      };
+    }
   } catch (err) {
     edgeError = err;
-    // Se il server non ha la chiave ma l'utente ne ha una personale, si prosegue; altrimenti l'errore è l'esito
     if (!(err.code === 'no_api_key' && hasPersonal)) throw err;
   }
 
   if (hasPersonal) {
-    const res = await generateStructured({ openaiKey, geminiKey, env, system, parts, temperature, json, ...(maxTokens ? { maxTokens } : {}), ...(budgetMs ? { budgetMs } : {}) });
-    return { data: res.data, model: res.model, provider: res.provider, usage: res.usage ?? null, via: 'direct' };
+    const fallbackRoute = (!providerOrder || !modelOverrides)
+      ? routeAiRequest({ manualTier: tier, routingConfig })
+      : null;
+    const res = await generateStructured({
+      openaiKey,
+      geminiKey,
+      anthropicKey,
+      env,
+      system,
+      parts,
+      temperature,
+      json,
+      tier: tier || fallbackRoute?.tier || 'fast',
+      providerOrder: providerOrder || fallbackRoute?.providerOrder || null,
+      modelOverrides: modelOverrides || fallbackRoute?.modelOverrides || null,
+      ...(maxTokens ? { maxTokens } : {}),
+      ...(budgetMs ? { budgetMs } : {}),
+    });
+    return {
+      data: res.data,
+      model: res.model,
+      provider: res.provider,
+      usage: res.usage ?? null,
+      fallbackReason: res.fallbackReason ?? null,
+      ms: res.ms ?? null,
+      traceId: null,
+      via: 'direct',
+    };
   }
   throw edgeError || new core.GeminiError('not_configured', 'IA non configurata: aggiungi la chiave sul server (secret OPENAI_API_KEY su Supabase) o una chiave personale in Impostazioni.');
 }
@@ -84,7 +160,6 @@ export async function aiEmbedBatch(texts) {
     const res = await viaEdge('embed', list.length === 1 ? { text: list[0] } : { texts: list });
     if (res) {
       const vectors = Array.isArray(res.vectors) ? res.vectors : [res.values];
-      // un server non aggiornato rispondeva senza `source` ed era sempre Gemini
       return { vectors, model: res.model, source: res.source || 'gemini', via: 'edge' };
     }
   } catch (err) {
@@ -114,22 +189,100 @@ export async function aiEmbed(text) {
   return { values: res.vectors[0], model: res.model, source: res.source, via: res.via };
 }
 
-/** Diagnostica per Impostazioni: quali modelli userà, se le chiavi funzionano e se c'è la riserva. */
+/**
+ * Diagnostica per Impostazioni: quali modelli userà, la lista di tutti i modelli chat/embedding disponibili
+ * (`availableModels`) per ogni provider attivo e quale provider sta calcolando i vettori di ricerca.
+ */
 export async function aiDiagnose() {
-  const localKey = store.getSettings().gemini_api_key;
+  const { openaiKey, geminiKey, anthropicKey, env } = personalKeys();
+  const hasAnyPersonal = Boolean(openaiKey || geminiKey || anthropicKey);
   try {
     const res = await viaEdge('diagnose', {});
-    if (res) return { ok: true, via: 'edge', openai: res.openai || null, gemini: res.gemini || null, anthropic: res.anthropic || null };
-  } catch (err) {
-    if (!(err.code === 'no_api_key' && localKey)) return { ok: false, code: err.code, message: err.message };
-  }
-  if (localKey) {
-    try {
-      const d = await core.diagnose({ apiKey: localKey });
-      return { ok: true, via: 'direct', ...d };
-    } catch (err) {
-      return { ok: false, code: err.code, message: err.message };
+    if (res) {
+      return {
+        ok: true,
+        via: 'edge',
+        openai: res.openai || null,
+        gemini: res.gemini || null,
+        anthropic: res.anthropic || null,
+        embeddingActive: res.embeddingActive || null,
+      };
     }
+  } catch (err) {
+    if (!(err.code === 'no_api_key' && hasAnyPersonal)) return { ok: false, code: err.code, message: err.message };
   }
+
+  if (hasAnyPersonal) {
+    const out = { ok: true, via: 'direct', openai: null, gemini: null, anthropic: null, embeddingActive: null };
+    let anyOk = false;
+    let firstErr = null;
+
+    if (openaiKey) {
+      try {
+        const t0 = Date.now();
+        const availableModels = await listOpenAIAvailableModels(openaiKey, { force: true });
+        const model = await resolveOpenAIModel(openaiKey, { env });
+        const probe = await openaiGenerate({ apiKey: openaiKey, env, parts: [{ text: 'Rispondi con questo JSON: {"ok":true}' }], timeoutMs: 20000 });
+        out.openai = {
+          ok: true,
+          model,
+          embedModel: env.OPENAI_EMBED_MODEL || OPENAI_EMBED_MODEL,
+          probeOk: probe.data?.ok === true,
+          usage: probe.usage ?? null,
+          availableModels,
+          ms: Date.now() - t0,
+        };
+        anyOk = true;
+      } catch (err) {
+        firstErr = firstErr || err;
+        out.openai = { ok: false, code: err.code || 'unavailable', message: err.message };
+      }
+    }
+
+    if (geminiKey) {
+      try {
+        const d = await core.diagnose({ apiKey: geminiKey, env });
+        out.gemini = { ok: true, ...d };
+        Object.assign(out, d); // retrocompatibilità campi radice generateModel / embedModel
+        anyOk = true;
+      } catch (err) {
+        firstErr = firstErr || err;
+        out.gemini = { ok: false, code: err.code || 'unavailable', message: err.message };
+      }
+    }
+
+    if (anthropicKey) {
+      try {
+        const t0 = Date.now();
+        const availableModels = await listAnthropicAvailableModels(anthropicKey, { force: true });
+        const model = await resolveAnthropicModel(anthropicKey, { env });
+        const probe = await anthropicGenerate({ apiKey: anthropicKey, env, parts: [{ text: 'Rispondi con {"ok":true}' }], temperature: 0 });
+        out.anthropic = {
+          ok: true,
+          model,
+          probeOk: probe.data?.ok === true,
+          usage: probe.usage ?? null,
+          availableModels,
+          ms: Date.now() - t0,
+        };
+        anyOk = true;
+      } catch (err) {
+        firstErr = firstErr || err;
+        out.anthropic = { ok: false, code: err.code || 'unavailable', message: err.message };
+      }
+    }
+
+    if (openaiKey && out.openai?.ok) {
+      out.embeddingActive = { provider: 'openai', model: out.openai.embedModel || OPENAI_EMBED_MODEL };
+    } else if (geminiKey && out.gemini?.ok && out.gemini.embedModel) {
+      out.embeddingActive = { provider: 'gemini', model: out.gemini.embedModel };
+    }
+
+    if (!anyOk && firstErr) {
+      return { ok: false, code: firstErr.code || 'unavailable', message: firstErr.message };
+    }
+    return out;
+  }
+
   return { ok: false, code: 'not_configured', message: 'IA non configurata.' };
 }

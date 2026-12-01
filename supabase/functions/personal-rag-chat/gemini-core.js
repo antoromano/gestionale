@@ -123,37 +123,64 @@ const versionOf = id => {
 };
 
 const NOT_TEXT = /lite|image|tts|live|audio|native|thinking|vision|robotics|computer|embedding|exp(?:erimental)?\b|customtools|learnlm|gemma/i;
+const NOT_CHAT_GENERAL = /image|tts|live|audio|native|robotics|computer|embedding|customtools|learnlm|gemma|aqa/i;
+
+/** Restituisce i modelli Gemini filtrati per chat ed embedding (per `Verifica IA` e menu Impostazioni). */
+export function listUsableGeminiModels(models = []) {
+  const byVersionDesc = (a, b) => versionOf(b) - versionOf(a) || a.localeCompare(b);
+  const chat = models
+    .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+    .map(m => String(m.name).replace(/^models\//, ''))
+    .filter(id => /^gemini-/i.test(id) && !NOT_CHAT_GENERAL.test(id))
+    .sort(byVersionDesc);
+  const embedding = models
+    .filter(m => (m.supportedGenerationMethods || []).includes('embedContent'))
+    .map(m => String(m.name).replace(/^models\//, ''))
+    .filter(id => /embedding/i.test(id));
+  return { chat: [...new Set(chat)], embedding: [...new Set(embedding)] };
+}
 
 /**
- * Sceglie il modello di testo: override esplicito → alias "latest" → ultima versione stabile → ultima anteprima.
- * Con `fast: true` preferisce i modelli "lite": per estrarre una spesa o un allenamento bastano, sono più rapidi
- * e molto meno affollati di quelli di punta (che danno "modello sovraccarico" proprio perché li usano tutti).
+ * Sceglie il modello di testo: override esplicito → fascia (`fast` / `balanced` / `strong`) → alias "latest" → ultima versione stabile → ultima anteprima.
+ * Con `fast: true` (o `tier: 'fast'`) preferisce i modelli "lite"; con `tier: 'strong'` preferisce i modelli "pro" se presenti.
  */
-export function pickGenerateModel(models, override = '', { fast = false } = {}) {
+export function pickGenerateModel(models, override = '', { fast = false, tier = null } = {}) {
   const gen = models
     .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
     .map(m => String(m.name).replace(/^models\//, ''));
 
   if (override) {
     if (!gen.includes(override)) {
-      throw new GeminiError('model_unavailable', `Il modello impostato "${override}" non è disponibile. Modelli disponibili: ${gen.filter(g => /flash/.test(g)).slice(0, 8).join(', ') || 'nessuno'}.`);
+      throw new GeminiError('model_unavailable', `Il modello impostato "${override}" non è disponibile. Modelli disponibili: ${gen.filter(g => /flash|pro/.test(g)).slice(0, 8).join(', ') || 'nessuno'}.`);
     }
     return override;
   }
 
-  if (fast) {
-    const byVersionDesc = (a, b) => versionOf(b) - versionOf(a) || a.localeCompare(b);
+  const byVersionDesc = (a, b) => versionOf(b) - versionOf(a) || a.localeCompare(b);
+  const effectiveFast = fast || tier === 'fast';
+
+  if (effectiveFast) {
     if (gen.includes('gemini-flash-lite-latest')) return 'gemini-flash-lite-latest';
     const liteStable = gen.filter(id => /^gemini-\d+(?:\.\d+)?-flash-lite$/.test(id)).sort(byVersionDesc);
     if (liteStable.length) return liteStable[0];
-    const liteAny = gen.filter(id => /flash-lite/.test(id) && !/image|tts|live|audio|native|robotics|computer|embedding/i.test(id)).sort(byVersionDesc);
+    const liteAny = gen.filter(id => /flash-lite/.test(id) && !NOT_CHAT_GENERAL.test(id)).sort(byVersionDesc);
     if (liteAny.length) return liteAny[0];
     // nessun "lite": si prosegue con la scelta normale qui sotto
   }
 
+  if (tier === 'strong') {
+    if (gen.includes('gemini-pro-latest')) return 'gemini-pro-latest';
+    const proStable = gen.filter(id => /^gemini-\d+(?:\.\d+)?-pro$/.test(id)).sort(byVersionDesc);
+    if (proStable.length) return proStable[0];
+    const proPreview = gen.filter(id => /^gemini-\d+(?:\.\d+)?-pro/.test(id) && !NOT_CHAT_GENERAL.test(id) && !/exp(?:erimental)?\b/i.test(id)).sort(byVersionDesc);
+    if (proPreview.length) return proPreview[0];
+    const anyPro = gen.filter(id => /\bpro\b|-pro/.test(id) && !NOT_CHAT_GENERAL.test(id)).sort(byVersionDesc);
+    if (anyPro.length) return anyPro[0];
+    // nessun modello "pro" abilitato per questa chiave: cade sul miglior "flash"
+  }
+
   if (gen.includes('gemini-flash-latest')) return 'gemini-flash-latest';
 
-  const byVersionDesc = (a, b) => versionOf(b) - versionOf(a) || a.localeCompare(b);
   const stable = gen.filter(id => /^gemini-\d+(?:\.\d+)?-flash$/.test(id)).sort(byVersionDesc);
   if (stable.length) return stable[0];
 
@@ -187,9 +214,12 @@ export async function resolveModels(apiKey, { fetchFn = fetch, env = {}, force =
   const hit = modelCache.get(key);
   if (!force && hit && Date.now() - hit.at < MODEL_CACHE_MS) return hit.value;
   const models = await listModels(apiKey, fetchFn, { timeoutMs, attempts });
+  const usable = listUsableGeminiModels(models);
   const value = {
+    rawModels: models,
     generate: pickGenerateModel(models, env.GEMINI_MODEL || ''),
     generateFast: pickGenerateModel(models, env.GEMINI_MODEL || '', { fast: true }),
+    generateStrong: pickGenerateModel(models, env.GEMINI_MODEL || '', { tier: 'strong' }),
     embed: (() => {
       try {
         return pickEmbedModel(models, env.GEMINI_EMBEDDING_MODEL || '');
@@ -198,6 +228,7 @@ export async function resolveModels(apiKey, { fetchFn = fetch, env = {}, force =
       }
     })(),
     available: models.filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => String(m.name).replace(/^models\//, '')),
+    availableModels: usable,
   };
   modelCache.set(key, { at: Date.now(), value });
   return value;
@@ -249,10 +280,22 @@ export function normalizeGeminiUsage(usageMetadata) {
 }
 
 /**
- * @param {{apiKey:string, fetchFn?:Function, env?:object, system?:string, parts:Array, temperature?:number, json?:boolean}} opts
+ * @param {{apiKey:string, fetchFn?:Function, env?:object, system?:string, parts:Array, temperature?:number, json?:boolean, timeoutMs?:number|null, fast?:boolean, tier?:'fast'|'balanced'|'strong'|null, modelOverride?:string}} opts
  * @returns {Promise<{data:any, model:string, usage:{inputTokens:number, outputTokens:number, totalTokens:number}|null}>}
  */
-export async function generate({ apiKey, fetchFn = fetch, env = {}, system = '', parts, temperature = 0.1, json = true, timeoutMs = null, fast = false }) {
+export async function generate({
+  apiKey,
+  fetchFn = fetch,
+  env = {},
+  system = '',
+  parts,
+  temperature = 0.1,
+  json = true,
+  timeoutMs = null,
+  fast = false,
+  tier = null,
+  modelOverride = '',
+}) {
   if (!apiKey) throw new GeminiError('no_api_key', 'Chiave API Gemini non configurata.');
 
   // Con un tetto di tempo (c'è un secondo fornitore pronto) si fa UN solo tentativo e il tempo residuo
@@ -264,15 +307,26 @@ export async function generate({ apiKey, fetchFn = fetch, env = {}, system = '',
     env,
     ...(deadline ? { timeoutMs: Math.min(left(), Math.round(timeoutMs / 2)), attempts: 1 } : {}),
   });
-  const model = fast ? (resolved.generateFast || resolved.generate) : resolved.generate;
+
+  const effectiveFast = Boolean((fast || tier === 'fast') && tier !== 'strong' && tier !== 'balanced');
+  let model;
+  if (modelOverride) {
+    model = pickGenerateModel(resolved.rawModels || [], modelOverride, { tier });
+  } else if (tier === 'strong') {
+    model = resolved.generateStrong || resolved.generate;
+  } else if (effectiveFast) {
+    model = resolved.generateFast || resolved.generate;
+  } else {
+    model = resolved.generate;
+  }
 
   const body = {
     contents: [{ role: 'user', parts }],
     generationConfig: {
       temperature,
       ...(json ? { responseMimeType: 'application/json' } : {}),
-      // Per estrarre dati non serve che il modello "pensi" prima di rispondere: è tempo in più e basta.
-      ...(fast ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+      // Nella fascia fast (estrazione / domande istantanee) si azzera il budget di ragionamento.
+      ...(effectiveFast ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
     },
   };
   if (system) body.systemInstruction = { parts: [{ text: system }] };
@@ -334,9 +388,13 @@ export async function diagnose({ apiKey, fetchFn = fetch, env = {} }) {
   const probe = await step(`prova di risposta con ${list.value.generate}`, () => generate({ apiKey, fetchFn, env, parts: [{ text: 'Rispondi con {"ok":true}' }], temperature: 0 }));
   return {
     generateModel: list.value.generate,
+    generateFastModel: list.value.generateFast,
+    generateStrongModel: list.value.generateStrong,
     embedModel: list.value.embed,
     probeOk: probe.value.data?.ok === true,
+    usage: probe.value.usage ?? null,
     availableCount: list.value.available.length,
+    availableModels: list.value.availableModels || { chat: [], embedding: [] },
     timings: { listMs: list.ms, generateMs: probe.ms },
   };
 }

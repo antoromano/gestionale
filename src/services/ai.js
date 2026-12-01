@@ -3,9 +3,13 @@
 // + Profili di Prompt Specializzati (Agent Personas), modalità "Avvocato del Diavolo" e Ingestion Batch.
 
 import { store } from './store.js';
+import { cloud } from './cloud.js';
+import { getSupabase } from './supabase.js';
 import { aiGenerate, isAiConfigured, GeminiError } from './ai-client.js';
 import { querySecondBrain } from './brain.js';
 import { getAssistantProfile } from './assistant-profile.js';
+import { routeAiRequest } from './ai-router.js';
+import { createTraceTimer, recordTrace, estimateCostEur, hashPrompt } from './ai-trace.js';
 import {
   CANONICAL_DOMAINS,
   normalizeProfile,
@@ -264,13 +268,16 @@ export function composeSystemInstruction(payload) {
 
   const extraBlocks = [];
   if (payload.assistantProfile) {
+    if (payload.assistantProfile.identity_context) {
+      extraBlocks.push(`## Identità e Contesto Aziendale\n${payload.assistantProfile.identity_context}`);
+    }
     if (payload.assistantProfile.global_instructions) {
-      extraBlocks.push(`=== ISTRUZIONI PERSONALI DELL'UTENTE ===\n${payload.assistantProfile.global_instructions}`);
+      extraBlocks.push(`## Come rispondere (regole generali)\n${payload.assistantProfile.global_instructions}`);
     }
     const dom = payload.detectedDomain;
     const domRule = dom ? payload.assistantProfile.domain_rules?.[dom] : '';
     if (domRule) {
-      extraBlocks.push(`=== REGOLE PER L'AMBITO «${CANONICAL_DOMAINS[dom]?.label || dom}» ===\n${domRule}`);
+      extraBlocks.push(`## Regole per l'ambito «${CANONICAL_DOMAINS[dom]?.label || dom}»\n${domRule}`);
     }
   }
   if (Array.isArray(payload.liveSections) && payload.liveSections.length > 0) {
@@ -310,8 +317,8 @@ function collectPermittedLiveData(perms = {}) {
 
 /**
  * Elabora una richiesta con il profilo adatto.
- * Rispetta `brain_assistant_profiles` (istruzioni + regole per dominio + interruttori privacy)
- * e interroga sia lo store locale sia i chunk cloud su Supabase.
+ * Rispetta `brain_assistant_profiles` (`identity_context`, istruzioni, regole dominio, interruttori privacy),
+ * seleziona il tier tramite `ai-router.js`, interroga store locale + chunk cloud e registra il trace in `ai_traces`.
  */
 export async function processAiPrompt({
   prompt,
@@ -326,7 +333,9 @@ export async function processAiPrompt({
   activeModule = null,
   batchNotes = null,
   domain = null,
+  tierOverride = null,
 }) {
+  const timer = createTraceTimer();
   const settings = store.getSettings();
   const tz = settings.timezone || 'Europe/Rome';
   const assistantProfile = getAssistantProfile();
@@ -342,10 +351,10 @@ export async function processAiPrompt({
       : []);
 
   // Recupera il contesto cognitivo ibrido dal Second Brain (Livello 1 locale + cloud chunks + Livello 2 + Livello 3)
-  const brainContext = await querySecondBrain(prompt || '', {
+  const brainContext = await timer.measure('retrieval', () => querySecondBrain(prompt || '', {
     domain,
     profile: assistantProfile,
-  });
+  }));
 
   const liveSections = buildLiveSections(collectPermittedLiveData(perms), perms, {
     today: todayIn(tz),
@@ -369,25 +378,61 @@ export async function processAiPrompt({
     liveSections,
     domain,
   });
-  const normalizeOptions = { profile: payload.profile, devilsEvidence: payload.devilsEvidence };
-  const finish = (res, source, usage = null) => {
-    // L'Avvocato del Diavolo critica, non propone: scarta qualunque azione operativa restituita dal modello
-    const base = payload.profile === 'devils_advocate'
-      ? { ...res, clients_to_create: [], todos: [], appointments: [], body_log: null, finance_transactions: [], trading_items: [] }
-      : res;
-    return {
-      ...base,
-      brainContext,
-      profile: payload.profile,
-      source,
-      engine: 'ai',
-      aiCalls: 1,
-      usage,
-    };
+
+  const route = routeAiRequest({
+    task: payload.profile === 'ingestion_batch' ? 'ingestion_batch' : 'inspector',
+    question: prompt || '',
+    profile: payload.profile,
+    domain: payload.detectedDomain,
+    chunkCount: brainContext?.semanticMemories?.length || 0,
+    factCount: brainContext?.activeFacts?.length || 0,
+    devilsAdvocate: payload.devilsAdvocate,
+    manualTier: tierOverride,
+    routingConfig: settings.ai_routing || null,
+  });
+
+  const retrievedContext = {
+    chunks: (brainContext?.semanticMemories || []).map(m => ({
+      id: m.id,
+      title: m.title || '',
+      source_type: m.source_type || 'manual',
+      score: m.score ?? null,
+    })),
+    factIds: (brainContext?.activeFacts || []).map(f => f.id).filter(Boolean),
+    graphEdges: (brainContext?.graphConnections || []).map(g => ({
+      id: g.id || null,
+      hop: g.hop || 1,
+      source: g.source_label,
+      relation: g.relation_type,
+      target: g.target_label,
+    })),
+    liveSections: liveSections.map(s => s.kind),
+    profile: payload.profile,
   };
 
+  const systemPrompt = composeSystemInstruction(payload);
+  const promptHash = hashPrompt(systemPrompt);
+  const normalizeOptions = { profile: payload.profile, devilsEvidence: payload.devilsEvidence };
+
   if (!isAiConfigured()) {
-    throw new GeminiError('not_configured', 'L\'IA non è configurata: apri Impostazioni → Verifica IA.');
+    const snap = timer.snapshot();
+    const err = new GeminiError('not_configured', 'L\'IA non è configurata: apri Impostazioni → Verifica IA.');
+    await recordTrace({
+      source: 'inspector',
+      domain: payload.detectedDomain,
+      router_tier: route.tier,
+      router_reason: route.reason,
+      user_input: payload.prompt || '',
+      system_prompt: systemPrompt,
+      prompt_hash: promptHash,
+      retrieved_context: retrievedContext,
+      latency_ms: snap.latencyMs,
+      breakdown_ms: snap.breakdownMs,
+      status: 'error',
+      error_code: err.code,
+      error_message: err.message,
+    }, { client: getSupabase(), userId: cloud?.userId || null });
+    throw err;
   }
 
   try {
@@ -395,15 +440,86 @@ export async function processAiPrompt({
     if (payload.imageBase64) parts.push({ inline_data: { mime_type: payload.imageMimeType || 'image/jpeg', data: payload.imageBase64 } });
     if (payload.audioBase64) parts.push({ inline_data: { mime_type: payload.audioMimeType || 'audio/webm', data: payload.audioBase64 } });
 
-    const { data, via, usage } = await aiGenerate({
-      system: composeSystemInstruction(payload),
+    const genRes = await timer.measure('llm', () => aiGenerate({
+      system: systemPrompt,
       parts,
       temperature: payload.temperature ?? 0.1,
       json: true,
+      tier: route.tier,
+      providerOrder: route.providerOrder,
+      modelOverrides: route.modelOverrides,
+      skipEdgeTrace: true,
+    }));
+
+    const { data, via, usage, model, provider, fallbackReason } = genRes;
+    const snap = timer.snapshot();
+    const estimatedCostEur = estimateCostEur({
+      provider: provider || null,
+      model: model || null,
+      inputTokens: usage?.inputTokens ?? null,
+      outputTokens: usage?.outputTokens ?? null,
     });
-    return finish(normalizeAiResponse(data, existingClients, preselectedClientId, normalizeOptions), via === 'edge' ? 'edge_function' : 'gemini_direct', usage ?? null);
+
+    const { traceId } = await recordTrace({
+      source: 'inspector',
+      domain: payload.detectedDomain,
+      router_tier: route.tier,
+      router_reason: route.reason,
+      provider: provider || null,
+      model: model || null,
+      fallback_reason: fallbackReason || null,
+      user_input: payload.prompt || '',
+      system_prompt: systemPrompt,
+      prompt_hash: promptHash,
+      retrieved_context: retrievedContext,
+      raw_output: data,
+      usage: usage ?? null,
+      estimated_cost_eur: estimatedCostEur,
+      latency_ms: snap.latencyMs,
+      breakdown_ms: snap.breakdownMs,
+      status: 'ok',
+    }, { client: getSupabase(), userId: cloud?.userId || null });
+
+    const normalized = normalizeAiResponse(data, existingClients, preselectedClientId, normalizeOptions);
+    const base = payload.profile === 'devils_advocate'
+      ? { ...normalized, clients_to_create: [], todos: [], appointments: [], body_log: null, finance_transactions: [], trading_items: [] }
+      : normalized;
+
+    return {
+      ...base,
+      brainContext,
+      profile: payload.profile,
+      source: via === 'edge' ? 'edge_function' : 'gemini_direct',
+      engine: 'ai',
+      aiCalls: 1,
+      traceId,
+      model: model || null,
+      provider: provider || null,
+      fallbackReason: fallbackReason || null,
+      usage: usage ?? null,
+      estimatedCostEur,
+      latencyMs: snap.latencyMs,
+      breakdownMs: snap.breakdownMs,
+      routerTier: route.tier,
+      routerReason: route.reason,
+    };
   } catch (err) {
-    // Niente regole di ripiego: se l'IA non risponde l'errore arriva all'utente con il motivo
+    const snap = timer.snapshot();
+    await recordTrace({
+      source: 'inspector',
+      domain: payload.detectedDomain,
+      router_tier: route.tier,
+      router_reason: route.reason,
+      user_input: payload.prompt || '',
+      system_prompt: systemPrompt,
+      prompt_hash: promptHash,
+      retrieved_context: retrievedContext,
+      latency_ms: snap.latencyMs,
+      breakdown_ms: snap.breakdownMs,
+      status: 'error',
+      error_code: err?.code || 'error',
+      error_message: err?.message || String(err),
+    }, { client: getSupabase(), userId: cloud?.userId || null });
     console.warn('IA non disponibile:', err.code, err.message);
     throw err;
   }

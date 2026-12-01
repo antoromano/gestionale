@@ -62,11 +62,17 @@ npm run dev
 ```
 L'applicazione si aprirà su `http://localhost:5173`.
 
-### 3. Esecuzione Test Automatizzati
+### 3. Esecuzione Test Automatizzati e Controlli Pre-Push
 ```bash
 npm test
+npm run check
 ```
-Tutti i test unitari e di calcolo economico vengono eseguiti tramite **Vitest**.
+`npm run check` verifica nell'ordine: zero deriva dei moduli condivisi con le Edge Functions (`node scripts/sync-edge-shared.mjs --check`), l'intera suite **Vitest** (`npm test`) e la compilazione di produzione (`npm run build`).
+
+Per attivare il git hook locale `pre-push` (configurato anche automaticamente da `npm install` tramite `prepare`):
+```bash
+git config core.hooksPath .githooks
+```
 
 ### 4. Build per Produzione
 ```bash

@@ -4,6 +4,7 @@
 
 import { generateId } from '../utils/id.js';
 import { DEFAULT_BODY_COLUMNS, parseWorkoutNotation } from '../utils/body-parser.js';
+import { DEFAULT_AI_ROUTING } from './ai-router.js';
 import {
   getRecurrenceDates,
   getRecurrenceStart,
@@ -57,7 +58,16 @@ export const defaultSettings = {
   notion_sync_last_at: null,
   gemini_api_key: '',
   openai_api_key: '',      // chiave personale facoltativa: resta solo su questo dispositivo (di norma la chiave sta sul server)
+  anthropic_api_key: '',   // chiave personale Claude facoltativa: resta solo su questo dispositivo
   openai_chat_model: '',   // vuoto = scelta automatica del modello "mini" più recente
+  ai_routing: {
+    providerOrder: [...DEFAULT_AI_ROUTING.providerOrder],
+    tiers: {
+      fast: { ...DEFAULT_AI_ROUTING.tiers.fast },
+      balanced: { ...DEFAULT_AI_ROUTING.tiers.balanced },
+      strong: { ...DEFAULT_AI_ROUTING.tiers.strong },
+    },
+  },
   dev_hourly_rate: 50,
   business_type: 'software_dev',
   github_token: '',

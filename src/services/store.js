@@ -60,6 +60,8 @@ export const defaultSettings = {
   openai_api_key: '',      // chiave personale facoltativa: resta solo su questo dispositivo (di norma la chiave sta sul server)
   anthropic_api_key: '',   // chiave personale Claude facoltativa: resta solo su questo dispositivo
   openai_chat_model: '',   // vuoto = scelta automatica del modello "mini" più recente
+  ai_cache_enabled: true,  // cache L1/L2 delle risposte ripetute (attiva di default)
+  ai_cache_ttl_days: 7,    // durata cache risposte in giorni
   ai_routing: {
     providerOrder: [...DEFAULT_AI_ROUTING.providerOrder],
     tiers: {

@@ -75,7 +75,7 @@ export function toRow(table, item, userId) {
 
   if ('user_id' in cols && userId) row.user_id = userId;
   if ('extra' in cols) row.extra = extra;
-  if (table === 'brain_memories' && Array.isArray(row.embedding)) row.embedding = JSON.stringify(row.embedding);
+  if ((table === 'brain_memories' || table === 'brain_facts') && Array.isArray(row.embedding)) row.embedding = JSON.stringify(row.embedding);
   return row;
 }
 

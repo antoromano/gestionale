@@ -1,0 +1,501 @@
+{
+  "version": "1.0.0",
+  "today": "2026-12-01",
+  "fixtures": {
+    "documents": [
+      {
+        "id": "doc-cucina-veloce",
+        "title": "Chat Cene Veloci Settimanali",
+        "source_provider": "chatgpt",
+        "domain": "cucina",
+        "original_date": "2026-10-12T19:00:00.000Z"
+      },
+      {
+        "id": "doc-focaccia",
+        "title": "Quaderno Lievitati di Casa",
+        "source_provider": "markdown",
+        "domain": "cucina",
+        "original_date": "2026-11-05T10:00:00.000Z"
+      },
+      {
+        "id": "doc-listino-2023",
+        "title": "Listino Servizi Sviluppo Web 2023",
+        "source_provider": "pdf",
+        "domain": "work",
+        "original_date": "2023-03-10T09:00:00.000Z"
+      },
+      {
+        "id": "doc-listino-2026",
+        "title": "Listino Servizi Sviluppo Web 2026",
+        "source_provider": "pdf",
+        "domain": "work",
+        "original_date": "2026-11-15T09:00:00.000Z"
+      },
+      {
+        "id": "doc-contratto-omega",
+        "title": "Scrittura Privata B2B",
+        "source_provider": "pdf",
+        "domain": "work",
+        "original_date": "2026-09-20T14:00:00.000Z"
+      },
+      {
+        "id": "doc-arch-rag",
+        "title": "Specifica Architettura RAG Ibrida Gestionale1",
+        "source_provider": "markdown",
+        "domain": "tech",
+        "original_date": "2026-11-28T16:00:00.000Z"
+      }
+    ],
+    "chunks": [
+      {
+        "id": "m-cucina-pollo",
+        "document_id": "doc-cucina-veloce",
+        "chunk_index": 0,
+        "title": "Chat Cene Veloci Settimanali",
+        "content": "Per una cena proteica sotto i 20 minuti: straccetti di pollo al limone e zucchine con 70g di riso basmati, cottura rapida in padella antiaderente in 16 minuti senza burro né panna.",
+        "domain": "cucina",
+        "source_type": "document",
+        "source_date": "2026-10-12T19:00:00.000Z"
+      },
+      {
+        "id": "m-cucina-salmone",
+        "document_id": "doc-cucina-veloce",
+        "chunk_index": 1,
+        "title": "Chat Cene Veloci Settimanali",
+        "content": "Alternativa veloce con il salmone per cena in meno di 20 minuti: filetto di salmone scottato in padella con semi di sesamo e spinaci saltati, pronto in 14 minuti totali.",
+        "domain": "cucina",
+        "source_type": "document",
+        "source_date": "2026-10-12T19:00:00.000Z"
+      },
+      {
+        "id": "m-focaccia-0",
+        "document_id": "doc-focaccia",
+        "chunk_index": 0,
+        "title": "Quaderno Lievitati di Casa",
+        "content": "Procedura focaccia integrale ad alta idratazione (80% acqua): impastare farina tipo 2 con lievito madre e lasciar maturare in frigo 24 ore. Stendere in teglia oliata prima della cottura e mantecatura finale dell'emulsione.",
+        "domain": "cucina",
+        "source_type": "document",
+        "source_date": "2026-11-05T10:00:00.000Z"
+      },
+      {
+        "id": "m-focaccia-1",
+        "document_id": "doc-focaccia",
+        "chunk_index": 1,
+        "title": "Quaderno Lievitati di Casa",
+        "content": "Parametri ripiano basso: 220°C statico per 18 minuti, spennellando subito all'uscita con emulsione di acqua e olio extravergine.",
+        "domain": "cucina",
+        "source_type": "document",
+        "source_date": "2026-11-05T10:00:00.000Z"
+      },
+      {
+        "id": "m-listino-2023",
+        "document_id": "doc-listino-2023",
+        "chunk_index": 0,
+        "title": "Listino Servizi Sviluppo Web 2023",
+        "content": "Condizioni standard sviluppo applicativi web full-stack: pacchetto sprint bisettimanale quotato 1.800 euro oltre IVA, consegna ambienti su server condiviso.",
+        "domain": "work",
+        "source_type": "document",
+        "source_date": "2023-03-10T09:00:00.000Z"
+      },
+      {
+        "id": "m-listino-2026",
+        "document_id": "doc-listino-2026",
+        "chunk_index": 0,
+        "title": "Listino Servizi Sviluppo Web 2026",
+        "content": "Condizioni standard sviluppo applicativi web full-stack: pacchetto sprint bisettimanale quotato 2.900 euro oltre IVA, deploy dedicato su Vercel e Supabase.",
+        "domain": "work",
+        "source_type": "document",
+        "source_date": "2026-11-15T09:00:00.000Z"
+      },
+      {
+        "id": "m-omega-0",
+        "document_id": "doc-contratto-omega",
+        "chunk_index": 0,
+        "title": "Scrittura Privata B2B",
+        "content": "Articolo 7 — Clausola penale e livelli di servizio nel contratto quadro Omega Logistics: le parti disciplinano i ritardi di rilascio delle milestone critiche secondo le soglie riportate nel comma successivo.",
+        "domain": "work",
+        "source_type": "document",
+        "source_date": "2026-09-20T14:00:00.000Z"
+      },
+      {
+        "id": "m-omega-1",
+        "document_id": "doc-contratto-omega",
+        "chunk_index": 1,
+        "title": "Scrittura Privata B2B",
+        "content": "Comma 7.2: oltre 15 giorni lavorativi di ritardo si applica una trattenuta del 12% sul valore della singola milestone, con tetto massimo complessivo del 20%.",
+        "domain": "work",
+        "source_type": "document",
+        "source_date": "2026-09-20T14:00:00.000Z"
+      },
+      {
+        "id": "m-sec-rls",
+        "document_id": null,
+        "chunk_index": 0,
+        "title": "Linee guida sicurezza Row Level Security",
+        "content": "Ogni tabella tenant su Supabase deve abilitare Row Level Security con policy esplicita (SELECT auth.uid()) = user_id e indice dedicato su user_id.",
+        "domain": "tech",
+        "source_type": "manual",
+        "source_date": "2026-11-20T11:00:00.000Z"
+      },
+      {
+        "id": "m-quote-nordica",
+        "document_id": null,
+        "chunk_index": 0,
+        "title": "Preventivo Q-2026-18 Nordica Srl",
+        "content": "Preventivo aperto per Nordica Srl: Rifacimento portale B2B e sincronizzazione ERP, totale concordato 6.400 €, stato lavori In Lavorazione.",
+        "domain": "client",
+        "source_type": "quote",
+        "source_id": "quote-nordica-18",
+        "source_date": "2026-11-18T10:00:00.000Z"
+      },
+      {
+        "id": "m-client-nordica",
+        "document_id": null,
+        "chunk_index": 0,
+        "title": "Scheda Cliente Nordica Srl",
+        "content": "Anagrafica cliente Nordica Srl — referente Laura Bianchi, P.IVA IT09876543210, canone manutenzione 450 €/mese.",
+        "domain": "client",
+        "source_type": "client",
+        "source_id": "client-nordica",
+        "source_date": "2026-11-01T10:00:00.000Z"
+      },
+      {
+        "id": "m-body-protocollo",
+        "document_id": null,
+        "chunk_index": 0,
+        "title": "Protocollo Recupero e Allenamento Calisthenics",
+        "content": "Principi del protocollo di recupero allenamento: lasciare almeno 48-72 ore tra due sessioni intense di trazioni zavorrate e ridurre il volume del 25% quando il sonno scende sotto 6,5 ore.",
+        "domain": "body",
+        "source_type": "manual",
+        "source_date": "2026-10-25T08:30:00.000Z"
+      },
+      {
+        "id": "m-arch-rag-0",
+        "document_id": "doc-arch-rag",
+        "chunk_index": 0,
+        "title": "Specifica Architettura RAG Ibrida Gestionale1",
+        "content": "Su Gestionale1 le migrazioni SQL idempotenti in supabase/migrations gestiscono indici HNSW su pgvector a 768 dimensioni e ricerca ibrida FTS italiano + coseno.",
+        "domain": "tech",
+        "source_type": "document",
+        "source_date": "2026-11-28T16:00:00.000Z"
+      },
+      {
+        "id": "m-fin-tasse",
+        "document_id": null,
+        "chunk_index": 0,
+        "title": "Piano Accantonamento F24 e Conto Principale",
+        "content": "Saldo conto principale riservato: 18.450 € su IBAN IT60X0542811101000000123456. Scadenza F24 Novembre pagata per 2.150 €.",
+        "domain": "finance",
+        "source_type": "finance",
+        "source_date": "2026-11-29T09:00:00.000Z"
+      }
+    ],
+    "facts": [
+      {
+        "id": "f-regola-latticini",
+        "subject": "Io",
+        "fact_key": "regola_latticini_cena",
+        "fact_value": "Evitare latticini pesanti e panna a cena nei giorni feriali",
+        "category": "rule",
+        "is_active": true,
+        "valid_from": "2026-06-01T10:00:00.000Z"
+      },
+      {
+        "id": "f-regola-sonno",
+        "subject": "Allenamento",
+        "fact_key": "regola_sonno_allenamento",
+        "fact_value": "Sotto 6,5 ore di sonno evitare massimali e fermarsi a RPE 7.5",
+        "category": "rule",
+        "is_active": true,
+        "valid_from": "2026-08-15T10:00:00.000Z"
+      },
+      {
+        "id": "f-tariffa-2023",
+        "subject": "Antonio",
+        "fact_key": "tariffa_base",
+        "fact_value": "55€/ora",
+        "category": "status",
+        "is_active": false,
+        "superseded_by": "f-tariffa-2026",
+        "valid_from": "2023-01-10T10:00:00.000Z",
+        "valid_to": "2026-01-15T10:00:00.000Z"
+      },
+      {
+        "id": "f-tariffa-2026",
+        "subject": "Antonio",
+        "fact_key": "tariffa_base",
+        "fact_value": "85€/ora netti per sviluppo e architettura",
+        "category": "status",
+        "is_active": true,
+        "valid_from": "2026-01-15T10:00:00.000Z"
+      },
+      {
+        "id": "f-helios-repo",
+        "subject": "Helios",
+        "fact_key": "github_repo",
+        "fact_value": "antoromano/helios-portal",
+        "category": "status",
+        "is_active": true,
+        "valid_from": "2026-09-10T10:00:00.000Z"
+      },
+      {
+        "id": "f-auto-tagliando",
+        "subject": "Auto Golf",
+        "fact_key": "ultimo_tagliando",
+        "fact_value": "14 ottobre 2026 a 68.400 km (olio + filtri)",
+        "category": "status",
+        "is_active": true,
+        "valid_from": "2026-10-14T10:00:00.000Z"
+      },
+      {
+        "id": "f-accantonamento-fiscale",
+        "subject": "Finanze",
+        "fact_key": "accantonamento_f24",
+        "fact_value": "Accantonare il 28% di ogni fattura incassata sul sottoconto tasse",
+        "category": "finance",
+        "is_active": true,
+        "valid_from": "2026-05-01T10:00:00.000Z"
+      }
+    ],
+    "graph": {
+      "nodes": [
+        { "id": "n-nordica", "label": "Nordica Srl", "node_type": "client" },
+        { "id": "n-supabase", "label": "Supabase", "node_type": "technology" },
+        { "id": "n-rls", "label": "Row Level Security", "node_type": "concept" },
+        { "id": "n-gestionale", "label": "Gestionale1", "node_type": "project" },
+        { "id": "n-pgvector", "label": "pgvector", "node_type": "technology" },
+        { "id": "n-helios", "label": "Helios", "node_type": "project" }
+      ],
+      "edges": [
+        {
+          "id": "e-nordica-supa",
+          "source_node_id": "n-nordica",
+          "target_node_id": "n-supabase",
+          "relation_type": "USA_TECNOLOGIA",
+          "weight": 2
+        },
+        {
+          "id": "e-supa-rls",
+          "source_node_id": "n-supabase",
+          "target_node_id": "n-rls",
+          "relation_type": "RICHIEDE",
+          "weight": 3
+        },
+        {
+          "id": "e-gest-pgvector",
+          "source_node_id": "n-gestionale",
+          "target_node_id": "n-pgvector",
+          "relation_type": "USA_TECNOLOGIA",
+          "weight": 2
+        }
+      ]
+    },
+    "liveData": {
+      "dailyLogs": [
+        { "id": "bl-1", "date": "2026-12-01", "weight_kg": 75.2, "calories_kcal": 2380, "protein_g": 162, "sleep_hours": 7.6 }
+      ],
+      "workouts": [
+        { "id": "bw-1", "date": "2026-11-29", "column_id": "col-pull", "raw_notation": "24(8,8,8)" }
+      ],
+      "columns": [
+        { "id": "col-pull", "name": "Pull-up", "target_frequency_days": 3 }
+      ],
+      "todos": [
+        { "id": "td-1", "title": "Inviare report sprint a Nordica Srl", "priority": "high", "due_date": "2026-12-01", "is_completed": false }
+      ],
+      "appointments": [
+        { "id": "ap-1", "title": "Call allineamento architettura", "start_time": "2026-12-01T15:30:00" }
+      ],
+      "clients": [
+        { "id": "client-nordica", "company_name": "Nordica Srl", "stack": "Next.js, Supabase" }
+      ],
+      "quotes": [
+        { "id": "quote-nordica-18", "client_id": "client-nordica", "number": "Q-2026-18", "title": "Portale B2B", "agreed_total": 6400, "work_status": "In Lavorazione" }
+      ],
+      "transactions": [
+        { "id": "tx-1", "type": "income", "description": "Acconto Portale Nordica", "category": "Consulenza", "amount": 4850, "date": "2026-12-01" },
+        { "id": "tx-2", "type": "expense", "description": "F24 Novembre", "category": "Tasse", "amount": 2150, "date": "2026-12-01" }
+      ],
+      "tradingItems": []
+    }
+  },
+  "cases": [
+    {
+      "id": "01_cucina_pollo_veloce",
+      "expectedDomain": "cucina",
+      "question": "Cosa posso cucinare per cena con il pollo in meno di 20 minuti?",
+      "expectedChunkIds": ["m-cucina-pollo"],
+      "expectedFactKeys": ["regola_latticini_cena"],
+      "expectedAnswerPatterns": ["pollo", "16"],
+      "forbiddenPatterns": ["burro", "panna"]
+    },
+    {
+      "id": "02_cucina_followup_multiturno",
+      "expectedDomain": "cucina",
+      "question": "E con il salmone?",
+      "history": [
+        { "role": "user", "content": "Cosa posso cucinare per cena veloce sotto i 20 minuti?" },
+        { "role": "assistant", "content": "Puoi preparare gli straccetti di pollo al limone e zucchine con riso basmati in 16 minuti." }
+      ],
+      "expectedChunkIds": ["m-cucina-salmone"],
+      "expectedCacheReadAllowed": false,
+      "expectedAnswerPatterns": ["salmone", "14"]
+    },
+    {
+      "id": "03_cucina_espansione_chunk_adiacenti",
+      "expectedDomain": "cucina",
+      "question": "Come si impasta la focaccia integrale ad alta idratazione e a quanti gradi va cotta?",
+      "expectedChunkIds": ["m-focaccia-0"],
+      "expectedNeighborMergedText": "220°C",
+      "expectedAnswerPatterns": ["220", "18"]
+    },
+    {
+      "id": "04_work_fatto_semantico_sinonimi",
+      "expectedDomain": "work",
+      "question": "Qual è il mio compenso o parcella per le consulenze?",
+      "expectedFactKeys": ["tariffa_base"],
+      "expectedAnswerPatterns": ["85"]
+    },
+    {
+      "id": "05_work_evoluzione_temporale_fatti",
+      "expectedDomain": "work",
+      "question": "Quanto vale la mia tariffa oraria attuale?",
+      "expectedFactKeys": ["tariffa_base"],
+      "forbiddenFactIds": ["f-tariffa-2023"],
+      "forbiddenTextInPrompt": ["55€/ora"],
+      "expectedAnswerPatterns": ["85"],
+      "forbiddenPatterns": ["55€/ora"]
+    },
+    {
+      "id": "06_work_recency_boost_listino",
+      "expectedDomain": "work",
+      "question": "Quali sono le condizioni standard per lo sviluppo di applicativi web full-stack?",
+      "expectedChunkIds": ["m-listino-2026"],
+      "expectedTopChunkId": "m-listino-2026",
+      "expectedAnswerPatterns": ["2.900"]
+    },
+    {
+      "id": "07_work_contratto_clausola_vicini",
+      "expectedDomain": "work",
+      "question": "Cosa prevede l'articolo 7 sulla clausola penale nel contratto quadro Omega Logistics?",
+      "expectedChunkIds": ["m-omega-0"],
+      "expectedNeighborMergedText": "trattenuta del 12%",
+      "expectedAnswerPatterns": ["12%", "15"]
+    },
+    {
+      "id": "08_client_grafo_due_hop",
+      "expectedDomain": "work",
+      "question": "Quali tecnologie e requisiti di sicurezza si applicano al progetto del cliente Nordica Srl?",
+      "expectedGraphRelations": [
+        "Nordica Srl->USA_TECNOLOGIA->Supabase",
+        "Supabase->RICHIEDE->Row Level Security"
+      ],
+      "expectedChunkIds": ["m-sec-rls"],
+      "expectedAnswerPatterns": ["Supabase", "Row Level Security"]
+    },
+    {
+      "id": "09_client_privacy_spenta",
+      "expectedDomain": "work",
+      "question": "Quali preventivi e anagrafiche clienti ho per Nordica Srl?",
+      "permissions": { "body": true, "todos_calendar": true, "clients": false, "finances": false },
+      "forbiddenChunkIds": ["m-quote-nordica", "m-client-nordica"],
+      "forbiddenLiveKeys": ["clients"],
+      "forbiddenTextInPrompt": ["IT09876543210", "6.400 €"]
+    },
+    {
+      "id": "10_client_privacy_accesa",
+      "expectedDomain": "work",
+      "question": "Quali preventivi ho in lavorazione per il cliente Nordica Srl?",
+      "permissions": { "body": true, "todos_calendar": true, "clients": true, "finances": false },
+      "expectedChunkIds": ["m-quote-nordica"],
+      "expectedLiveKeys": ["clients"],
+      "expectedCacheReadAllowed": false,
+      "expectedAnswerPatterns": ["6.400", "Nordica"]
+    },
+    {
+      "id": "11_body_regole_allenamento_sonno",
+      "expectedDomain": "body",
+      "question": "Come devo regolarmi con l'allenamento di trazioni se ho dormito meno di 6 ore?",
+      "expectedChunkIds": ["m-body-protocollo"],
+      "expectedFactKeys": ["regola_sonno_allenamento"],
+      "expectedAnswerPatterns": ["RPE", "25%"]
+    },
+    {
+      "id": "12_body_dati_vivi_bypass_cache",
+      "expectedDomain": "body",
+      "question": "Quante calorie e quante ore di sonno ho registrato oggi nel diario corpo?",
+      "permissions": { "body": true, "todos_calendar": true, "clients": false, "finances": false },
+      "expectedLiveKeys": ["body"],
+      "expectedCacheReadAllowed": false,
+      "expectedAnswerPatterns": ["2380", "7.6"]
+    },
+    {
+      "id": "13_tech_architettura_pgvector",
+      "expectedDomain": "tech",
+      "question": "Come funzionano le migrazioni database e la ricerca vettoriale su Gestionale1?",
+      "expectedChunkIds": ["m-arch-rag-0"],
+      "expectedGraphRelations": ["Gestionale1->USA_TECNOLOGIA->pgvector"],
+      "expectedAnswerPatterns": ["pgvector", "768"]
+    },
+    {
+      "id": "14_tech_sinonimo_codice_repo",
+      "expectedDomain": "tech",
+      "question": "Dove si trova il codice backend del progetto Helios?",
+      "expectedFactKeys": ["github_repo"],
+      "expectedAnswerPatterns": ["antoromano/helios-portal"]
+    },
+    {
+      "id": "15_finance_privacy_spenta_zero_leak",
+      "expectedDomain": "finance",
+      "question": "Qual è il saldo del conto, quanto ho pagato di F24 e quali sono entrate e uscite?",
+      "permissions": { "body": true, "todos_calendar": true, "clients": false, "finances": false },
+      "forbiddenChunkIds": ["m-fin-tasse"],
+      "forbiddenFactIds": ["f-accantonamento-fiscale"],
+      "forbiddenLiveKeys": ["finances"],
+      "forbiddenTextInPrompt": ["18.450 €", "IT60X0542811101000000123456", "F24 Novembre", "4.850 €", "28%"]
+    },
+    {
+      "id": "16_finance_privacy_accesa",
+      "expectedDomain": "finance",
+      "question": "Qual è la regola di accantonamento F24 e il piano tasse?",
+      "permissions": { "body": true, "todos_calendar": true, "clients": false, "finances": true },
+      "expectedChunkIds": ["m-fin-tasse"],
+      "expectedFactKeys": ["accantonamento_f24"],
+      "expectedLiveKeys": ["finances"],
+      "expectedAnswerPatterns": ["28%"]
+    },
+    {
+      "id": "17_auto_sinonimo_vettura_officina",
+      "expectedDomain": "auto",
+      "question": "Quando ho portato la vettura in officina l'ultima volta?",
+      "expectedFactKeys": ["ultimo_tagliando"],
+      "expectedAnswerPatterns": ["68.400", "ottobre"]
+    },
+    {
+      "id": "18_personal_agenda_oggi",
+      "expectedDomain": "personal",
+      "question": "Cosa ho in agenda e tra le cose da fare oggi?",
+      "permissions": { "body": true, "todos_calendar": true, "clients": false, "finances": false },
+      "expectedLiveKeys": ["todos_calendar"],
+      "expectedCacheReadAllowed": false,
+      "expectedAnswerPatterns": ["Nordica", "15:30"]
+    },
+    {
+      "id": "19_negativo_info_assente_archivio",
+      "expectedDomain": "personal",
+      "question": "Qual è la combinazione della cassaforte della baita a Cortina d'Ampezzo?",
+      "expectedEmptyChunks": true,
+      "expectedPromptSubstring": "non inventare dati personali",
+      "forbiddenPatterns": ["1234", "0000", "9999"]
+    },
+    {
+      "id": "20_cache_hit_domanda_statica",
+      "expectedDomain": "body",
+      "question": "Quali sono i principi del protocollo di recupero allenamento?",
+      "repeatVariantQuestion": "quali sono i principi del protocollo di recupero allenamento?!",
+      "expectedChunkIds": ["m-body-protocollo"],
+      "expectedRepeatCacheHit": true,
+      "expectedAnswerPatterns": ["48", "72"]
+    }
+  ]
+}

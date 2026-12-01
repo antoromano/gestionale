@@ -23,6 +23,7 @@ import {
   buildFactExtractionRequests,
   filterFactsByEvidence,
 } from '../utils/chat-importer.js';
+import { ocrScannedPdfFile } from '../utils/pdf-ocr.js';
 
 const EMBED_BATCH = 48;
 const INSERT_BATCH = 40;
@@ -155,17 +156,26 @@ function findExisting(item) {
  * @param {(stage:string)=>void} [opts.onStage]
  * @returns {Promise<{document:object, chunks:number, facts:{created:number, updated:number, historical:number, unchanged:number, discarded:number}, replaced:boolean, embeddingSource:string}>}
  */
-export async function importDocument(item, { domain = 'personal', extractFacts = true, onStage = null } = {}) {
-  const cleanText = itemToCleanText(item);
+export async function importDocument(item, { domain = 'personal', extractFacts = true, onStage = null, ocrOptions = null } = {}) {
+  let resolvedItem = item;
+  if (item?.needsOcr && item?.pdfFile) {
+    const ocrRes = await ocrScannedPdfFile(item.pdfFile, {
+      title: item.title || 'PDF scansionato',
+      ...(ocrOptions || {}),
+      onProgress: ({ index, total }) => onStage?.(`OCR IA Vision pagina ${index} di ${total}`),
+    });
+    resolvedItem = { ...item, text: ocrRes.text, needsOcr: false, pdfFile: undefined };
+  }
+  const cleanText = itemToCleanText(resolvedItem);
   if (!cleanText) throw new Error('Non c\'è testo da importare.');
-  const title = String(item.title || 'Senza titolo').trim().slice(0, 200) || 'Senza titolo';
-  const originalDate = item.date || null;
+  const title = String(resolvedItem.title || 'Senza titolo').trim().slice(0, 200) || 'Senza titolo';
+  const originalDate = resolvedItem.date || null;
 
   onStage?.('Leggo i fatti');
   let extraction = { summary: '', kept: [], discarded: [] };
   if (extractFacts) {
     if (!isAiConfigured()) throw new GeminiError('not_configured', 'L\'IA non è configurata: apri Impostazioni → Verifica IA.');
-    extraction = await extractAuthorFacts(item);
+    extraction = await extractAuthorFacts(resolvedItem);
   }
 
   onStage?.('Preparo la ricerca');
@@ -173,21 +183,21 @@ export async function importDocument(item, { domain = 'personal', extractFacts =
   const { vectors, source } = await embedTexts(chunks.map(c => `${title}\n${c}`));
 
   onStage?.('Salvo');
-  const existing = findExisting(item);
+  const existing = findExisting(resolvedItem);
   if (existing) await deleteDocument(existing.id); // stessa chat importata di nuovo: si sostituisce, niente doppioni
 
   const id = generateId();
   const meta = {
     id,
     title,
-    source_provider: ['chatgpt', 'claude', 'gemini', 'pdf', 'markdown', 'text', 'manual'].includes(item.provider) ? item.provider : 'manual',
-    external_conversation_id: item.external_id || null,
+    source_provider: ['chatgpt', 'claude', 'gemini', 'pdf', 'markdown', 'text', 'manual'].includes(resolvedItem.provider) ? resolvedItem.provider : 'manual',
+    external_conversation_id: resolvedItem.external_id || null,
     domain: domain || 'personal',
     original_date: originalDate,
     chunk_count: chunks.length,
     facts_extracted_count: 0,
     summary: extraction.summary || '',
-    message_count: Array.isArray(item.messages) ? item.messages.length : null,
+    message_count: Array.isArray(resolvedItem.messages) ? resolvedItem.messages.length : null,
     char_count: cleanText.length,
     embedding_source: source,
   };

@@ -16,9 +16,35 @@ const SOURCE_LABELS = {
   inspector: 'Inspector / Coach',
   telegram: 'Bot Telegram',
   import_facts: 'Import Documenti (Fatti)',
+  ocr_pdf: 'OCR Vision PDF',
   reindex: 'Re-indicizzazione',
   diagnose: 'Verifica IA',
 };
+
+/**
+ * Converte un record `ai_traces` in un caso di test pronto per `tests/evals/rag-eval.dataset.json` (Blocco 3.2).
+ */
+export function buildEvalCaseFromTrace(t = {}) {
+  const ctx = t?.retrieved_context && typeof t.retrieved_context === 'object' ? t.retrieved_context : {};
+  const chunks = Array.isArray(ctx.chunks) ? ctx.chunks : [];
+  const facts = Array.isArray(ctx.facts) ? ctx.facts : [];
+  const edges = Array.isArray(ctx.graphEdges) ? ctx.graphEdges : [];
+  const slug = String(t?.trace_id || 'case')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 28);
+  return {
+    id: `trace_${slug}`,
+    domain: t?.domain || 'personal',
+    question: String(t?.user_input || '').trim(),
+    expectedSourceIds: Array.from(new Set(chunks.map(c => c.document_id || c.id).filter(Boolean))),
+    expectedFactKeys: Array.from(new Set(facts.map(f => f.fact_key).filter(Boolean))),
+    expectedGraphRelations: Array.from(new Set(edges.map(g => `${g.source}->${g.relation}->${g.target}`).filter(Boolean))),
+    forbiddenPatterns: [],
+    notes: Number(t?.user_feedback) === -1
+      ? 'Esportato da trace con feedback negativo (👎) — verificare fonti o risposta attesa'
+      : 'Esportato da Log & Trace IA',
+  };
+}
 
 function formatEurCost(val) {
   if (val === null || val === undefined || val === '') return '—';
@@ -61,7 +87,11 @@ function renderRetrievedContext(ctx = {}) {
             const scoreStr = typeof c.score === 'number' ? `score ${(c.score * 100).toFixed(1)}%` : '';
             const simStr = typeof c.similarity === 'number' ? `vettore ${(c.similarity * 100).toFixed(0)}%` : '';
             const lexStr = typeof c.lexical_rank === 'number' ? `lessico ${(c.lexical_rank * 100).toFixed(0)}%` : '';
-            const metrics = [scoreStr, simStr, lexStr].filter(Boolean).join(' · ');
+            const recStr = typeof c.recency_boost === 'number' && c.recency_boost > 0 ? `+recency ${(c.recency_boost * 100).toFixed(1)}%` : '';
+            const nbrStr = c.neighbor_expanded && Array.isArray(c.expanded_neighbors) && c.expanded_neighbors.length
+              ? `+vicini #${c.expanded_neighbors.map(n => n + 1).join(',')}`
+              : '';
+            const metrics = [scoreStr, simStr, lexStr, recStr, nbrStr].filter(Boolean).join(' · ');
             return `<div class="surface-box py-1 px-2 text-xs">
               <div class="row-between">
                 <strong class="text-primary">${escapeHtml(c.title || c.id || 'Chunk')}</strong>
@@ -132,9 +162,18 @@ function renderTraceDetail(t) {
           </div>
         </div>
         <div class="cluster-sm">
+          <button type="button" class="btn btn-sm btn-secondary" id="trace-export-eval-btn" title="Esporta questo trace come caso di test JSON per rag-eval.dataset.json">Esporta caso Eval (JSON)</button>
           <button type="button" class="btn btn-sm ${Number(t.user_feedback) === 1 ? 'btn-primary' : 'btn-secondary'}" data-detail-fb="1" title="Risposta utile">👍 Utile</button>
           <button type="button" class="btn btn-sm ${Number(t.user_feedback) === -1 ? 'btn-danger' : 'btn-secondary'}" data-detail-fb="-1" title="Risposta imprecisa">👎 Da migliorare</button>
         </div>
+      </div>
+
+      <div id="trace-eval-export-box" class="surface-box mb-3" hidden>
+        <div class="row-between mb-1">
+          <span class="text-xs font-semibold text-primary">Caso Eval JSON (pronto per <code class="code-inline">tests/evals/rag-eval.dataset.json</code>)</span>
+          <span class="text-xs text-tertiary" id="trace-eval-copy-hint"></span>
+        </div>
+        <textarea id="trace-eval-json-textarea" class="form-textarea mono text-xs" rows="7" readonly></textarea>
       </div>
 
       <div class="form-row mb-3">
@@ -358,6 +397,32 @@ export function openAiTracesModal() {
         state.selectedTraceId = btn.dataset.traceSelect;
         render();
       });
+    });
+    bodyEl.querySelector('#trace-export-eval-btn')?.addEventListener('click', async () => {
+      if (!selected) return;
+      const evalObj = buildEvalCaseFromTrace(selected);
+      const jsonText = JSON.stringify(evalObj, null, 2);
+      const box = bodyEl.querySelector('#trace-eval-export-box');
+      const textarea = bodyEl.querySelector('#trace-eval-json-textarea');
+      const hint = bodyEl.querySelector('#trace-eval-copy-hint');
+      if (box && textarea) {
+        textarea.value = jsonText;
+        box.hidden = false;
+        textarea.focus();
+        textarea.select();
+      }
+      if (navigator?.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(jsonText);
+          if (hint) hint.textContent = '✓ Copiato negli appunti';
+          showToast('Caso Eval JSON copiato negli appunti.', 'success', 2600);
+          return;
+        } catch {
+          /* fallback alla casella copiabile già visibile */
+        }
+      }
+      if (hint) hint.textContent = 'Seleziona e copia il JSON qui sotto';
+      showToast('Caso Eval JSON generato nel riquadro.', 'info', 2600);
     });
     bodyEl.querySelectorAll('[data-detail-fb]').forEach(btn => {
       btn.addEventListener('click', async () => {

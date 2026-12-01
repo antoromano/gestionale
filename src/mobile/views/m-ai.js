@@ -183,6 +183,8 @@ function renderBubble(m, i) {
       </div>
       <div class="m-bubble-meta">
         <button type="button" class="m-link" data-rule="${i}">+ Salva regola${m.suggestedRule ? ' (proposta pronta)' : ''}</button>
+        ${m.question ? `<button type="button" class="m-link" data-regen="${i}" ${chat.busy ? 'disabled' : ''}>↻ Rigenera</button>` : ''}
+        ${m.cacheHit ? '<span class="m-tag green">⚡ Da cache (0 €)</span>' : ''}
         ${modelMeta ? `<span class="m-trace-meta">${esc(modelMeta)}</span>` : ''}
         ${m.traceId ? `
           <span class="m-fb-group" role="group" aria-label="Valuta risposta">
@@ -266,11 +268,20 @@ function openRuleSheet(m, rerender) {
   });
 }
 
-async function sendQuestion(text, rerender) {
+async function sendQuestion(text, rerender, { bypassCache = false, replaceIndex = null } = {}) {
   const question = String(text || '').trim();
   if (!question || chat.busy) return;
-  const history = chat.messages.filter(m => !m.error).map(m => ({ role: m.role, content: m.content }));
-  chat.messages.push({ role: 'user', content: question });
+  let history;
+  if (typeof replaceIndex === 'number' && replaceIndex >= 0 && chat.messages[replaceIndex]) {
+    const userTurnIdx = replaceIndex > 0 && chat.messages[replaceIndex - 1]?.role === 'user' ? replaceIndex - 1 : replaceIndex;
+    history = chat.messages
+      .slice(0, userTurnIdx)
+      .filter(m => !m.error)
+      .map(m => ({ role: m.role, content: m.content }));
+  } else {
+    history = chat.messages.filter(m => !m.error).map(m => ({ role: m.role, content: m.content }));
+    chat.messages.push({ role: 'user', content: question });
+  }
   chat.busy = true;
   chat.draft = '';
   rerender();
@@ -279,9 +290,11 @@ async function sendQuestion(text, rerender) {
       question,
       history,
       tierOverride: chat.tierOverride === 'auto' ? null : chat.tierOverride,
+      bypassCache,
     });
-    chat.messages.push({
+    const assistantMsg = {
       role: 'assistant',
+      question,
       content: res.answer,
       sources: res.sources,
       domain: res.domain,
@@ -290,11 +303,23 @@ async function sendQuestion(text, rerender) {
       model: res.model,
       traceId: res.traceId || null,
       routerTier: res.routerTier || null,
+      cacheHit: Boolean(res.cacheHit),
+      cacheKind: res.cacheKind || null,
       feedback: null,
-    });
+    };
+    if (typeof replaceIndex === 'number' && replaceIndex >= 0 && chat.messages[replaceIndex]) {
+      chat.messages[replaceIndex] = assistantMsg;
+    } else {
+      chat.messages.push(assistantMsg);
+    }
   } catch (err) {
-    chat.messages.push({ role: 'assistant', content: '', error: err.message || String(err) });
-    chat.draft = question;
+    const errMsg = { role: 'assistant', question, content: '', error: err.message || String(err) };
+    if (typeof replaceIndex === 'number' && replaceIndex >= 0 && chat.messages[replaceIndex]) {
+      chat.messages[replaceIndex] = errMsg;
+    } else {
+      chat.messages.push(errMsg);
+      chat.draft = question;
+    }
   } finally {
     chat.busy = false;
     rerender();
@@ -780,6 +805,11 @@ export function render(container, ctx) {
     container.querySelectorAll('[data-rule]').forEach(b => b.addEventListener('click', () => {
       const m = chat.messages[Number(b.dataset.rule)];
       if (m) openRuleSheet(m, rerender);
+    }));
+    container.querySelectorAll('[data-regen]').forEach(b => b.addEventListener('click', () => {
+      const idx = Number(b.dataset.regen);
+      const m = chat.messages[idx];
+      if (m?.question) sendQuestion(m.question, rerender, { bypassCache: true, replaceIndex: idx });
     }));
     if (chat.messages.length) {
       const thread = container.querySelector('#chat-thread');

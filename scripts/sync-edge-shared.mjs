@@ -18,6 +18,7 @@ export const COPIES = [
   ['src/services/ai-providers.js', 'supabase/functions/gemini-assistant/ai-providers.js'],
   ['src/services/ai-router.js', 'supabase/functions/gemini-assistant/ai-router.js'],
   ['src/services/ai-trace.js', 'supabase/functions/gemini-assistant/ai-trace.js'],
+  ['src/services/ai-cache.js', 'supabase/functions/gemini-assistant/ai-cache.js'],
   // Chat personale ("Chiedi a te stesso"): stesso motore per l'app e per il comando /ask di Telegram
   ['src/services/rag-core.js', 'supabase/functions/personal-rag-chat/rag-core.js'],
   ['src/services/rag-server.js', 'supabase/functions/personal-rag-chat/rag-server.js'],
@@ -25,10 +26,12 @@ export const COPIES = [
   ['src/services/gemini-core.js', 'supabase/functions/personal-rag-chat/gemini-core.js'],
   ['src/services/ai-router.js', 'supabase/functions/personal-rag-chat/ai-router.js'],
   ['src/services/ai-trace.js', 'supabase/functions/personal-rag-chat/ai-trace.js'],
+  ['src/services/ai-cache.js', 'supabase/functions/personal-rag-chat/ai-cache.js'],
   ['src/services/rag-core.js', 'supabase/functions/telegram-webhook/rag-core.js'],
   ['src/services/rag-server.js', 'supabase/functions/telegram-webhook/rag-server.js'],
   ['src/services/ai-router.js', 'supabase/functions/telegram-webhook/ai-router.js'],
   ['src/services/ai-trace.js', 'supabase/functions/telegram-webhook/ai-trace.js'],
+  ['src/services/ai-cache.js', 'supabase/functions/telegram-webhook/ai-cache.js'],
 ];
 
 export const HEADER = (from) => `// COPIA GENERATA da ${from} con scripts/sync-edge-shared.mjs: NON modificare qui.\n`;

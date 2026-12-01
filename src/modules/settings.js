@@ -13,6 +13,7 @@ import {
 } from '../services/brain.js';
 import { reindexAllGestionaleEntities } from '../services/brain-entity-indexer.js';
 import { recalculateDocumentEmbeddings } from '../services/brain-docs.js';
+import { clearPersonalRagCache } from '../services/personal-rag.js';
 import { AI_TIERS, VALID_PROVIDERS, normalizeRoutingConfig, normalizeProviderOrder } from '../services/ai-router.js';
 import { openAssistantProfileModal } from './brain-profile.js';
 import { openAiTracesModal } from './ai-traces-modal.js';
@@ -345,6 +346,21 @@ export function renderSettings(container, router) {
               <div class="notice warn mb-0 text-xs" id="ai-embedding-info-box">
                 <div><strong>Modello di Embedding attivo (vettori 768 dim):</strong> <span class="mono" id="ai-embedding-active-label">${escapeHtml(detectCurrentEmbeddingInfo())}</span></div>
                 <div class="mt-1">Attenzione: i vettori calcolati da provider diversi (es. OpenAI vs Gemini) non sono confrontabili tra loro. Se cambi il provider di embedding sul server o nelle chiavi locali, apri <strong>Avanzate → Ricalcola tutto</strong> per riallineare l'intero archivio.</div>
+              </div>
+
+              <div class="surface-box py-2 px-3 mt-3" id="ai-cache-config-box">
+                <div class="row-between">
+                  <div class="min-w-0 flex-1">
+                    <label class="checkbox-label font-semibold text-sm text-primary" for="set-ai-cache-enabled">
+                      <input type="checkbox" id="set-ai-cache-enabled" ${settings.ai_cache_enabled !== false ? 'checked' : ''} />
+                      <span>Cache risposte ripetute</span>
+                    </label>
+                    <div class="text-xs text-tertiary mt-1">
+                      Serve a costo zero (L1 esatta + L2 semantica ≥ 94%) le domande identiche o equivalenti finché fonti, fatti e profilo non cambiano. Salta sempre le domande su dati vivi o multi-turno.
+                    </div>
+                  </div>
+                  <button type="button" id="clear-ai-cache-btn" class="btn btn-sm btn-secondary">Svuota cache risposte</button>
+                </div>
               </div>
             </div>
 
@@ -730,6 +746,7 @@ export function renderSettings(container, router) {
       openai_api_key: container.querySelector('#set-openai-key').value.trim(),
       anthropic_api_key: container.querySelector('#set-anthropic-key')?.value.trim() || '',
       openai_chat_model: container.querySelector('#set-openai-model').value.trim(),
+      ai_cache_enabled: container.querySelector('#set-ai-cache-enabled')?.checked !== false,
       ai_routing: normalizeRoutingConfig({
         providerOrder: normalizeProviderOrder([
           container.querySelector('#ai-order-0')?.value,
@@ -779,6 +796,27 @@ export function renderSettings(container, router) {
   container.querySelector('#adv-profile-btn')?.addEventListener('click', () => openAssistantProfileModal());
   container.querySelector('#adv-traces-btn')?.addEventListener('click', () => openAiTracesModal());
   container.querySelector('#settings-open-traces-btn')?.addEventListener('click', () => openAiTracesModal());
+  container.querySelector('#set-ai-cache-enabled')?.addEventListener('change', (e) => {
+    store.updateSettings({ ai_cache_enabled: Boolean(e.currentTarget.checked) });
+  });
+  container.querySelector('#clear-ai-cache-btn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await clearPersonalRagCache();
+      showToast(
+        res.clearedCloud
+          ? 'Cache risposte svuotata (locale e cloud).'
+          : 'Cache risposte locale svuotata.',
+        'success',
+        3000,
+      );
+    } catch (err) {
+      showToast(err?.message || 'Impossibile svuotare la cache risposte.', 'error', 5000);
+    } finally {
+      btn.disabled = false;
+    }
+  });
 
   // Sincronizzazione controlli Router Modelli per fascia
   function refreshTierSelects() {
@@ -884,7 +922,7 @@ export function renderSettings(container, router) {
       const notes = await recalculateAllEmbeddings({ onProgress: ({ done, total }) => { status.textContent = `Note: ${done} di ${total}…`; } });
       const docs = await recalculateDocumentEmbeddings({ onProgress: ({ done, total }) => { status.textContent = `Documenti: ${done} di ${total} pezzi…`; } });
       status.textContent = '';
-      advFeedback(`Fatto: ricalcolate ${notes.updated} note e ${docs.updated} pezzi di documenti${notes.source || docs.source ? ` (fornitore: ${notes.source || docs.source})` : ''}.`);
+      advFeedback(`Fatto: ricalcolate ${notes.updated} note${notes.factsUpdated ? `, ${notes.factsUpdated} fatti` : ''} e ${docs.updated} pezzi di documenti${notes.source || docs.source ? ` (fornitore: ${notes.source || docs.source})` : ''}.`);
     } catch (err) {
       status.textContent = '';
       advFeedback(`Non riuscito: ${err.message}`, 'err');

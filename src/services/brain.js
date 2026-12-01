@@ -20,6 +20,9 @@ import {
   filterMemoriesByPrivacy,
   filterFactsByPrivacy,
   normalizeProfile,
+  rerankChunks,
+  detectDomain,
+  todayIn,
 } from './rag-core.js';
 import {
   parseWorkoutNotation,
@@ -61,40 +64,130 @@ const KNOWN_BIOMETRICS = [
 ];
 
 let isSyncingEntity = false;
+let factEmbedChain = Promise.resolve();
+
+const ITALIAN_CONCEPT_CLUSTERS = [
+  ['tariffa', 'compenso', 'parcella', 'onorario', 'prezzo', 'quotazione', 'preventivo', 'oraria', 'orario'],
+  ['cliente', 'committente', 'azienda', 'societa', 'partner', 'contratto', 'canone', 'mrr', 'manutenzione'],
+  ['auto', 'macchina', 'vettura', 'veicolo', 'tagliando', 'revisione', 'officina', 'chilometraggio', 'pneumatici', 'gomme'],
+  ['allenamento', 'workout', 'palestra', 'esercizi', 'scheda', 'serie', 'ripetizioni', 'recupero', 'massimale', 'trazioni', 'panca'],
+  ['sonno', 'dormire', 'dormito', 'riposo', 'insonnia', 'risveglio'],
+  ['dieta', 'alimentazione', 'calorie', 'kcal', 'proteine', 'nutrizione', 'fabbisogno', 'macro'],
+  ['cucina', 'ricetta', 'piatto', 'cottura', 'ingredienti', 'preparazione', 'pollo', 'pollame', 'riso', 'cena', 'pranzo'],
+  ['finanza', 'entrate', 'uscite', 'spese', 'fatturato', 'ricavi', 'incassi', 'risparmio', 'budget', 'investimenti', 'saldo'],
+  ['codice', 'architettura', 'stack', 'framework', 'backend', 'frontend', 'database', 'deploy', 'server', 'repository', 'repo'],
+  ['allergia', 'intolleranza', 'evitare', 'vietato', 'sensibilita', 'lattosio', 'glutine'],
+];
+
+function hashFeatureInto(vec, feature, weight = 1.0) {
+  const dim = vec.length;
+  let h1 = 2166136261;
+  let h2 = 16777619;
+  for (let c = 0; c < feature.length; c++) {
+    const code = feature.charCodeAt(c);
+    h1 ^= code;
+    h1 = Math.imul(h1, 16777619);
+    h2 ^= code;
+    h2 = Math.imul(h2, 1099511627);
+  }
+  const pos = Math.abs(h1) % dim;
+  const sign = (h2 & 1) === 0 ? 1 : -1;
+  vec[pos] += sign * weight;
+}
+
+export function formatFactForEmbedding(f = {}) {
+  return `${String(f.subject || '').trim()} — ${String(f.fact_key || '').trim()}: ${String(f.fact_value || '').trim()}`.trim();
+}
+
+let factEmbedGen = 0;
+const pendingFactEmbedIds = new Set();
+let scheduledFactFlush = null;
+
+function scheduleFactEmbedding(factId) {
+  if (!factId || !isAiConfigured()) return;
+  pendingFactEmbedIds.add(factId);
+  if (scheduledFactFlush) return;
+  const gen = factEmbedGen;
+  scheduledFactFlush = Promise.resolve().then(async () => {
+    scheduledFactFlush = null;
+    if (gen !== factEmbedGen || pendingFactEmbedIds.size === 0 || !isAiConfigured()) {
+      pendingFactEmbedIds.clear();
+      return;
+    }
+    const ids = [...pendingFactEmbedIds];
+    pendingFactEmbedIds.clear();
+    const rows = ids.map(id => store.getById('brain_facts', id)).filter(f => f && !f.is_deleted && f.is_active !== false);
+    if (rows.length === 0) return;
+    try {
+      const res = await aiEmbedBatch(rows.map(formatFactForEmbedding));
+      if (gen !== factEmbedGen) return;
+      store.runBatch(() => {
+        rows.forEach((f, idx) => {
+          const current = store.getById('brain_facts', f.id);
+          if (current && !current.is_deleted && Array.isArray(res.vectors?.[idx])) {
+            store.update('brain_facts', f.id, { embedding: res.vectors[idx], embedding_source: res.source });
+          }
+        });
+      });
+    } catch {
+      /* resta il vettore locale calcolato in modo sincrono */
+    }
+  });
+  factEmbedChain = factEmbedChain.then(() => scheduledFactFlush).catch(() => {});
+}
+
+export async function flushFactEmbeddingQueue() {
+  if (scheduledFactFlush) await scheduledFactFlush;
+  await factEmbedChain;
+}
+
+const LOCAL_STOPWORDS = new Set([
+  'il', 'lo', 'la', 'i', 'gli', 'le', 'un', 'uno', 'una', 'di', 'a', 'da', 'in', 'con', 'su', 'per', 'tra', 'fra',
+  'che', 'qual', 'quale', 'quali', 'chi', 'come', 'quando', 'dove', 'quanto', 'quanta', 'quanti', 'quante',
+  'è', 'sono', 'ho', 'hai', 'ha', 'mio', 'mia', 'miei', 'mie', 'tuo', 'tua', 'suo', 'sua',
+  'o', 'e', 'ed', 'del', 'dello', 'della', 'dei', 'degli', 'delle', 'nel', 'nella', 'sul', 'sulla', 'al', 'allo', 'alla', 'ai', 'alle',
+]);
 
 /**
  * Genera un embedding deterministico a 768 dimensioni (normalizzato L2) per uso locale/offline
- * basato su n-grammi e token semantici, garantendo compatibilità con vector(768).
+ * basato su n-grammi, sotto-token snake_case e cluster concettuali italiani, garantendo compatibilità con vector(768).
  */
 export function computeLocalEmbedding(text = '') {
   const dim = 768;
   const vec = new Array(dim).fill(0);
-  const clean = (text || '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ');
-  const tokens = clean.split(/\s+/).filter(Boolean);
+  // Separa anche underscore/trattini così `tariffa_oraria` espone i token semantici `tariffa` e `oraria`
+  const clean = (text || '').toLowerCase().replace(/[_\-/]+/g, ' ').replace(/[^\p{L}\p{N}\s]/gu, ' ');
+  const rawTokens = clean.split(/\s+/).filter(Boolean);
+  if (rawTokens.length === 0) return vec;
+  const contentTokens = rawTokens.filter(t => !LOCAL_STOPWORDS.has(t));
+  const tokens = contentTokens.length > 0 ? contentTokens : rawTokens;
 
-  if (tokens.length === 0) return vec;
-
+  const matchedClusters = new Set();
   for (let tIdx = 0; tIdx < tokens.length; tIdx++) {
     const token = tokens[tIdx];
-    // Hash token e trigrammi
     const grams = [token];
     for (let i = 0; i <= token.length - 3; i++) {
       grams.push(token.slice(i, i + 3));
     }
     for (const g of grams) {
-      let h1 = 2166136261;
-      let h2 = 16777619;
-      for (let c = 0; c < g.length; c++) {
-        const code = g.charCodeAt(c);
-        h1 ^= code;
-        h1 = Math.imul(h1, 16777619);
-        h2 ^= code;
-        h2 = Math.imul(h2, 1099511627);
-      }
-      const pos = Math.abs(h1) % dim;
-      const sign = (h2 & 1) === 0 ? 1 : -1;
-      vec[pos] += sign * (g === token ? 1.5 : 0.5);
+      hashFeatureInto(vec, g, g === token ? 1.5 : 0.5);
     }
+
+    if (token.length >= 3) {
+      const stem = token.length >= 6 ? token.slice(0, token.length - 1) : token;
+      for (let cIdx = 0; cIdx < ITALIAN_CONCEPT_CLUSTERS.length; cIdx++) {
+        const cluster = ITALIAN_CONCEPT_CLUSTERS[cIdx];
+        if (cluster.some(term => term === token || (stem.length >= 4 && (term.startsWith(stem) || token.startsWith(term.slice(0, Math.max(4, term.length - 1))))))) {
+          matchedClusters.add(cIdx);
+        }
+      }
+    }
+  }
+
+  for (const cIdx of matchedClusters) {
+    hashFeatureInto(vec, `__concept_cluster_${cIdx}_a`, 3.0);
+    hashFeatureInto(vec, `__concept_cluster_${cIdx}_b`, 3.0);
+    hashFeatureInto(vec, `__concept_cluster_${cIdx}_c`, 2.6);
   }
 
   // Normalizzazione L2
@@ -258,7 +351,8 @@ export function upsertFact({
     return { ...updated, action: 'unchanged', previousFact: null };
   }
 
-  // Crea il nuovo fatto attivo
+  // Crea il nuovo fatto attivo (con vettore locale immediato + ricalcolo asincrono non bloccante se l'IA è attiva)
+  const localVec = computeLocalEmbedding(formatFactForEmbedding({ subject: cleanSubject, fact_key: cleanKey, fact_value: cleanValue }));
   const newFact = store.create('brain_facts', {
     subject: cleanSubject,
     fact_key: cleanKey,
@@ -270,8 +364,12 @@ export function upsertFact({
     valid_from: whenIso,
     valid_to: null,
     source_memory_id: source_memory_id || null,
+    embedding: localVec,
+    embedding_source: 'local',
     ...origin,
   });
+
+  scheduleFactEmbedding(newFact.id);
 
   let supersededOld = null;
   // Caso 2: Esisteva un fatto attivo con valore diverso -> storicizza il vecchio fatto
@@ -307,7 +405,14 @@ export function updateFact(factId, { subject, fact_key, fact_value, category } =
   if (fact_key !== undefined && normalizeFactKey(fact_key)) patch.fact_key = normalizeFactKey(fact_key);
   if (fact_value !== undefined && String(fact_value).trim()) patch.fact_value = String(fact_value).trim();
   if (category !== undefined && String(category).trim()) patch.category = String(category).trim();
-  return store.update('brain_facts', factId, patch);
+  const textChanged = patch.subject !== undefined || patch.fact_key !== undefined || patch.fact_value !== undefined;
+  if (textChanged) {
+    patch.embedding = computeLocalEmbedding(formatFactForEmbedding({ ...existing, ...patch }));
+    patch.embedding_source = 'local';
+  }
+  const updated = store.update('brain_facts', factId, patch);
+  if (textChanged && updated) scheduleFactEmbedding(factId);
+  return updated;
 }
 
 /**
@@ -518,8 +623,11 @@ export function deleteEdge(edgeId) {
 export async function recalculateAllEmbeddings({ onProgress = null, batchSize = 32 } = {}) {
   if (!isAiConfigured()) throw new GeminiError('not_configured', 'L\'IA non è configurata: apri Impostazioni → Verifica IA.');
   const memories = store.getAll('brain_memories', true).filter(m => m && (m.content || m.title));
+  const activeFacts = store.getAll('brain_facts', true).filter(f => f && !f.is_deleted && f.is_active !== false && (f.subject || f.fact_key || f.fact_value));
   let updated = 0;
+  let factsUpdated = 0;
   let source = null;
+  const totalItems = memories.length + activeFacts.length;
   for (let i = 0; i < memories.length; i += batchSize) {
     const batch = memories.slice(i, i + batchSize);
     const res = await aiEmbedBatch(batch.map(m => `${m.title || ''}\n${m.content || ''}`));
@@ -530,9 +638,21 @@ export async function recalculateAllEmbeddings({ onProgress = null, batchSize = 
         updated++;
       });
     });
-    onProgress?.({ done: Math.min(i + batchSize, memories.length), total: memories.length });
+    onProgress?.({ done: Math.min(i + batchSize, memories.length), total: totalItems });
   }
-  return { total: memories.length, updated, source };
+  for (let i = 0; i < activeFacts.length; i += batchSize) {
+    const batch = activeFacts.slice(i, i + batchSize);
+    const res = await aiEmbedBatch(batch.map(formatFactForEmbedding));
+    source = res.source || source;
+    store.runBatch(() => {
+      batch.forEach((f, k) => {
+        store.update('brain_facts', f.id, { embedding: res.vectors[k], embedding_source: res.source });
+        factsUpdated++;
+      });
+    });
+    onProgress?.({ done: memories.length + Math.min(i + batchSize, activeFacts.length), total: totalItems });
+  }
+  return { total: memories.length, updated, factsTotal: activeFacts.length, factsUpdated, source };
 }
 
 /**
@@ -696,10 +816,18 @@ export async function querySecondBrain(queryText = '', options = {}) {
   const graphConnections = graphResult.connections;
   const expandedEntityLabels = graphResult.reachedLabels;
 
-  // --- LIVELLO 2: Fatti Atomici Attivi (Mem0) filtrati per pertinenza e privacy ---
+  // --- Embedding della domanda (condiviso tra Livello 2 Fatti Ibridi e Livello 1 Memorie/Chunk) ---
+  const queryEmb = cleanQuery ? await generateEmbeddingDetailed(cleanQuery) : null;
+  const queryEmbedding = queryEmb ? queryEmb.values : null;
+
+  // --- LIVELLO 2: Fatti Atomici Attivi (Mem0) filtrati per pertinenza lessicale + semantica e privacy ---
   const permittedFacts = filterFactsByPrivacy(store.getActiveFacts(), perms);
   let activeFacts = cleanQuery
-    ? selectRelevantFacts(permittedFacts, cleanQuery, { extraTerms: expandedEntityLabels })
+    ? selectRelevantFacts(permittedFacts, cleanQuery, {
+        extraTerms: expandedEntityLabels,
+        queryEmbedding,
+        embeddingSource: queryEmb?.source || 'local',
+      })
     : permittedFacts.slice(0, limit);
 
   if (activeFacts.length === 0 && permittedFacts.length > 0 && tokenize(cleanQuery).length === 0) {
@@ -707,8 +835,6 @@ export async function querySecondBrain(queryText = '', options = {}) {
   }
 
   // --- LIVELLO 1: Ricerca Ibrida Memorie Locali + Chunk Cloud (PDF, chat importate, record indicizzati) ---
-  const queryEmb = cleanQuery ? await generateEmbeddingDetailed(cleanQuery) : null;
-  const queryEmbedding = queryEmb ? queryEmb.values : null;
   const searchQueryWithGraph = [cleanQuery, ...expandedEntityLabels].filter(Boolean).join(' ');
 
   const localCandidates = filterMemoriesByPrivacy(store.getMemoriesByDomain(domain), perms);
@@ -757,9 +883,17 @@ export async function querySecondBrain(queryText = '', options = {}) {
     }
   }
 
-  const relevantMemories = Array.from(byId.values())
-    .sort((a, b) => (b.score ?? b.similarity ?? 0) - (a.score ?? a.similarity ?? 0))
-    .slice(0, limit);
+  const effectiveDomain = domain && domain !== 'all' ? domain : detectDomain(cleanQuery);
+  const settings = store.getSettings();
+  const reranked = cleanQuery
+    ? rerankChunks(Array.from(byId.values()), {
+        domain: effectiveDomain,
+        graphTerms: expandedEntityLabels,
+        today: todayIn(settings?.timezone || 'Europe/Rome'),
+      })
+    : Array.from(byId.values()).sort((a, b) => (b.score ?? b.similarity ?? 0) - (a.score ?? a.similarity ?? 0));
+
+  const relevantMemories = reranked.slice(0, limit);
 
   // --- SINTESI COGNITIVA (Hybrid GraphRAG Context) ---
   const contextLines = [];
@@ -1157,7 +1291,7 @@ export function analyzeBodyWithSecondBrain() {
 import {
   handleEntityChangeForIndexing,
   reindexAllGestionaleEntities,
-  flushEntityIndexQueue,
+  flushEntityIndexQueue as rawFlushEntityIndexQueue,
   indexClientMemory,
   indexQuoteMemory,
   indexAppointmentMemory,
@@ -1165,9 +1299,13 @@ import {
   removeEntityMemory,
 } from './brain-entity-indexer.js';
 
+export async function flushEntityIndexQueue() {
+  await rawFlushEntityIndexQueue();
+  await flushFactEmbeddingQueue();
+}
+
 export {
   reindexAllGestionaleEntities,
-  flushEntityIndexQueue,
   indexClientMemory,
   indexQuoteMemory,
   indexAppointmentMemory,
@@ -1177,6 +1315,10 @@ export {
 
 // Registra l'hook automatico sullo store per mantenere sincronizzati Clienti, Preventivi, Appuntamenti, To-do e Modulo Body col Second Brain
 store.onEntityChange((collection, action, item) => {
+  if (collection === '*') {
+    factEmbedGen++;
+    pendingFactEmbedIds.clear();
+  }
   if (action !== 'delete' && collection !== '*') {
     if (collection === 'clients') {
       syncClientToBrain(item);

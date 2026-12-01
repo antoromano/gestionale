@@ -1799,6 +1799,24 @@ export const CLOUD_SCHEMA = {
    "n": false,
    "d": true,
    "g": false
+  },
+  "embedding": {
+   "t": "vector",
+   "n": true,
+   "d": false,
+   "g": false
+  },
+  "embedding_source": {
+   "t": "text",
+   "n": true,
+   "d": false,
+   "g": false
+  },
+  "fts": {
+   "t": "tsvector",
+   "n": true,
+   "d": false,
+   "g": true
   }
  },
  "brain_edges": {

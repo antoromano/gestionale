@@ -84,6 +84,8 @@ function renderMessage(m, i) {
       </div>
       <div class="chat-actions">
         <button type="button" class="link-btn chat-save-rule" data-i="${i}">+ Salva regola in memoria${m.suggestedRule ? ' (proposta pronta)' : ''}</button>
+        ${m.question ? `<button type="button" class="link-btn chat-regenerate" data-regen="${i}" ${chat.busy ? 'disabled' : ''} title="Ricalcola la risposta ignorando la cache">↻ Rigenera</button>` : ''}
+        ${m.cacheHit ? `<span class="badge badge-green badge-sm" title="${m.cacheKind === 'semantic' ? 'Servita da cache semantica L2' : 'Servita da cache esatta L1'}">⚡ Da cache (0 €)</span>` : ''}
         <span class="text-xs text-tertiary">ambito: ${escapeHtml(RAG_DOMAINS[m.domain]?.label || m.domain || '—')}</span>
         ${metaText ? `<span class="text-xs text-tertiary mono" title="${escapeHtml(m.routerReason || '')}">${escapeHtml(metaText)}</span>` : ''}
         ${m.traceId ? `
@@ -166,11 +168,21 @@ export function mountBrainChat(root, router) {
   thread.scrollTop = thread.scrollHeight;
   const input = root.querySelector('#chat-input');
 
-  async function send(text) {
-    const question = text.trim();
+  async function send(text, { bypassCache = false, replaceIndex = null } = {}) {
+    const question = String(text || '').trim();
     if (!question || chat.busy) return;
-    const history = chat.messages.filter(m => !m.error).map(m => ({ role: m.role, content: m.content }));
-    chat.messages.push({ role: 'user', content: question });
+    let history;
+    if (typeof replaceIndex === 'number' && replaceIndex >= 0 && chat.messages[replaceIndex]) {
+      // Storicizza i messaggi precedenti alla coppia user->assistant che stiamo rigenerando
+      const userTurnIdx = replaceIndex > 0 && chat.messages[replaceIndex - 1]?.role === 'user' ? replaceIndex - 1 : replaceIndex;
+      history = chat.messages
+        .slice(0, userTurnIdx)
+        .filter(m => !m.error)
+        .map(m => ({ role: m.role, content: m.content }));
+    } else {
+      history = chat.messages.filter(m => !m.error).map(m => ({ role: m.role, content: m.content }));
+      chat.messages.push({ role: 'user', content: question });
+    }
     chat.busy = true;
     chat.draft = '';
     rerender();
@@ -180,9 +192,11 @@ export function mountBrainChat(root, router) {
         history,
         domain: chat.domain || null,
         tierOverride: chat.tierOverride === 'auto' ? null : chat.tierOverride,
+        bypassCache,
       });
-      chat.messages.push({
+      const assistantMsg = {
         role: 'assistant',
+        question,
         content: res.answer,
         sources: res.sources,
         domain: res.domain,
@@ -194,11 +208,23 @@ export function mountBrainChat(root, router) {
         routerReason: res.routerReason || null,
         latencyMs: res.latencyMs ?? null,
         estimatedCostEur: res.estimatedCostEur ?? null,
+        cacheHit: Boolean(res.cacheHit),
+        cacheKind: res.cacheKind || null,
         feedback: null,
-      });
+      };
+      if (typeof replaceIndex === 'number' && replaceIndex >= 0 && chat.messages[replaceIndex]) {
+        chat.messages[replaceIndex] = assistantMsg;
+      } else {
+        chat.messages.push(assistantMsg);
+      }
     } catch (err) {
-      chat.messages.push({ role: 'assistant', content: '', error: err.message || String(err) });
-      chat.draft = question;
+      const errMsg = { role: 'assistant', question, content: '', error: err.message || String(err) };
+      if (typeof replaceIndex === 'number' && replaceIndex >= 0 && chat.messages[replaceIndex]) {
+        chat.messages[replaceIndex] = errMsg;
+      } else {
+        chat.messages.push(errMsg);
+        chat.draft = question;
+      }
     } finally {
       chat.busy = false;
       if (document.body.contains(root)) {
@@ -253,6 +279,14 @@ export function mountBrainChat(root, router) {
   root.querySelectorAll('.chat-source').forEach(btn => btn.addEventListener('click', () => {
     const src = chat.messages[Number(btn.dataset.i)]?.sources?.[Number(btn.dataset.k)];
     if (src) openSource(src);
+  }));
+
+  root.querySelectorAll('[data-regen]').forEach(btn => btn.addEventListener('click', () => {
+    const idx = Number(btn.dataset.regen);
+    const msg = chat.messages[idx];
+    if (msg?.question) {
+      send(msg.question, { bypassCache: true, replaceIndex: idx });
+    }
   }));
 
   root.querySelectorAll('.chat-save-rule').forEach(btn => btn.addEventListener('click', () => {

@@ -8,6 +8,7 @@ import { openFormModal } from '../utils/form-modal.js';
 import { RAG_DOMAINS } from '../services/rag-core.js';
 import { BRAIN_DOMAINS } from '../services/brain.js';
 import { parseImportFile, estimateItemCost, suggestDomain } from '../utils/chat-importer.js';
+import { inspectPdfFile, MAX_OCR_PAGES } from '../utils/pdf-ocr.js';
 import {
   createImportRunner, deleteDocument, reindexDocument, getDocumentRawContent, getDocumentChunks,
 } from '../services/brain-docs.js';
@@ -208,27 +209,6 @@ export function mountBrainSources(root, router, rerender) {
   }));
 }
 
-async function extractPdfText(file) {
-  const pdfjs = await import('pdfjs-dist');
-  const worker = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
-  pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
-  const doc = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
-  const pages = [];
-  for (let n = 1; n <= doc.numPages; n++) {
-    const page = await doc.getPage(n);
-    const content = await page.getTextContent();
-    let text = '';
-    for (const it of content.items) {
-      if (typeof it.str !== 'string') continue;
-      text += it.str;
-      text += it.hasEOL ? '\n' : (it.str.endsWith(' ') || it.str === '' ? '' : ' ');
-    }
-    const clean = text.replace(/[ \t]+\n/g, '\n').replace(/[ \t]{2,}/g, ' ').trim();
-    if (clean) pages.push(clean);
-  }
-  return pages.join('\n\n');
-}
-
 async function readFiles(files) {
   const items = [];
   const warnings = [];
@@ -239,12 +219,31 @@ async function readFiles(files) {
       continue;
     }
     if (lower.endsWith('.pdf')) {
-      const text = await extractPdfText(file);
-      if (text.length < 20) {
-        warnings.push(`"${file.name}" non contiene testo selezionabile (sembra una scansione): non posso leggerlo.`);
+      const info = await inspectPdfFile(file);
+      const title = file.name.replace(/\.pdf$/i, '');
+      const date = new Date(file.lastModified).toISOString();
+      if (info.isScanned) {
+        if (info.ocrPages <= 0) {
+          warnings.push(`"${file.name}" non contiene pagine leggibili.`);
+          continue;
+        }
+        warnings.push(
+          `PDF scansionato: estraggo il testo con IA Vision (~${info.ocrPages} ${info.ocrPages === 1 ? 'pagina' : 'pagine'}${info.truncated ? ` su ${info.numPages}, max ${MAX_OCR_PAGES}` : ''}) — "${file.name}".`,
+        );
+        items.push({
+          provider: 'pdf',
+          external_id: '',
+          title,
+          date,
+          text: '',
+          needsOcr: true,
+          ocrPages: info.ocrPages,
+          numPages: info.numPages,
+          pdfFile: file,
+        });
         continue;
       }
-      items.push({ provider: 'pdf', external_id: '', title: file.name.replace(/\.pdf$/i, ''), date: new Date(file.lastModified).toISOString(), text });
+      items.push({ provider: 'pdf', external_id: '', title, date, text: info.text });
       continue;
     }
     const parsed = parseImportFile(file.name, await file.text(), { lastModified: file.lastModified });
@@ -254,8 +253,16 @@ async function readFiles(files) {
   return { items, warnings };
 }
 
+function estimateImportRowCost(item) {
+  if (item?.needsOcr) {
+    const pages = Math.max(1, Number(item.ocrPages) || 1);
+    return { chunks: pages, tokens: pages * 1400, eur: pages * 0.002 };
+  }
+  return estimateItemCost(item);
+}
+
 function openImportModal({ items, warnings = [], onDone, preselect = false }) {
-  const rows = items.map((item, i) => ({ i, item, selected: preselect || items.length === 1, domain: suggestDomain(item), cost: estimateItemCost(item) }));
+  const rows = items.map((item, i) => ({ i, item, selected: preselect || items.length === 1, domain: suggestDomain(item), cost: estimateImportRowCost(item) }));
   rows.sort((a, b) => String(b.item.date || '').localeCompare(String(a.item.date || '')));
   let filter = '';
   let runner = null;
@@ -326,6 +333,7 @@ function openImportModal({ items, warnings = [], onDone, preselect = false }) {
                   ${Array.isArray(r.item.messages) ? ` · ${r.item.messages.length} messaggi` : ''}
                   · <span class="mono">${r.cost.chunks}</span> pezzi · ~<span class="mono">${thousands(r.cost.tokens)}</span> token
                 </div>
+                ${r.item.needsOcr ? `<div class="mt-1"><span class="badge badge-yellow">🔍 PDF scansionato: estraggo il testo con IA Vision (~${r.item.ocrPages} ${r.item.ocrPages === 1 ? 'pagina' : 'pagine'})</span></div>` : ''}
               </div>
             </div>
             <select class="form-select w-auto" data-im-domain="${r.i}" aria-label="Ambito">

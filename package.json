@@ -7,8 +7,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
+    "eval:rag": "node tests/evals/run-rag-eval.mjs",
     "sync:edge": "node scripts/sync-edge-shared.mjs",
-    "check": "node scripts/sync-edge-shared.mjs --check && npm test && npm run build",
+    "check": "node scripts/sync-edge-shared.mjs --check && npm test && npm run eval:rag && npm run build",
     "prepare": "git config core.hooksPath .githooks || true"
   },
   "dependencies": {

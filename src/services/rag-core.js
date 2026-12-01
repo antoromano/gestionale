@@ -1,15 +1,23 @@
 // src/services/rag-core.js
 // Motore di "Chiedi a te stesso" (Personal RAG). Codice PURO: nessun accesso a store, DOM, Deno o rete.
 // Lo stesso file gira nel browser, nelle Edge Function (app e Telegram) e nei test: chi lo usa gli passa le
-// "dipendenze" (come cercare, come leggere i fatti, come chiamare l'IA). Così la risposta è identica ovunque.
+// "dipendenze" (come cercare, come leggere i fatti, come leggere/scrivere la cache, come chiamare l'IA).
 //
-// Tre fonti:  1) pezzi di documenti e note (ricerca ibrida: significato + parole esatte)
-//             2) fatti attivi su di te (regole, preferenze, numeri)
-//             3) dati vivi del gestionale, SOLO quelli che gli interruttori privacy consentono
-// Due livelli di istruzioni: regole generali + regole dell'ambito della domanda. Nessun addestramento del modello.
+// FASE 3:
+//  • Cache risposte L1 (esatta su `cache_key`) + L2 (semantica >= 0.94) con bypass rigoroso su dati vivi / multi-turno
+//  • Ricerca ibrida (vettoriale + lessicale) anche su `brain_facts`
+//  • Query multi-turno pulita (`retrievalQuery`), Reranking con boost di dominio / Knowledge Graph / recency
+//  • Espansione chunk adiacenti (`chunk_index ± 1`) per non spezzare formule, ricette o clausole
 
-import { routeAiRequest } from './ai-router.js';
+import { routeAiRequest, normalizeTierName } from './ai-router.js';
 import { createTraceTimer, hashPrompt, estimateCostEur } from './ai-trace.js';
+import {
+  normalizeQuestionForCache,
+  computeProfileHash,
+  buildCacheKey,
+  evaluateCacheEligibility,
+  DEFAULT_SEMANTIC_CACHE_THRESHOLD,
+} from './ai-cache.js';
 
 export const CANONICAL_DOMAINS = {
   work: { label: 'Lavoro & Progetti', icon: '💼', badge: 'badge-blue' },
@@ -54,7 +62,7 @@ export const DEFAULT_DOMAIN_RULES = {
   hobby: '',
 };
 
-/** La data di oggi (AAAA-MM-GG) nel fuso dell'utente: sul server l'ora è UTC, e dopo mezzanotte "oggi" cambierebbe in anticipo. */
+/** La data di oggi (AAAA-MM-GG) nel fuso dell'utente. */
 export function todayIn(timeZone = 'Europe/Rome', now = new Date()) {
   try {
     return new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
@@ -156,7 +164,6 @@ export function hybridScore({ queryEmbedding = null, queryText = '', embedding =
 
 /**
  * Ricerca ibrida su un elenco di memorie in memoria (uso locale e test). Sul cloud la fa il database.
- * @param {Array} memories righe con { id, title, content, embedding, embedding_source, document_id, chunk_index, ... }
  */
 export function searchMemoriesLocal(memories, { embedding = null, source = null, text = '', limit = 8, threshold = 0.35, documents = [] } = {}) {
   const docs = new Map(documents.map(d => [d.id, d]));
@@ -166,16 +173,196 @@ export function searchMemoriesLocal(memories, { embedding = null, source = null,
     const doc = m.document_id ? docs.get(m.document_id) : null;
     if (m.document_id && doc?.is_deleted) continue;
     const sameSource = embedding && Array.isArray(m.embedding) && (m.embedding_source || 'local') === (source || 'local');
-    const s = hybridScore({ queryEmbedding: sameSource ? embedding : null, queryText: text, embedding: sameSource ? m.embedding : null, text: `${m.title || ''} ${m.content || ''}` });
+    const s = hybridScore({
+      queryEmbedding: sameSource ? embedding : null,
+      queryText: text,
+      embedding: sameSource ? m.embedding : null,
+      text: `${m.title || ''} ${m.content || ''}`,
+    });
     if (!(s.similarity > threshold || s.lexical > 0)) continue;
     out.push({
-      id: m.id, document_id: m.document_id || null, chunk_index: m.chunk_index || 0, title: m.title || '', content: m.content || '',
-      domain: m.domain, source_type: m.source_type, source_date: m.source_date || doc?.original_date || null, created_at: m.created_at,
-      document_title: doc?.title || null, document_provider: doc?.source_provider || null,
-      similarity: s.similarity, lexical_rank: s.lexical, score: s.score,
+      id: m.id,
+      document_id: m.document_id || null,
+      chunk_index: m.chunk_index || 0,
+      title: m.title || '',
+      content: m.content || '',
+      domain: m.domain,
+      source_type: m.source_type,
+      source_date: m.source_date || doc?.original_date || null,
+      created_at: m.created_at,
+      document_title: doc?.title || null,
+      document_provider: doc?.source_provider || null,
+      similarity: s.similarity,
+      lexical_rank: s.lexical,
+      score: s.score,
     });
   }
   return out.sort((a, b) => b.score - a.score).slice(0, limit);
+}
+
+// ---------------------------------------------------------------------------
+// Reranking esplicito (dominio + Knowledge Graph + Recency Boost) & Chunk Adiacenti
+// ---------------------------------------------------------------------------
+
+/**
+ * Riordina i chunk combinando punteggio base (`similarity` + `lexical_rank`), affinità di dominio,
+ * presenza di entità espanse dal Knowledge Graph e un moderato **recency boost** esponenziale.
+ */
+export function rerankChunks(chunks = [], { domain = null, graphTerms = [], today = todayIn() } = {}) {
+  if (!Array.isArray(chunks) || chunks.length === 0) return [];
+  const todayMs = Date.parse(`${String(today).slice(0, 10)}T23:59:59Z`) || Date.now();
+  const cleanGraphTerms = (Array.isArray(graphTerms) ? graphTerms : [])
+    .map(t => String(t || '').trim().toLowerCase())
+    .filter(t => t.length >= 3);
+
+  return chunks
+    .map(c => {
+      const base = typeof c.score === 'number' && Number.isFinite(c.score)
+        ? c.score
+        : (Number(c.similarity || 0) * 0.7 + Number(c.lexical_rank || 0) * 0.3);
+
+      const domainBoost = domain && c.domain === domain ? 0.06 : 0;
+
+      let graphBoost = 0;
+      if (cleanGraphTerms.length > 0) {
+        const hay = `${c.title || ''} ${c.document_title || ''} ${c.content || ''}`.toLowerCase();
+        let hits = 0;
+        for (const term of cleanGraphTerms) {
+          if (hay.includes(term)) hits++;
+        }
+        if (hits > 0) graphBoost = Math.min(0.08, 0.04 + (hits - 1) * 0.02);
+      }
+
+      let recencyBoost = 0;
+      const rawDate = c.source_date || c.created_at || null;
+      const parsedMs = rawDate ? Date.parse(rawDate) : NaN;
+      if (Number.isFinite(parsedMs)) {
+        const ageDays = Math.max(0, (todayMs - parsedMs) / 86400000);
+        // Decadimento morbido su scala annuale: tra due fonti ugualmente pertinenti vince sempre la più recente
+        recencyBoost = 0.08 * Math.exp(-ageDays / 365);
+      }
+
+      const rerankScore = Number((base + domainBoost + graphBoost + recencyBoost).toFixed(4));
+      return {
+        ...c,
+        base_score: Number(base.toFixed(4)),
+        domain_boost: Number(domainBoost.toFixed(4)),
+        graph_boost: Number(graphBoost.toFixed(4)),
+        recency_boost: Number(recencyBoost.toFixed(4)),
+        rerank_score: rerankScore,
+        score: rerankScore,
+      };
+    })
+    .sort((a, b) => b.rerank_score - a.rerank_score);
+}
+
+/**
+ * Espande i top chunk provenienti da un documento (`document_id`) recuperando i chunk contigui (`chunk_index ± 1`)
+ * e fondendoli in ordine entro un budget caratteri sicuro, evitando formule o clausole troncate a metà.
+ *
+ * @param {Array} chunks top chunk già riordinati
+ * @param {object} [opts]
+ * @param {(requests: Array<{document_id:string, indices:number[]}>) => Promise<Array>} [opts.fetchNeighbors]
+ * @param {number} [opts.maxExpansions=3]
+ * @param {number} [opts.maxCombinedChars=3400]
+ */
+export async function expandNeighborChunks(
+  chunks = [],
+  { fetchNeighbors = null, maxExpansions = 3, maxCombinedChars = 3400 } = {},
+) {
+  if (!Array.isArray(chunks) || chunks.length === 0 || typeof fetchNeighbors !== 'function') {
+    return chunks.map(c => ({ ...c, neighbor_expanded: false, expanded_neighbors: [] }));
+  }
+
+  // Mappa i chunk già presenti per evitare doppioni
+  const presentKeys = new Set(
+    chunks.filter(c => c?.document_id).map(c => `${c.document_id}:${Number(c.chunk_index) || 0}`),
+  );
+
+  const targets = [];
+  const byDocWanted = new Map();
+
+  for (const c of chunks) {
+    if (!c?.document_id || targets.length >= maxExpansions) continue;
+    const idx = Number(c.chunk_index) || 0;
+    const wanted = [idx - 1, idx + 1].filter(n => n >= 0 && !presentKeys.has(`${c.document_id}:${n}`));
+    if (wanted.length === 0) continue;
+    targets.push(c.id);
+    const set = byDocWanted.get(c.document_id) || new Set();
+    for (const w of wanted) set.add(w);
+    byDocWanted.set(c.document_id, set);
+  }
+
+  if (byDocWanted.size === 0) {
+    return chunks.map(c => ({ ...c, neighbor_expanded: false, expanded_neighbors: [] }));
+  }
+
+  let fetched = [];
+  try {
+    const requests = [...byDocWanted.entries()].map(([document_id, set]) => ({
+      document_id,
+      indices: [...set].sort((a, b) => a - b),
+    }));
+    fetched = (await fetchNeighbors(requests)) || [];
+  } catch {
+    return chunks.map(c => ({ ...c, neighbor_expanded: false, expanded_neighbors: [] }));
+  }
+
+  const neighborMap = new Map();
+  for (const n of fetched) {
+    if (!n || n.is_deleted || !n.document_id || !n.content) continue;
+    neighborMap.set(`${n.document_id}:${Number(n.chunk_index) || 0}`, n);
+  }
+
+  const targetIds = new Set(targets);
+  const consumedKeys = new Set();
+
+  return chunks.map(c => {
+    if (!c?.document_id || !targetIds.has(c.id)) {
+      return { ...c, neighbor_expanded: false, expanded_neighbors: [] };
+    }
+    const idx = Number(c.chunk_index) || 0;
+    const prevKey = `${c.document_id}:${idx - 1}`;
+    const nextKey = `${c.document_id}:${idx + 1}`;
+    const prev = idx > 0 && !consumedKeys.has(prevKey) ? neighborMap.get(prevKey) : null;
+    const next = !consumedKeys.has(nextKey) ? neighborMap.get(nextKey) : null;
+
+    const pieces = [{ index: idx, content: String(c.content || '').trim() }];
+    const expandedIndices = [];
+    let currentLen = pieces[0].content.length;
+
+    if (prev?.content) {
+      const prevText = String(prev.content).trim();
+      if (prevText && currentLen + prevText.length + 2 <= maxCombinedChars) {
+        pieces.unshift({ index: idx - 1, content: prevText });
+        currentLen += prevText.length + 2;
+        expandedIndices.push(idx - 1);
+        consumedKeys.add(prevKey);
+      }
+    }
+    if (next?.content) {
+      const nextText = String(next.content).trim();
+      if (nextText && currentLen + nextText.length + 2 <= maxCombinedChars) {
+        pieces.push({ index: idx + 1, content: nextText });
+        currentLen += nextText.length + 2;
+        expandedIndices.push(idx + 1);
+        consumedKeys.add(nextKey);
+      }
+    }
+
+    if (expandedIndices.length === 0) {
+      return { ...c, neighbor_expanded: false, expanded_neighbors: [] };
+    }
+
+    pieces.sort((a, b) => a.index - b.index);
+    return {
+      ...c,
+      content: pieces.map(p => p.content).join('\n\n'),
+      neighbor_expanded: true,
+      expanded_neighbors: expandedIndices.sort((a, b) => a - b),
+      chunk_range: [pieces[0].index, pieces[pieces.length - 1].index],
+    };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -183,14 +370,14 @@ export function searchMemoriesLocal(memories, { embedding = null, source = null,
 // ---------------------------------------------------------------------------
 
 const DOMAIN_HINTS = {
-  cucina: ['cucin', 'ricett', 'mangi', 'cena', 'pranz', 'colazion', 'ingredient', 'forno', 'padell', 'piatt', 'spesa al', 'supermercat', 'cuocer', 'pasto', 'pasti', 'zucchin', 'pollo', 'riso'],
+  cucina: ['cucin', 'ricett', 'mangi', 'cena', 'pranz', 'colazion', 'ingredient', 'forno', 'padell', 'piatt', 'spesa al', 'supermercat', 'cuocer', 'cott', 'impast', 'focacci', 'salmon', 'pasto', 'pasti', 'zucchin', 'pollo', 'riso'],
   body: ['allen', 'palestr', 'kcal', 'calori', 'protein', 'macro', 'peso corpore', 'sonno', 'recuper', 'ripetizion', 'trazion', 'pull up', 'pull-up', 'dips', 'squat', 'stacch', 'panca', 'massa muscol', 'dimagr', 'corsa', 'scheda', 'workout'],
-  work: ['client', 'preventiv', 'fattur', 'trattativ', 'negozi', 'tariff', 'canone', 'carrier', 'lavoro', 'contratt', 'freelanc', 'collabor', 'offerta', 'colloqui', 'stipendi', 'progetto', 'compenso', 'scadenz', 'consegn', 'accont', 'saldo'],
+  work: ['client', 'preventiv', 'fattur', 'trattativ', 'negozi', 'tariff', 'canone', 'carrier', 'lavoro', 'contratt', 'freelanc', 'collabor', 'offerta', 'colloqui', 'stipendi', 'progetto', 'compenso', 'parcell', 'onorari', 'listin', 'svilupp', 'applicativ', 'fornitor', 'scadenz', 'consegn', 'accont', 'saldo'],
   client: ['referent', 'anagrafic', 'ragione sociale', 'partita iva', 'p.iva', 'codice sdi', ' pec ', 'contatto cliente'],
-  tech: ['codice', 'bug', 'deploy', 'server', 'database', 'api ', 'javascript', 'typescript', 'python', 'react', 'next.js', 'nextjs', 'supabase', 'postgres', 'architettur', 'script', 'docker', 'framework', 'libreria', 'query', 'funzione', 'github', 'repo'],
+  tech: ['codice', 'sorgent', 'bug', 'deploy', 'server', 'backend', 'frontend', 'database', 'api ', 'javascript', 'typescript', 'python', 'react', 'next.js', 'nextjs', 'supabase', 'postgres', 'architettur', 'script', 'docker', 'framework', 'libreria', 'query', 'funzione', 'github', 'repo'],
   finance: ['tass', 'f24', 'iva ', 'impost', 'investiment', 'cash flow', 'cashflow', 'marginalit', 'compravendit', 'vinted', 'subito', 'ebay', 'roi ', 'utile netto', 'spesa ricorrent', 'spese ricorrent', 'abbonament', 'bonific', 'entrate', 'uscite'],
   idea: ['idea ', 'idee ', 'brainstorm', 'side project', 'side-project', 'prototip', 'validazion', 'mvp '],
-  auto: ['auto ', 'macchin', 'tagliand', 'revisione auto', 'pneumatic', 'gomme', 'assicurazion', 'bollo', 'carburant', 'benzin', 'diesel', 'officin'],
+  auto: ['auto ', 'macchin', 'vettur', 'veicol', 'tagliand', 'revisione auto', 'pneumatic', 'gomme', 'assicurazion', 'bollo', 'carburant', 'benzin', 'diesel', 'officin'],
   hobby: ['hobby', 'tempo libero', 'film', 'libro', 'libri', 'musica', 'chitarr', 'vacanz', 'viaggio', 'fotografi'],
 };
 
@@ -213,12 +400,6 @@ export function detectDomain(question = '') {
 // Filtri privacy per memorie e fatti indicizzati dal gestionale
 // ---------------------------------------------------------------------------
 
-/**
- * Filtra i chunk/memorie secondo gli interruttori privacy `live_data_permissions`.
- * Le note manuali e i documenti importati restano visibili, tranne il dominio `finance` quando `finances: false`.
- * I record indicizzati automaticamente dal gestionale (`client`, `quote`, `appointment`, `body_log`, `finance`, `trading`)
- * rispettano il relativo interruttore.
- */
 export function filterMemoriesByPrivacy(memories = [], permissions = DEFAULT_LIVE_PERMISSIONS) {
   const perms = normalizeProfile({ live_data_permissions: permissions }).live_data_permissions;
   return (Array.isArray(memories) ? memories : []).filter(m => {
@@ -236,9 +417,11 @@ export function filterMemoriesByPrivacy(memories = [], permissions = DEFAULT_LIV
 export function filterFactsByPrivacy(facts = [], permissions = DEFAULT_LIVE_PERMISSIONS) {
   const perms = normalizeProfile({ live_data_permissions: permissions }).live_data_permissions;
   return (Array.isArray(facts) ? facts : []).filter(f => {
-    if (!f || f.is_deleted || f.is_active === false) return false;
+    if (!f || f.is_deleted || f.extra?.is_deleted || f.is_active === false) return false;
     const cat = String(f.category || '').toLowerCase();
-    if (!perms.finances && (cat === 'finance' || cat === 'trading')) return false;
+    const subj = String(f.subject || '').toLowerCase();
+    const key = String(f.fact_key || '').toLowerCase();
+    if (!perms.finances && (cat === 'finance' || cat === 'trading' || /\b(conto_corrente|saldo_banca|f24|compravendit)\b/.test(`${subj} ${key}`))) return false;
     return true;
   });
 }
@@ -247,12 +430,6 @@ export function filterFactsByPrivacy(facts = [], permissions = DEFAULT_LIVE_PERM
 // Knowledge Graph: attraversamento puro 1-2 hop sulle entità della domanda
 // ---------------------------------------------------------------------------
 
-/**
- * Attraversa il Knowledge Graph (`{ nodes, edges }`) fino a `maxHops` (default 2) partendo dalle entità
- * menzionate nella domanda. Funziona sia con archi già arricchiti (`store.getBrainGraph()`) sia con righe
- * grezze lette da Supabase (`brain_nodes` + `brain_edges`).
- * @returns {{seedNodes:Array, connections:Array, reachedLabels:string[]}}
- */
 export function traverseKnowledgeGraph(graph, queryText = '', { maxHops = 2, limit = 15 } = {}) {
   const rawNodes = Array.isArray(graph?.nodes) ? graph.nodes.filter(n => n && !n.is_deleted && n.id && n.label) : [];
   const rawEdges = Array.isArray(graph?.edges) ? graph.edges.filter(e => e && !e.is_deleted) : [];
@@ -339,29 +516,84 @@ export function traverseKnowledgeGraph(graph, queryText = '', { maxHops = 2, lim
 }
 
 // ---------------------------------------------------------------------------
-// Fonte 2: fatti attivi pertinenti
+// Fonte 2: fatti attivi pertinenti (Ricerca Ibrida: Lessicale + Vettoriale)
 // ---------------------------------------------------------------------------
 
-/** Regole e preferenze valgono sempre; gli altri fatti entrano se c'entrano con la domanda (o con entità del grafo). */
-export function selectRelevantFacts(facts = [], question = '', { maxAlways = 25, maxMatched = 15, extraTerms = [] } = {}) {
-  const active = facts.filter(f => f && !f.is_deleted && f.is_active !== false);
-  const qTokens = new Set([
-    ...tokenize(question),
-    ...(Array.isArray(extraTerms) ? extraTerms.flatMap(t => tokenize(t)) : []),
-  ]);
+/**
+ * Regole e preferenze (`rule`, `preference`) valgono sempre; gli altri fatti entrano combinando
+ * match lessicale (domanda + entità del grafo) e similarità semantica vettoriale (`queryEmbedding` o `hybridMatchedFacts`).
+ */
+export function selectRelevantFacts(
+  facts = [],
+  question = '',
+  {
+    maxAlways = 25,
+    maxMatched = 15,
+    extraTerms = [],
+    queryEmbedding = null,
+    embeddingSource = null,
+    semanticThreshold = 0.35,
+    hybridMatchedFacts = [],
+  } = {},
+) {
+  const active = facts.filter(f => f && !f.is_deleted && !f.extra?.is_deleted && f.is_active !== false);
+  const combinedQuery = [
+    String(question || ''),
+    ...(Array.isArray(extraTerms) ? extraTerms : []),
+  ].filter(Boolean).join(' ');
+  const qTokens = new Set(tokenize(combinedQuery));
+
+  const serverHitsById = new Map();
+  for (const hf of Array.isArray(hybridMatchedFacts) ? hybridMatchedFacts : []) {
+    if (hf?.id && hf.is_active !== false && !hf.extra?.is_deleted) {
+      serverHitsById.set(hf.id, hf);
+    }
+  }
+
+  // Unisci eventuali fatti restituiti dalla RPC ibrida non ancora presenti in `active`
+  const byId = new Map(active.map(f => [f.id || `${f.subject}::${f.fact_key}`, f]));
+  for (const [id, hf] of serverHitsById.entries()) {
+    if (!byId.has(id)) byId.set(id, hf);
+  }
+
   const always = [];
   const matched = [];
-  for (const f of active) {
+
+  for (const f of byId.values()) {
     const cat = String(f.category || '').toLowerCase();
     if (cat === 'rule' || cat === 'preference') {
       always.push(f);
       continue;
     }
-    const tokens = tokenize(`${f.subject} ${String(f.fact_key || '').replace(/_/g, ' ')} ${f.fact_value}`);
-    if (tokens.some(t => qTokens.has(t))) matched.push(f);
+
+    const factText = `${f.subject || ''} ${String(f.fact_key || '').replace(/_/g, ' ')} ${f.fact_value || ''}`;
+    const tokens = tokenize(factText);
+    const hasLexHit = tokens.some(t => qTokens.has(t));
+    const lexVal = hasLexHit ? Math.max(0.25, lexicalScore(combinedQuery, factText)) : 0;
+
+    let simVal = 0;
+    const serverHit = f.id ? serverHitsById.get(f.id) : null;
+    if (serverHit && typeof serverHit.similarity === 'number') {
+      simVal = serverHit.similarity;
+    } else if (queryEmbedding && Array.isArray(f.embedding)) {
+      const sameSource = (f.embedding_source || 'local') === (embeddingSource || 'local');
+      if (sameSource) simVal = cosine(queryEmbedding, f.embedding);
+    }
+
+    const serverScore = serverHit && typeof serverHit.score === 'number' ? serverHit.score : 0;
+    if (hasLexHit || simVal > semanticThreshold || serverScore > 0) {
+      const score = Math.max(serverScore, simVal * 0.7 + lexVal * 0.3);
+      matched.push({ ...f, _matchScore: score });
+    }
   }
+
   const byRecent = (a, b) => String(b.valid_from || b.created_at || '').localeCompare(String(a.valid_from || a.created_at || ''));
-  return [...always.sort(byRecent).slice(0, maxAlways), ...matched.sort(byRecent).slice(0, maxMatched)];
+  const byScoreThenRecent = (a, b) => ((b._matchScore || 0) - (a._matchScore || 0)) || byRecent(a, b);
+
+  return [
+    ...always.sort(byRecent).slice(0, maxAlways),
+    ...matched.sort(byScoreThenRecent).slice(0, maxMatched).map(({ _matchScore, ...clean }) => clean),
+  ];
 }
 
 // ---------------------------------------------------------------------------
@@ -372,12 +604,6 @@ const day = (v) => String(v || '').slice(0, 10);
 const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
 const eur = (v) => `${(Number(v) || 0).toLocaleString('it-IT', { maximumFractionDigits: 2 })} €`;
 
-/**
- * Trasforma i dati grezzi del gestionale in sezioni di testo per l'IA.
- * Una sezione esiste SOLO se il suo interruttore è acceso: con `finances: false` i movimenti non arrivano mai al modello.
- * @param {object} raw { dailyLogs, workouts, columns, todos, appointments, clients, quotes, transactions, tradingItems }
- * @returns {Array<{kind:string, label:string, text:string}>}
- */
 export function buildLiveSections(raw = {}, permissions = DEFAULT_LIVE_PERMISSIONS, { today = todayIn() } = {}) {
   const perms = normalizeProfile({ live_data_permissions: permissions }).live_data_permissions;
   const sections = [];
@@ -471,7 +697,12 @@ const monthOf = (v) => (v ? String(v).slice(0, 7) : '');
 
 export function chunkLabel(c) {
   const date = monthOf(c.source_date || c.created_at);
-  if (c.document_id) return `📄 ${c.document_title || c.title || 'Documento'}${date ? ` (${date})` : ''} • pezzo #${(c.chunk_index || 0) + 1}`;
+  if (c.document_id) {
+    const pieceLabel = Array.isArray(c.chunk_range) && c.chunk_range[0] !== c.chunk_range[1]
+      ? `pezzi #${c.chunk_range[0] + 1}–${c.chunk_range[1] + 1}`
+      : `pezzo #${(c.chunk_index || 0) + 1}`;
+    return `📄 ${c.document_title || c.title || 'Documento'}${date ? ` (${date})` : ''} • ${pieceLabel}`;
+  }
   const st = String(c.source_type || '').toLowerCase();
   if (st === 'client') return `🤝 ${c.title || 'Scheda cliente'}${date ? ` (${date})` : ''}`;
   if (st === 'quote') return `💼 ${c.title || 'Preventivo'}${date ? ` (${date})` : ''}`;
@@ -497,10 +728,6 @@ const clip = (text, max) => {
   return s.length > max ? `${s.slice(0, max)}…` : s;
 };
 
-/**
- * Costruisce le istruzioni per il modello: regole generali + regole dell'ambito + fonti numerate.
- * @returns {{system:string, index:Record<string, object>}} `index` collega ogni sigla ([S1], [F2], [G1], [L1]) alla sua fonte
- */
 export function buildRagPrompt({ profile, domain, chunks = [], facts = [], graph = [], live = [], today = todayIn() }) {
   const p = normalizeProfile(profile);
   const index = {};
@@ -531,15 +758,37 @@ export function buildRagPrompt({ profile, domain, chunks = [], facts = [], graph
     src.push('### Documenti, vecchie chat e note');
     chunks.forEach((c, i) => {
       const id = `S${i + 1}`;
-      index[id] = { id, type: 'chunk', label: chunkLabel(c), memory_id: c.id, document_id: c.document_id || null, chunk_index: c.chunk_index || 0, title: c.document_title || c.title || '', source_type: c.source_type || 'manual', date: c.source_date || c.created_at || null, text: c.content || '' };
-      src.push(`[${id}] ${chunkLabel(c)}\n${clip(c.content, 2400)}`);
+      index[id] = {
+        id,
+        type: 'chunk',
+        label: chunkLabel(c),
+        memory_id: c.id,
+        document_id: c.document_id || null,
+        chunk_index: c.chunk_index || 0,
+        neighbor_expanded: Boolean(c.neighbor_expanded),
+        expanded_neighbors: c.expanded_neighbors || [],
+        title: c.document_title || c.title || '',
+        source_type: c.source_type || 'manual',
+        date: c.source_date || c.created_at || null,
+        text: c.content || '',
+      };
+      src.push(`[${id}] ${chunkLabel(c)}\n${clip(c.content, c.neighbor_expanded ? 3400 : 2400)}`);
     });
   }
   if (facts.length) {
     src.push('### Fatti e regole salvati');
     facts.forEach((f, i) => {
       const id = `F${i + 1}`;
-      index[id] = { id, type: 'fact', label: factLabel(f), fact_id: f.id, text: `${f.subject} — ${f.fact_key}: ${f.fact_value}`, date: f.valid_from || f.created_at || null };
+      index[id] = {
+        id,
+        type: 'fact',
+        label: factLabel(f),
+        fact_id: f.id,
+        subject: f.subject,
+        fact_key: f.fact_key,
+        text: `${f.subject} — ${f.fact_key}: ${f.fact_value}`,
+        date: f.valid_from || f.created_at || null,
+      };
       src.push(`[${id}] ${f.subject} — ${String(f.fact_key).replace(/_/g, ' ')}: ${f.fact_value}${f.valid_from ? ` (dal ${day(f.valid_from)})` : ''}`);
     });
   }
@@ -598,32 +847,32 @@ export function buildUserTurn(question, history = []) {
   return `Conversazione finora:\n${lines.join('\n')}\n\nNuova domanda: ${question}`;
 }
 
-/** Testo usato per cercare: una domanda corta di seguito ("e con il riso?") si porta dietro la precedente. */
+const FOLLOWUP_CONNECTOR_RE = /^(e\s+|ed\s+|ma\s+|allora\s+|quindi\s+|invece\s+|anche\s+|oppure\s+|per\s+quanto\s+riguarda\s+quell|su\s+quest[oa]|ne\s+|ci\s+)/i;
+const FOLLOWUP_PRONOUN_RE = /\b(questo|questa|quello|quella|quelli|quelle|stess[oa]|precedente|sopra|l[iì]\b)\b/i;
+
+/**
+ * Testo usato per il retrieval: per domande corte o follow-up anaforici porta con sé gli ultimi turni
+ * dell'UTENTE (senza sporcare la query con le risposte lunghe dell'assistente), entro un limite pulito.
+ */
 export function retrievalQuery(question, history = []) {
-  const q = String(question || '').trim();
-  if (q.length >= 40) return q;
-  const prevUser = [...(history || [])].reverse().find(h => h && h.role === 'user' && h.content);
-  return prevUser ? `${prevUser.content} ${q}`.slice(0, 600) : q;
+  const q = String(question || '').replace(/\s+/g, ' ').trim();
+  if (!q) return '';
+  const isFollowUp = q.length < 45 || (q.length < 120 && (FOLLOWUP_CONNECTOR_RE.test(q) || FOLLOWUP_PRONOUN_RE.test(q)));
+  if (!isFollowUp) return q.slice(0, 500);
+
+  const userTurns = (Array.isArray(history) ? history : [])
+    .filter(h => h && h.role === 'user' && String(h.content || '').trim())
+    .slice(-2)
+    .map(h => String(h.content).replace(/\s+/g, ' ').trim().slice(0, 220));
+
+  if (userTurns.length === 0) return q.slice(0, 500);
+  return [...userTurns, q].join(' ').replace(/\s+/g, ' ').trim().slice(0, 500);
 }
 
 // ---------------------------------------------------------------------------
-// Il motore
+// Il motore completo (Cache L1/L2 → Retrieval Ibrido → Reranking → Chunk Adiacenti → LLM)
 // ---------------------------------------------------------------------------
 
-/**
- * @param {object} args
- * @param {string} args.question
- * @param {Array<{role:'user'|'assistant', content:string}>} [args.history]
- * @param {string|null} [args.domain] ambito forzato; null = lo deduce dalla domanda
- * @param {object} args.deps
- * @param {() => Promise<object|null>} args.deps.getProfile
- * @param {(text:string) => Promise<{values:number[], source:string}|null>} args.deps.embed
- * @param {(q:{embedding:number[]|null, source:string|null, text:string, limit:number}) => Promise<Array>} args.deps.searchChunks
- * @param {() => Promise<Array>} args.deps.getFacts
- * @param {() => Promise<{nodes:Array, edges:Array}>} [args.deps.getGraph]
- * @param {(permissions:object) => Promise<object>} args.deps.getLiveData
- * @param {(p:{system:string, parts:Array, json:boolean, temperature:number}) => Promise<{data:any, model?:string, provider?:string, usage?:object|null}>} args.deps.generate
- */
 export async function askRag({
   question,
   history = [],
@@ -633,6 +882,9 @@ export async function askRag({
   tierOverride = null,
   routingConfig = null,
   task = 'rag_chat',
+  bypassCache = false,
+  cacheEnabled = true,
+  semanticCacheThreshold = DEFAULT_SEMANTIC_CACHE_THRESHOLD,
 }) {
   const q = String(question || '').trim();
   if (!q) throw new Error('Scrivi una domanda.');
@@ -640,33 +892,171 @@ export async function askRag({
   const timer = createTraceTimer();
   const profile = normalizeProfile(await deps.getProfile());
   const perms = profile.live_data_permissions;
-  const dom = domain && CANONICAL_DOMAINS[domain] ? domain : detectDomain(q);
   const searchText = retrievalQuery(q, history);
+  const dom = domain && CANONICAL_DOMAINS[domain]
+    ? domain
+    : detectDomain(searchText || q);
 
+  const profileHash = computeProfileHash(profile);
+  const tierKey = normalizeTierName(tierOverride) || 'auto';
+  const cacheEligibility = evaluateCacheEligibility({
+    question: q,
+    history,
+    permissions: perms,
+    bypassCache,
+    cacheEnabled,
+  });
+
+  let kbVersion = null;
+  let cacheKey = null;
+
+  if ((cacheEligibility.readAllowed || cacheEligibility.writeAllowed) && (deps.lookupCache || deps.writeCache)) {
+    kbVersion = typeof deps.getKbVersion === 'function' ? await deps.getKbVersion() : 'kb_default';
+    cacheKey = buildCacheKey({
+      question: q,
+      domain: dom,
+      profileHash,
+      kbVersion,
+      routerTier: tierKey,
+      permissions: perms,
+    });
+  }
+
+  const formatCacheHitResponse = (hitResult, embSource = null) => {
+    const snap = timer.snapshot();
+    const entry = hitResult.entry || {};
+    const kind = hitResult.kind === 'semantic' ? 'semantic' : 'exact';
+    const reason = kind === 'semantic' ? 'cache_semantic' : 'cache_exact';
+    const sources = Array.isArray(entry.sources) ? entry.sources : [];
+    const retrievedContext = {
+      cacheHit: true,
+      cacheKind: kind,
+      cacheKey: entry.cache_key || cacheKey,
+      similarity: hitResult.similarity ?? 1,
+      kbVersion,
+      profileHash,
+      chunks: [],
+      factIds: [],
+      graphEdges: [],
+      liveSections: [],
+      embeddingSource: embSource,
+    };
+    return {
+      answer: String(entry.answer || ''),
+      sources,
+      domain: dom,
+      suggestedRule: entry.suggested_rule || null,
+      model: kind === 'semantic' ? 'cache-l2' : 'cache-l1',
+      provider: 'cache',
+      fallbackReason: null,
+      cacheHit: true,
+      cacheKind: kind,
+      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      estimatedCostEur: 0,
+      latencyMs: snap.latencyMs,
+      breakdownMs: snap.breakdownMs,
+      routerTier: entry.router_tier || (tierKey !== 'auto' ? tierKey : 'fast'),
+      routerReason: reason,
+      systemPrompt: null,
+      promptHash: null,
+      retrievedContext,
+      rawOutput: { answer: entry.answer, used_sources: sources.map(s => s.id).filter(Boolean), cached: kind },
+      context: {
+        chunks: 0,
+        facts: 0,
+        graph: 0,
+        live: [],
+        embeddingSource: embSource,
+        embeddingError: null,
+        cacheHit: true,
+        cacheKind: kind,
+      },
+    };
+  };
+
+  // 1) Lookup Cache L1 (esatta su cache_key: zero chiamate di embedding e zero token LLM)
+  if (cacheEligibility.readAllowed && typeof deps.lookupCache === 'function' && cacheKey) {
+    const exactHit = await deps.lookupCache({
+      stage: 'exact',
+      cacheKey,
+      domain: dom,
+      profileHash,
+      kbVersion,
+    });
+    if (exactHit?.entry?.answer) {
+      return formatCacheHitResponse(exactHit, null);
+    }
+  }
+
+  // 2) Calcolo embedding della query (riusato sia per L2 cache sia per il retrieval ibrido)
   let emb = null;
   let embeddingError = null;
+  let queryEmb = null;
   await timer.measure('embed', async () => {
     try {
       emb = await deps.embed(searchText);
+      // Per il match semantico L2 sulla cache risposte, se la domanda era autonoma coincide con `emb`;
+      // se `searchText` differiva da `q`, usiamo `emb` solo quando `searchText === q`
+      queryEmb = searchText === q ? emb : null;
     } catch (err) {
       embeddingError = err?.message || String(err); // si prosegue con le sole parole esatte
     }
   });
 
-  const [rawChunks, rawFacts, rawGraph, rawLive] = await timer.measure('retrieval', () => Promise.all([
-    deps.searchChunks({ embedding: emb?.values || null, source: emb?.source || null, text: searchText, limit: 12 }),
+  // 3) Lookup Cache L2 (semantica >= 0.94 sullo stesso dominio, profilo e kb_version)
+  if (cacheEligibility.readAllowed && typeof deps.lookupCache === 'function' && queryEmb?.values && cacheKey) {
+    const semHit = await deps.lookupCache({
+      stage: 'semantic',
+      cacheKey,
+      embedding: queryEmb.values,
+      embeddingSource: queryEmb.source || null,
+      domain: dom,
+      profileHash,
+      kbVersion,
+      similarityThreshold: semanticCacheThreshold,
+    });
+    if (semHit?.entry?.answer) {
+      return formatCacheHitResponse(semHit, queryEmb.source || null);
+    }
+  }
+
+  // 4) Retrieval ibrido su memorie/chunk, fatti attivi (anche semantici), Knowledge Graph e sezioni live
+  const [rawChunks, rawFacts, rawHybridFacts, rawGraph, rawLive] = await timer.measure('retrieval', () => Promise.all([
+    deps.searchChunks({ embedding: emb?.values || null, source: emb?.source || null, text: searchText, limit: 14 }),
     deps.getFacts(),
+    typeof deps.searchFacts === 'function'
+      ? deps.searchFacts({ embedding: emb?.values || null, source: emb?.source || null, text: searchText, limit: 20 })
+      : Promise.resolve([]),
     typeof deps.getGraph === 'function' ? deps.getGraph() : Promise.resolve({ nodes: [], edges: [] }),
     deps.getLiveData(perms),
   ]));
 
-  const chunks = filterMemoriesByPrivacy(rawChunks, perms).slice(0, 8);
   const graphTraversal = traverseKnowledgeGraph(rawGraph, searchText, { maxHops: 2, limit: 15 });
   const graph = graphTraversal.connections;
+
+  // Reranking con boost di dominio, entità Knowledge Graph e recency + espansione chunk adiacenti (±1)
+  const permittedChunks = filterMemoriesByPrivacy(rawChunks, perms);
+  const reranked = rerankChunks(permittedChunks, {
+    domain: dom,
+    graphTerms: graphTraversal.reachedLabels,
+    today,
+  }).slice(0, 8);
+
+  const chunks = await expandNeighborChunks(reranked, {
+    fetchNeighbors: typeof deps.getNeighborChunks === 'function' ? deps.getNeighborChunks : null,
+    maxExpansions: 3,
+    maxCombinedChars: 3400,
+  });
+
   const facts = selectRelevantFacts(
     filterFactsByPrivacy(rawFacts, perms),
     searchText,
-    { extraTerms: graphTraversal.reachedLabels },
+    {
+      extraTerms: graphTraversal.reachedLabels,
+      queryEmbedding: emb?.values || null,
+      embeddingSource: emb?.source || null,
+      hybridMatchedFacts: filterFactsByPrivacy(rawHybridFacts, perms),
+    },
   );
   const live = buildLiveSections(rawLive, perms, { today });
 
@@ -681,13 +1071,23 @@ export async function askRag({
   });
 
   const retrievedContext = {
+    cacheHit: false,
+    cachePolicyReason: cacheEligibility.reason,
+    kbVersion,
+    profileHash,
     chunks: chunks.map(c => ({
       id: c.id,
+      document_id: c.document_id || null,
+      chunk_index: c.chunk_index ?? 0,
       title: c.document_title || c.title || '',
       source_type: c.source_type || 'manual',
-      score: c.score ?? null,
+      score: c.rerank_score ?? c.score ?? null,
+      base_score: c.base_score ?? null,
+      recency_boost: c.recency_boost ?? 0,
       similarity: c.similarity ?? null,
       lexical_rank: c.lexical_rank ?? null,
+      neighbor_expanded: Boolean(c.neighbor_expanded),
+      expanded_neighbors: c.expanded_neighbors || [],
     })),
     factIds: facts.map(f => f.id).filter(Boolean),
     facts: facts.map(f => ({ id: f.id, subject: f.subject, fact_key: f.fact_key, fact_value: f.fact_value })),
@@ -765,6 +1165,27 @@ export async function askRag({
     ? { subject: String(sr.subject || 'Io'), fact_key: String(sr.fact_key), fact_value: String(sr.fact_value), category: String(sr.category || 'rule') }
     : null;
 
+  // 5) Scrittura best-effort nella cache risposte (solo se consentito dalla policy anti-dati-vivi)
+  if (cacheEligibility.writeAllowed && typeof deps.writeCache === 'function' && cacheKey) {
+    try {
+      await deps.writeCache({
+        cache_key: cacheKey,
+        normalized_question: normalizeQuestionForCache(q),
+        question_embedding: queryEmb?.values || null,
+        embedding_source: queryEmb?.source || null,
+        domain: dom,
+        profile_hash: profileHash,
+        kb_version: kbVersion,
+        router_tier: route.tier,
+        answer,
+        sources,
+        suggested_rule: suggestedRule,
+      });
+    } catch {
+      /* scrittura cache non bloccante */
+    }
+  }
+
   const snap = timer.snapshot();
   const usage = res?.usage ?? null;
   const estimatedCostEur = estimateCostEur({
@@ -782,6 +1203,8 @@ export async function askRag({
     model: res?.model || null,
     provider: res?.provider || null,
     fallbackReason: res?.fallbackReason || null,
+    cacheHit: false,
+    cacheKind: null,
     usage,
     estimatedCostEur,
     latencyMs: snap.latencyMs,
@@ -799,6 +1222,8 @@ export async function askRag({
       live: live.map(l => l.kind),
       embeddingSource: emb?.source || null,
       embeddingError,
+      cacheHit: false,
+      cacheKind: null,
     },
   };
 }

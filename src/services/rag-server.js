@@ -1,14 +1,19 @@
 // src/services/rag-server.js
-// "Chiedi a te stesso" lato server: legge profilo, configurazione routing, fatti, pezzi, Knowledge Graph e dati vivi
-// direttamente dal database, chiama l'IA e registra il trace su `public.ai_traces` in modo non bloccante.
-// Usato dall'Edge Function dell'app (`personal-rag-chat`, con i permessi RLS dell'utente collegato) e dal bot Telegram
-// (comando `/ask`, con la chiave di servizio filtrando esplicitamente per `userId`).
+// "Chiedi a te stesso" lato server: legge profilo, configurazione routing e cache, fatti (anche via ricerca ibrida),
+// pezzi + chunk adiacenti, Knowledge Graph e dati vivi dal database, chiama l'IA (o serve da `ai_response_cache`)
+// e registra il trace su `public.ai_traces` in modo non bloccante.
 
 import { askRag, todayIn } from './rag-core.js';
 import { generateStructured, openaiEmbed } from './ai-providers.js';
 import { embed as geminiEmbed } from './gemini-core.js';
 import { normalizeRoutingConfig } from './ai-router.js';
 import { recordTrace } from './ai-trace.js';
+import {
+  getServerKbVersion,
+  lookupServerResponseCache,
+  writeServerResponseCache,
+  DEFAULT_CACHE_TTL_DAYS,
+} from './ai-cache.js';
 
 const flat = (row) => ({ ...(row?.extra && typeof row.extra === 'object' ? row.extra : {}), ...row });
 
@@ -17,19 +22,31 @@ function rows(res, what) {
   return (res.data || []).map(flat);
 }
 
-/** Legge `ai_routing` salvato dall'utente nella tabella `settings` (senza mai fidarsi di chiavi segrete dal client). */
-export async function loadUserRoutingConfig(client, userId = null) {
-  if (!client) return normalizeRoutingConfig(null);
+/** Legge `ai_routing` e `ai_cache_enabled` / `ai_cache_ttl_days` salvati dall'utente in `settings`. */
+export async function loadUserAiSettings(client, userId = null) {
+  if (!client) {
+    return { routingConfig: normalizeRoutingConfig(null), cacheEnabled: true, cacheTtlDays: DEFAULT_CACHE_TTL_DAYS };
+  }
   try {
     let q = client.from('settings').select('*');
     if (userId) q = q.eq('user_id', userId);
     const res = await q.order('updated_at', { ascending: false }).limit(1);
-    if (res?.error || !res?.data?.[0]) return normalizeRoutingConfig(null);
+    if (res?.error || !res?.data?.[0]) {
+      return { routingConfig: normalizeRoutingConfig(null), cacheEnabled: true, cacheTtlDays: DEFAULT_CACHE_TTL_DAYS };
+    }
     const row = flat(res.data[0]);
-    return normalizeRoutingConfig(row.ai_routing || null);
+    return {
+      routingConfig: normalizeRoutingConfig(row.ai_routing || null),
+      cacheEnabled: row.ai_cache_enabled !== false,
+      cacheTtlDays: Number(row.ai_cache_ttl_days) > 0 ? Number(row.ai_cache_ttl_days) : DEFAULT_CACHE_TTL_DAYS,
+    };
   } catch {
-    return normalizeRoutingConfig(null);
+    return { routingConfig: normalizeRoutingConfig(null), cacheEnabled: true, cacheTtlDays: DEFAULT_CACHE_TTL_DAYS };
   }
+}
+
+export async function loadUserRoutingConfig(client, userId = null) {
+  return (await loadUserAiSettings(client, userId)).routingConfig;
 }
 
 /** IA: vettori (OpenAI; Gemini solo se la chiave OpenAI non c'è) e risposta (fornitori in fila con tier e preferenze). */
@@ -47,7 +64,7 @@ export function createAiDeps({ env = {}, fetchFn = fetch }) {
         const { values } = await geminiEmbed({ apiKey: geminiKey, env, fetchFn, text });
         return { values, source: 'gemini' };
       }
-      return null; // nessuna chiave: si cerca solo per parole esatte
+      return null;
     },
     generate({
       system,
@@ -84,12 +101,24 @@ export function createAiDeps({ env = {}, fetchFn = fetch }) {
  * Dati: tutto letto dal database. `userId` va passato quando il client salta le regole RLS (chiave di servizio);
  * con il client dell'utente collegato può restare null (le regole RLS filtrano già).
  */
-export function createDataDeps({ client, userId = null, today = todayIn() }) {
+export function createDataDeps({ client, userId = null, today = todayIn(), cacheTtlDays = DEFAULT_CACHE_TTL_DAYS }) {
   const own = (q) => (userId ? q.eq('user_id', userId) : q);
   return {
     async getProfile() {
       const res = await own(client.from('brain_assistant_profiles').select('*')).order('updated_at', { ascending: false }).limit(1);
       return rows(res, 'Lettura del profilo')[0] || null;
+    },
+
+    async getKbVersion() {
+      return getServerKbVersion(client, userId);
+    },
+
+    async lookupCache(args) {
+      return lookupServerResponseCache(client, { ...args, userId });
+    },
+
+    async writeCache(record) {
+      return writeServerResponseCache(client, record, { userId, ttlDays: cacheTtlDays });
     },
 
     async searchChunks({ embedding, source, text, domain = null, limit }) {
@@ -106,9 +135,44 @@ export function createDataDeps({ client, userId = null, today = todayIn() }) {
       return res.data || [];
     },
 
+    async getNeighborChunks(requests = []) {
+      const results = [];
+      for (const req of requests) {
+        if (!req?.document_id || !Array.isArray(req.indices) || req.indices.length === 0) continue;
+        const res = await own(
+          client
+            .from('brain_memories')
+            .select('id, document_id, chunk_index, title, content, is_deleted')
+            .eq('document_id', req.document_id)
+            .in('chunk_index', req.indices),
+        );
+        if (!res?.error && Array.isArray(res?.data)) {
+          results.push(...res.data.filter(r => !r.is_deleted));
+        }
+      }
+      return results;
+    },
+
     async getFacts() {
       const res = await own(client.from('brain_facts').select('*')).eq('is_active', true).limit(400);
       return rows(res, 'Lettura dei fatti');
+    },
+
+    async searchFacts({ embedding, source, text, limit = 20 }) {
+      try {
+        const res = await client.rpc('match_brain_facts_hybrid', {
+          query_embedding: embedding ? JSON.stringify(embedding) : null,
+          query_text: text,
+          match_threshold: 0.35,
+          match_count: limit,
+          filter_source: source || 'openai',
+          filter_user: userId,
+        });
+        if (res?.error) return []; // retrocompatibile se la migrazione 013 non è ancora applicata
+        return (res.data || []).map(flat);
+      } catch {
+        return [];
+      }
     },
 
     async getGraph() {
@@ -151,7 +215,7 @@ export function createDataDeps({ client, userId = null, today = todayIn() }) {
 }
 
 /**
- * Una domanda, una risposta con le fonti + registrazione non bloccante del trace in `public.ai_traces`.
+ * Una domanda, una risposta con le fonti + supporto cache L1/L2 + registrazione non bloccante in `public.ai_traces`.
  */
 export async function askPersonalRagServer({
   client,
@@ -163,12 +227,19 @@ export async function askPersonalRagServer({
   domain = null,
   tierOverride = null,
   routingConfig = null,
+  bypassCache = false,
+  cacheEnabled = undefined,
   traceSource = 'rag_chat',
   today = todayIn(env.TIMEZONE || 'Europe/Rome'),
 }) {
   const startedAt = Date.now();
-  const effectiveRouting = routingConfig || await loadUserRoutingConfig(client, userId);
-  const deps = { ...createDataDeps({ client, userId, today }), ...createAiDeps({ env, fetchFn }) };
+  const userAi = await loadUserAiSettings(client, userId);
+  const effectiveRouting = routingConfig || userAi.routingConfig;
+  const effectiveCacheEnabled = cacheEnabled !== undefined ? Boolean(cacheEnabled) : userAi.cacheEnabled;
+  const deps = {
+    ...createDataDeps({ client, userId, today, cacheTtlDays: userAi.cacheTtlDays }),
+    ...createAiDeps({ env, fetchFn }),
+  };
 
   try {
     const res = await askRag({
@@ -180,6 +251,8 @@ export async function askPersonalRagServer({
       tierOverride,
       routingConfig: effectiveRouting,
       task: 'rag_chat',
+      bypassCache: Boolean(bypassCache),
+      cacheEnabled: effectiveCacheEnabled,
     });
 
     const { traceId } = await recordTrace({
@@ -190,20 +263,19 @@ export async function askPersonalRagServer({
       provider: res.provider,
       model: res.model,
       fallback_reason: res.fallbackReason,
-      cache_hit: false,
+      cache_hit: Boolean(res.cacheHit),
       user_input: question,
       system_prompt: res.systemPrompt,
       prompt_hash: res.promptHash,
       retrieved_context: res.retrievedContext,
       raw_output: res.rawOutput,
       usage: res.usage,
-      estimated_cost_eur: res.estimatedCostEur,
+      estimated_cost_eur: res.cacheHit ? 0 : res.estimatedCostEur,
       latency_ms: res.latencyMs,
       breakdown_ms: res.breakdownMs,
       status: 'ok',
     }, { client, userId });
 
-    // Non rimandiamo l'intero system_prompt/rawOutput nella risposta HTTP leggera verso la chat, ma teniamo tutti i metadati richiesti
     const { systemPrompt: _sp, rawOutput: _ro, retrievedContext: _rc, ...publicResult } = res;
     return {
       ...publicResult,

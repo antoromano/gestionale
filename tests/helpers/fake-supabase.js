@@ -4,7 +4,8 @@
 // Serve a provare il percorso COMPLETO Telegram → cloud → app, cosa che i test originali non facevano.
 
 import { CLOUD_SCHEMA } from '../../src/services/cloud-schema.js';
-import { hybridScore } from '../../src/services/rag-core.js';
+import { hybridScore, cosine } from '../../src/services/rag-core.js';
+import { hashPrompt } from '../../src/services/ai-trace.js';
 
 const CHECKS = {
   clients: { type: ['person', 'company'] },
@@ -24,6 +25,7 @@ const EXTRA_TABLES = [
   'telegram_processed_updates',
   'ai_traces',
   'brain_assistant_profile_versions',
+  'ai_response_cache',
 ];
 
 let uuidCounter = 0;
@@ -136,9 +138,9 @@ export function createFakeCloud() {
               return { data: null, error: { code: '42501', message: `new row violates row-level security policy for table "${table}"` } };
             }
             if (!service && row.user_id === undefined && 'user_id' in (CLOUD_SCHEMA[table] || { user_id: 1 })) row.user_id = uid;
-            const conflictKey = q.opts.onConflict || 'id';
-            const existing = q.op === 'upsert' && row[conflictKey] !== undefined
-              ? rows.find(r => r[conflictKey] === row[conflictKey] && (service || r.user_id === uid))
+            const conflictCols = String(q.opts.onConflict || 'id').split(',').map(c => c.trim()).filter(Boolean);
+            const existing = q.op === 'upsert' && conflictCols.every(k => row[k] !== undefined)
+              ? rows.find(r => conflictCols.every(k => r[k] === row[k]) && (service || r.user_id === uid))
               : null;
             const err = validate(table, row, !existing);
             if (err) return { data: null, error: err };
@@ -237,10 +239,85 @@ export function createFakeCloud() {
       return builder;
     }
 
-    // Funzioni SQL richiamabili: la ricerca ibrida replica la formula di match_brain_memories_hybrid (migration 010)
+    // Funzioni SQL richiamabili: replica fedele delle RPC di migration 010 e migration 013
     async function rpc(name, params = {}) {
       state.calls.push({ table: name, op: 'rpc', as: service ? 'service' : uid ? 'user' : 'anon' });
       if (!service && !uid) return { data: null, error: { code: '42501', message: 'permission denied (not authenticated)' } };
+
+      if (name === 'get_brain_kb_version') {
+        const filterUser = params.filter_user || null;
+        const ownRow = r => (service || r.user_id === uid) && (!filterUser || r.user_id === filterUser);
+        const docs = tables.brain_documents.filter(d => !d.is_deleted && ownRow(d));
+        const mems = tables.brain_memories.filter(m => !m.is_deleted && ownRow(m));
+        const facts = tables.brain_facts.filter(f => f.is_active !== false && !f.extra?.is_deleted && ownRow(f));
+        const profs = tables.brain_assistant_profiles.filter(p => ownRow(p));
+        const stamp = arr => `${arr.length}:${arr.reduce((best, r) => (String(r.updated_at || '') > best ? String(r.updated_at || '') : best), '')}`;
+        const raw = `${stamp(docs)}|${stamp(mems)}|${stamp(facts)}|${stamp(profs)}`;
+        return { data: `kb_${hashPrompt(raw) || 'empty'}`, error: null };
+      }
+
+      if (name === 'match_ai_response_cache') {
+        const emb = typeof params.query_embedding === 'string' ? JSON.parse(params.query_embedding) : params.query_embedding;
+        if (!Array.isArray(emb)) return { data: [], error: null };
+        const nowIso = new Date().toISOString();
+        const threshold = params.similarity_threshold ?? 0.94;
+        const out = [];
+        for (const c of tables.ai_response_cache) {
+          if (!service && c.user_id !== uid) continue;
+          if (params.filter_user && c.user_id !== params.filter_user) continue;
+          if (String(c.expires_at || '') <= nowIso) continue;
+          if (c.embedding_source !== params.filter_source) continue;
+          if (c.domain !== params.filter_domain) continue;
+          if (c.profile_hash !== params.filter_profile_hash) continue;
+          if (c.kb_version !== params.filter_kb_version) continue;
+          const qEmb = typeof c.question_embedding === 'string' ? JSON.parse(c.question_embedding) : c.question_embedding;
+          if (!Array.isArray(qEmb)) continue;
+          const sim = cosine(emb, qEmb);
+          if (sim >= threshold) out.push({ ...structuredClone(c), similarity: sim });
+        }
+        out.sort((a, b) => b.similarity - a.similarity);
+        return { data: out.slice(0, 1), error: null };
+      }
+
+      if (name === 'match_brain_facts_hybrid') {
+        const emb = typeof params.query_embedding === 'string' ? JSON.parse(params.query_embedding) : params.query_embedding;
+        const source = params.filter_source || 'openai';
+        const threshold = params.match_threshold ?? 0.35;
+        const out = [];
+        for (const f of tables.brain_facts) {
+          if (f.is_active === false || f.extra?.is_deleted) continue;
+          if (!service && f.user_id !== uid) continue;
+          if (params.filter_user && f.user_id !== params.filter_user) continue;
+          const factEmb = typeof f.embedding === 'string' ? JSON.parse(f.embedding) : f.embedding;
+          const text = `${f.subject || ''} ${String(f.fact_key || '').replace(/_/g, ' ')} ${f.fact_value || ''}`;
+          const s = hybridScore({
+            queryEmbedding: emb,
+            queryText: params.query_text || '',
+            embedding: f.embedding_source === source ? factEmb : null,
+            text,
+          });
+          if (!(s.similarity > threshold || s.lexical > 0)) continue;
+          out.push({
+            id: f.id,
+            subject: f.subject,
+            fact_key: f.fact_key,
+            fact_value: f.fact_value,
+            category: f.category,
+            confidence: f.confidence,
+            is_active: f.is_active,
+            valid_from: f.valid_from,
+            created_at: f.created_at,
+            source_memory_id: f.source_memory_id || null,
+            extra: f.extra || {},
+            similarity: s.similarity,
+            lexical_rank: s.lexical,
+            score: s.score,
+          });
+        }
+        out.sort((a, b) => b.score - a.score);
+        return { data: out.slice(0, params.match_count || 20), error: null };
+      }
+
       if (name !== 'match_brain_memories_hybrid') return { data: null, error: { code: 'PGRST202', message: `function ${name} not found` } };
       const emb = typeof params.query_embedding === 'string' ? JSON.parse(params.query_embedding) : params.query_embedding;
       const source = params.filter_source || 'openai';

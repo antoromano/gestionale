@@ -334,10 +334,13 @@ describe('19. Gemini: nessun nome di modello scritto nel codice, errori sempre e
       ['src/services/rag-server.js', 'supabase/functions/telegram-webhook/rag-server.js'],
       ['src/services/ai-router.js', 'supabase/functions/gemini-assistant/ai-router.js'],
       ['src/services/ai-trace.js', 'supabase/functions/gemini-assistant/ai-trace.js'],
+      ['src/services/ai-cache.js', 'supabase/functions/gemini-assistant/ai-cache.js'],
       ['src/services/ai-router.js', 'supabase/functions/personal-rag-chat/ai-router.js'],
       ['src/services/ai-trace.js', 'supabase/functions/personal-rag-chat/ai-trace.js'],
+      ['src/services/ai-cache.js', 'supabase/functions/personal-rag-chat/ai-cache.js'],
       ['src/services/ai-router.js', 'supabase/functions/telegram-webhook/ai-router.js'],
       ['src/services/ai-trace.js', 'supabase/functions/telegram-webhook/ai-trace.js'],
+      ['src/services/ai-cache.js', 'supabase/functions/telegram-webhook/ai-cache.js'],
     ];
     for (const [src, copy] of pairs) {
       expect(strip(readFileSync(copy, 'utf8')), `${copy} è fuori sincronia: esegui node scripts/sync-edge-shared.mjs`).toBe(readFileSync(src, 'utf8'));

@@ -57,6 +57,7 @@ serve(async (req) => {
       ? body.history.slice(-8).map((h: any) => ({ role: h?.role === "assistant" ? "assistant" : "user", content: String(h?.content || "").slice(0, 4000) }))
       : [];
     const tierOverride = typeof body.tierOverride === "string" ? body.tierOverride : null;
+    const bypassCache = body?.bypassCache === true;
     const result = await askPersonalRagServer({
       client,
       env,
@@ -65,6 +66,7 @@ serve(async (req) => {
       history,
       domain: typeof body.domain === "string" ? body.domain : null,
       tierOverride,
+      bypassCache,
       traceSource: "rag_chat",
     });
     return json({ ok: true, ...result });

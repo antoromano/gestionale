@@ -13,6 +13,13 @@ import { searchChunks } from './brain-docs.js';
 import { getAssistantProfileRow } from './assistant-profile.js';
 import { askRag, todayIn } from './rag-core.js';
 import { recordTrace, submitTraceFeedback, upsertLocalTrace } from './ai-trace.js';
+import {
+  computeLocalKbVersion,
+  lookupLocalResponseCache,
+  writeLocalResponseCache,
+  clearResponseCache,
+  DEFAULT_CACHE_TTL_DAYS,
+} from './ai-cache.js';
 
 const EDGE_TIMEOUT_MS = 110000;
 
@@ -39,11 +46,34 @@ function localLiveData(permissions = {}) {
   return raw;
 }
 
-function localDeps() {
+function localDeps(settings = {}) {
+  const ttlDays = Number(settings.ai_cache_ttl_days) > 0 ? Number(settings.ai_cache_ttl_days) : DEFAULT_CACHE_TTL_DAYS;
   return {
     getProfile: async () => getAssistantProfileRow(),
+    getKbVersion: async () => computeLocalKbVersion({
+      documents: store.getAll('brain_documents'),
+      memories: store.getAll('brain_memories'),
+      facts: store.getActiveFacts(),
+      profile: getAssistantProfileRow(),
+    }),
+    lookupCache: async (args) => lookupLocalResponseCache(args),
+    writeCache: async (record) => writeLocalResponseCache(record, { ttlDays }),
     embed: async (text) => generateEmbeddingDetailed(text),
     searchChunks: (q) => searchChunks(q),
+    getNeighborChunks: async (requests = []) => {
+      const all = store.getAll('brain_memories');
+      const results = [];
+      for (const req of requests) {
+        if (!req?.document_id || !Array.isArray(req.indices)) continue;
+        const set = new Set(req.indices);
+        for (const m of all) {
+          if (m && !m.is_deleted && m.document_id === req.document_id && set.has(Number(m.chunk_index) || 0)) {
+            results.push(m);
+          }
+        }
+      }
+      return results;
+    },
     getFacts: async () => store.getActiveFacts(),
     getGraph: async () => store.getBrainGraph(),
     getLiveData: async (permissions) => localLiveData(permissions),
@@ -82,12 +112,12 @@ async function askViaEdge(client, body) {
  * @param {'fast'|'balanced'|'strong'|'auto'|null} [args.tierOverride] fascia scelta prima dell'invio
  * @returns {Promise<{answer:string, sources:Array, domain:string, suggestedRule:object|null, model:string|null, provider:string|null, traceId:string|null, usage:object|null, estimatedCostEur:number|null, latencyMs:number|null, routerTier:string|null, routerReason:string|null, context:object, via:'edge'|'local'}>}
  */
-export async function askPersonalRag({ question, history = [], domain = null, tierOverride = null }) {
+export async function askPersonalRag({ question, history = [], domain = null, tierOverride = null, bypassCache = false }) {
   const q = String(question || '').trim();
   if (!q) throw new Error('Scrivi una domanda.');
   const client = getSupabase();
   if (client) {
-    const res = await askViaEdge(client, { question: q, history, domain, tierOverride });
+    const res = await askViaEdge(client, { question: q, history, domain, tierOverride, bypassCache: Boolean(bypassCache) });
     if (res.traceId) {
       upsertLocalTrace({
         trace_id: res.traceId,
@@ -98,10 +128,11 @@ export async function askPersonalRag({ question, history = [], domain = null, ti
         provider: res.provider || null,
         model: res.model || null,
         fallback_reason: res.fallbackReason || null,
+        cache_hit: Boolean(res.cacheHit),
         user_input: q,
         input_tokens: res.usage?.inputTokens ?? null,
         output_tokens: res.usage?.outputTokens ?? null,
-        estimated_cost_eur: res.estimatedCostEur ?? null,
+        estimated_cost_eur: res.cacheHit ? 0 : (res.estimatedCostEur ?? null),
         latency_ms: res.latencyMs ?? null,
         breakdown_ms: res.breakdownMs || {},
         status: 'ok',
@@ -110,9 +141,11 @@ export async function askPersonalRag({ question, history = [], domain = null, ti
     }
     return {
       ...res,
+      cacheHit: Boolean(res.cacheHit),
+      cacheKind: res.cacheKind || null,
       traceId: res.traceId || null,
       usage: res.usage ?? null,
-      estimatedCostEur: res.estimatedCostEur ?? null,
+      estimatedCostEur: res.cacheHit ? 0 : (res.estimatedCostEur ?? null),
       latencyMs: res.latencyMs ?? null,
       routerTier: res.routerTier ?? null,
       routerReason: res.routerReason ?? null,
@@ -127,11 +160,13 @@ export async function askPersonalRag({ question, history = [], domain = null, ti
       question: q,
       history,
       domain,
-      deps: localDeps(),
+      deps: localDeps(settings),
       today: todayIn(settings.timezone || 'Europe/Rome'),
       tierOverride,
       routingConfig: settings.ai_routing || null,
       task: 'rag_chat',
+      bypassCache: Boolean(bypassCache),
+      cacheEnabled: settings.ai_cache_enabled !== false,
     });
 
     const { traceId } = await recordTrace({
@@ -142,13 +177,14 @@ export async function askPersonalRag({ question, history = [], domain = null, ti
       provider: res.provider,
       model: res.model,
       fallback_reason: res.fallbackReason,
+      cache_hit: Boolean(res.cacheHit),
       user_input: q,
       system_prompt: res.systemPrompt,
       prompt_hash: res.promptHash,
       retrieved_context: res.retrievedContext,
       raw_output: res.rawOutput,
       usage: res.usage,
-      estimated_cost_eur: res.estimatedCostEur,
+      estimated_cost_eur: res.cacheHit ? 0 : res.estimatedCostEur,
       latency_ms: res.latencyMs,
       breakdown_ms: res.breakdownMs,
       status: 'ok',
@@ -166,6 +202,7 @@ export async function askPersonalRag({ question, history = [], domain = null, ti
       provider: meta.provider || null,
       model: meta.model || null,
       fallback_reason: meta.fallbackReason || null,
+      cache_hit: false,
       user_input: q,
       system_prompt: meta.systemPrompt || null,
       prompt_hash: meta.promptHash || null,
@@ -180,6 +217,16 @@ export async function askPersonalRag({ question, history = [], domain = null, ti
     });
     throw err;
   }
+}
+
+/**
+ * Svuota la cache delle risposte sia in locale sia sul database cloud (`ai_response_cache`).
+ */
+export async function clearPersonalRagCache() {
+  return clearResponseCache({
+    client: getSupabase(),
+    userId: cloud?.userId || null,
+  });
 }
 
 /**

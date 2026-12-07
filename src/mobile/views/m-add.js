@@ -3,15 +3,22 @@
 // bottom-sheet dedicati + box Quick Capture (Metti in coda / Elabora con IA).
 
 import { store } from '../../services/store.js';
-import { header, mi, esc } from '../ui.js';
-import { showToast } from '../../utils/toast.js';
+import { header, mi, esc, openSheet } from '../ui.js';
+import { showToast, showToastWithAction } from '../../utils/toast.js';
+import {
+  processUnifiedEntry,
+  undoUnifiedEntry,
+  commitProposedRule,
+  sendProposedRuleToWaiting,
+  confirmPendingConfirmation,
+  sendPendingConfirmationToWaiting,
+} from '../../services/unified-entry.js';
 import {
   openTodoSheet,
   openTransactionSheet,
   openQuickBodyPickerSheet,
   openNoteSheet,
   openAppointmentSheet,
-  runAiCapture,
 } from '../forms.js';
 
 let draft = '';
@@ -89,11 +96,93 @@ export function render(container, ctx) {
     }
     const btn = e.currentTarget;
     btn.disabled = true;
-    const ok = await runAiCapture(v, { onChange: done });
-    btn.disabled = false;
-    if (ok) {
+    try {
+      const res = await processUnifiedEntry({ text: v, source: 'mobile' });
       draft = '';
       text.value = '';
+      done();
+
+      const hasSheet = Boolean(
+        res.answer
+        || (res.pendingConfirmations && res.pendingConfirmations.length > 0)
+        || (res.proposedRules && res.proposedRules.length > 0),
+      );
+      if (hasSheet) {
+        openSheet({
+          title: 'Risultato ingresso unico',
+          body: `
+            ${res.appliedSummaries?.length ? `<p class="m-small m-mb-2"><strong>Salvato:</strong> ${esc(res.appliedSummaries.join(' · '))}</p>` : ''}
+            ${res.answer ? `<div class="m-card m-card-compact m-mb-3"><div class="m-small" style="white-space:pre-wrap">${esc(res.answer)}</div></div>` : ''}
+            ${(res.pendingConfirmations || []).map((p, k) => `
+              <div class="m-card m-card-compact m-mb-2">
+                <div class="m-small"><strong>Da confermare:</strong> ${esc(p.summary || p.title || '')}</div>
+                <div class="m-btn-row m-mt-2">
+                  <button type="button" class="m-btn m-btn-primary" data-qc-confirm="${k}">Conferma</button>
+                  <button type="button" class="m-btn" data-qc-wait="${k}">Waiting</button>
+                </div>
+              </div>`).join('')}
+            ${(res.proposedRules || []).map((r, k) => `
+              <div class="m-card m-card-compact m-mb-2">
+                <div class="m-small"><strong>Nuova regola:</strong> ${esc(r.subject || 'Io')} · ${esc(r.fact_value || '')}</div>
+                <div class="m-btn-row m-mt-2">
+                  <button type="button" class="m-btn m-btn-primary" data-qc-rule="${k}">Salva regola</button>
+                  <button type="button" class="m-btn" data-qc-rule-wait="${k}">Waiting</button>
+                </div>
+              </div>`).join('')}`,
+          footer: '<button type="button" class="m-btn m-btn-primary" data-sheet-close>Chiudi</button>',
+          onMount(el) {
+            el.querySelectorAll('[data-qc-confirm]').forEach(b => b.addEventListener('click', async () => {
+              const p = res.pendingConfirmations[Number(b.dataset.qcConfirm)];
+              if (!p) return;
+              b.disabled = true;
+              try {
+                await confirmPendingConfirmation(p, { saveNewItems: true });
+                b.closest('.m-card').innerHTML = '<div class="m-small">✓ Salvato.</div>';
+                done();
+              } catch (err) {
+                b.disabled = false;
+                showToast(`Errore salvataggio: ${err.message}`, 'error', 4000);
+              }
+            }));
+            el.querySelectorAll('[data-qc-wait]').forEach(b => b.addEventListener('click', () => {
+              const p = res.pendingConfirmations[Number(b.dataset.qcWait)];
+              if (!p) return;
+              try {
+                sendPendingConfirmationToWaiting(p, { source: 'mobile' });
+                b.closest('.m-card').innerHTML = '<div class="m-small">Spostato in Waiting.</div>';
+                done();
+              } catch (err) {
+                showToast(`Impossibile spostare in Waiting: ${err.message}`, 'error', 4000);
+              }
+            }));
+            el.querySelectorAll('[data-qc-rule]').forEach(b => b.addEventListener('click', () => {
+              const r = res.proposedRules[Number(b.dataset.qcRule)];
+              if (!r) return;
+              commitProposedRule(r);
+              b.closest('.m-card').innerHTML = '<div class="m-small">✓ Regola salvata.</div>';
+              done();
+            }));
+            el.querySelectorAll('[data-qc-rule-wait]').forEach(b => b.addEventListener('click', () => {
+              const r = res.proposedRules[Number(b.dataset.qcRuleWait)];
+              if (!r) return;
+              sendProposedRuleToWaiting(r, { source: 'mobile' });
+              b.closest('.m-card').innerHTML = '<div class="m-small">Proposta inviata in Waiting.</div>';
+              done();
+            }));
+          },
+        });
+      } else if (res.appliedSummaries?.length) {
+        showToastWithAction(`Salvato: ${res.appliedSummaries.join(' · ')}`, 'Annulla', async () => {
+          await undoUnifiedEntry(res);
+          done();
+        }, { durationMs: 5000 });
+      } else {
+        showToast('Richiesta elaborata.', 'info', 3000);
+      }
+    } catch (err) {
+      showToast(`Errore IA: ${err.message}`, 'error', 5000);
+    } finally {
+      btn.disabled = false;
     }
   });
 }

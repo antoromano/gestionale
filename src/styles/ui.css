@@ -1986,3 +1986,8 @@
 .waiting-card {
   padding: 14px 16px;
 }
+
+.chat-card.is-dragover {
+  border-color: var(--accent-primary);
+  background: var(--accent-subtle);
+}

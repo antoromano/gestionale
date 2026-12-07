@@ -32,6 +32,7 @@ export const COPIES = [
   ['src/services/ai-router.js', 'supabase/functions/telegram-webhook/ai-router.js'],
   ['src/services/ai-trace.js', 'supabase/functions/telegram-webhook/ai-trace.js'],
   ['src/services/ai-cache.js', 'supabase/functions/telegram-webhook/ai-cache.js'],
+  ['src/services/unified-entry-core.js', 'supabase/functions/telegram-webhook/unified-entry-core.js'],
 ];
 
 export const HEADER = (from) => `// COPIA GENERATA da ${from} con scripts/sync-edge-shared.mjs: NON modificare qui.\n`;

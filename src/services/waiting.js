@@ -7,11 +7,19 @@
 import { store } from './store.js';
 import { applyAiResultToStore } from './ai.js';
 import { upsertFact } from './brain.js';
+import { getAssistantProfile, saveAssistantProfile } from './assistant-profile.js';
 import {
+  listFolders,
+  createFolder,
   createCollection,
+  createCollectionItem,
   importCollectionRowsBatch,
   commitResolvedCollectionDraft,
 } from './collections.js';
+import {
+  dismissEmergentTheme,
+  extractStructuredItemFromMemory,
+} from './collection-discovery.js';
 
 export const WAITING_KINDS = {
   batch_extraction: { label: 'Coda Appunti Batch', icon: '⚡', badge: 'badge-purple' },
@@ -71,6 +79,14 @@ export function updateWaitingItem(id, patch = {}) {
 export function rejectWaitingItem(id) {
   const existing = store.getById('brain_waiting_items', id);
   if (!existing) return null;
+  if (existing.kind === 'emergent_collection') {
+    const p = existing.payload || {};
+    dismissEmergentTheme([
+      p.clusterSignature,
+      p.themeKey,
+      p.collectionConfig?.name,
+    ].filter(Boolean));
+  }
   return store.update('brain_waiting_items', id, { status: 'rejected' });
 }
 
@@ -195,16 +211,50 @@ export async function approveWaitingItem(id, { overridePayload = null, saveNewIt
     });
     appliedResult = { collection: col, importResult: importRes };
   } else if (item.kind === 'emergent_collection') {
-    const col = createCollection(payload.collectionConfig || payload);
-    appliedResult = { collection: col };
+    const cfg = { ...(payload.collectionConfig || payload) };
+    // Se l'utente ha scelto una cartella (o ha accettato suggestedFolder), collega la raccolta all'albero
+    if (!cfg.folder_id && payload.createSuggestedFolder && payload.suggestedFolder) {
+      const existingFolder = listFolders().find(
+        f => String(f.name || '').trim().toLowerCase() === String(payload.suggestedFolder).trim().toLowerCase(),
+      );
+      const folder = existingFolder || createFolder({ name: payload.suggestedFolder });
+      cfg.folder_id = folder.id;
+    }
+    const col = createCollection(cfg);
+    const memoryIds = Array.isArray(payload.memoryIds) ? payload.memoryIds : [];
+    const migratedItems = [];
+    for (const memId of memoryIds) {
+      const mem = store.getById('brain_memories', memId);
+      if (!mem || mem.is_deleted) continue;
+      const structured = extractStructuredItemFromMemory(mem, col.schema_fields || []);
+      const createdItem = await createCollectionItem(col.id, {
+        title: structured.title,
+        data: structured.data,
+        tags: structured.tags,
+      });
+      migratedItems.push(createdItem);
+      store.update('brain_memories', memId, { collection_migrated_id: col.id });
+    }
+    appliedResult = { collection: col, migratedCount: migratedItems.length, migratedItems };
   } else if (item.kind === 'rule_suggestion') {
     const rule = payload.rule || payload;
-    appliedResult = upsertFact({
-      subject: rule.subject || 'Io',
-      fact_key: rule.fact_key,
-      fact_value: rule.fact_value,
-      category: rule.category || 'rule',
-    });
+    if (rule.target === 'identity' && rule.fact_value) {
+      const profile = getAssistantProfile();
+      const cur = String(profile.identity_context || '').trim();
+      const nextIdentity = cur ? `${cur}\n${rule.fact_value}` : rule.fact_value;
+      saveAssistantProfile(
+        { ...profile, identity_context: nextIdentity },
+        { note: 'Aggiornamento identità approvato da Waiting' },
+      );
+      appliedResult = { kind: 'identity', identity_context: nextIdentity };
+    } else {
+      appliedResult = upsertFact({
+        subject: rule.subject || 'Io',
+        fact_key: rule.fact_key,
+        fact_value: rule.fact_value,
+        category: rule.category || 'rule',
+      });
+    }
   } else if (item.kind === 'mcp_action') {
     appliedResult = { approvedPayload: payload };
   }

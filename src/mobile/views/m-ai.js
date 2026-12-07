@@ -5,10 +5,21 @@
 // - Coach: Avvocato del Diavolo, Elabora Coda Appunti e Input Multimodale (voce/foto)
 
 import { store } from '../../services/store.js';
-import { askPersonalRag, saveRuleFromChat, sendAiResponseFeedback } from '../../services/personal-rag.js';
+import { saveRuleFromChat, sendAiResponseFeedback } from '../../services/personal-rag.js';
 import { getAssistantProfile } from '../../services/assistant-profile.js';
 import { processAiPrompt, processNoteQueueBatch, applyAiResultToStore, undoAiResult } from '../../services/ai.js';
-import { enqueueBatchResultToWaiting } from '../../services/waiting.js';
+import {
+  enqueueBatchResultToWaiting,
+  getPendingWaitingCount,
+} from '../../services/waiting.js';
+import {
+  processUnifiedEntry,
+  undoUnifiedEntry,
+  commitProposedRule,
+  sendProposedRuleToWaiting,
+  confirmPendingConfirmation,
+  sendPendingConfirmationToWaiting,
+} from '../../services/unified-entry.js';
 import { getMemoryById } from '../../services/brain-docs.js';
 import { LIVE_SOURCES } from '../../services/rag-core.js';
 import { AI_TIERS } from '../../services/ai-router.js';
@@ -91,11 +102,21 @@ function briefingRows(today = todayIso()) {
 
 function renderBriefing() {
   const today = todayIso();
+  const waitingCount = getPendingWaitingCount();
   return `
     <div class="m-dark-card">
       <h3>${esc(greeting())}</h3>
       <p>${esc(longDate(today).replace(/^./, c => c.toUpperCase()))} · quadro sintetico dai tuoi dati reali</p>
     </div>
+    ${waitingCount > 0 ? `
+      <button type="button" class="m-card m-card-compact m-row" data-m-nav="collections" data-m-params='{"tab":"waiting"}'>
+        <span class="m-icon-badge amber">${mi('inbox', 18)}</span>
+        <span class="m-row-main">
+          <span class="m-row-title">Waiting · ${waitingCount} in attesa</span>
+          <span class="m-row-sub">Proposte di raccolte, regole o importazioni da approvare</span>
+        </span>
+        <span class="m-row-end">${mi('chevron', 18)}</span>
+      </button>` : ''}
     <div class="m-list">
       ${briefingRows(today).map(r => `
         <div class="m-row">
@@ -113,33 +134,40 @@ function renderBriefing() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Chat "Chiedi a te stesso" (askPersonalRag + Fonti + Salva regola)
+// 2. Chat "Chiedi" unificata (Domande, Note, Lookup-First 0-token, Multi-Intento)
 // ---------------------------------------------------------------------------
 
 function renderChat() {
   const perms = getAssistantProfile().live_data_permissions;
   const on = Object.entries(LIVE_SOURCES).filter(([k]) => perms[k]).map(([, m]) => m.label);
+  const waitingCount = getPendingWaitingCount();
+  const isEmptyArchive = store.getAll('brain_documents').length === 0 && store.getAll('brain_memories').length === 0;
 
   return `
     <div class="m-card m-card-compact">
       <div class="m-small">Fonti attive: archivio personale${on.length ? `, ${esc(on.join(', ').toLowerCase())}` : ''}. Finanze ${perms.finances ? '<strong>incluse</strong>' : 'escluse'}.</div>
-      <button type="button" class="m-link m-link-block" id="chat-privacy">Istruzioni e privacy ›</button>
+      <div class="m-btn-row m-mt-2">
+        <button type="button" class="m-link" id="chat-privacy">Istruzioni e privacy ›</button>
+        ${waitingCount > 0 ? `<button type="button" class="m-link" data-m-nav="collections" data-m-params='{"tab":"waiting"}'>Waiting (${waitingCount}) ›</button>` : ''}
+      </div>
     </div>
 
     <div class="m-chat" id="chat-thread" aria-live="polite">
       ${chat.messages.length === 0 ? `
         <div class="m-card m-empty">
-          <div class="m-card-title">Chiedi a te stesso</div>
-          <p class="m-small m-mt-2">Interroga memorie, fatti, agenda e diario con fonti verificabili.</p>
+          <div class="m-card-title">Ingresso unico</div>
+          <p class="m-small m-mt-2">${isEmptyArchive
+            ? 'Scrivi chi sei, annota la giornata, registra un pasto o fai una domanda: capisco io dove mettere tutto.'
+            : 'Fai domande, registra spese/pasti/allenamenti o salva appunti in un unico posto.'}</p>
           <div class="m-chat-suggestions">
             ${[
               'Quali sono le mie priorità di questa settimana?',
-              'Che regole mi sono dato sull\'allenamento?',
+              'Dormito 7h e spesi 14 € di pranzo',
               'Riassumi gli accordi attivi con i clienti.',
             ].map(q => `<button type="button" class="m-pill" data-example>${esc(q)}</button>`).join('')}
           </div>
         </div>` : chat.messages.map((m, i) => renderBubble(m, i)).join('')}
-      ${chat.busy ? '<div class="m-bubble-row assistant"><div class="m-bubble assistant pending">Consulto il tuo archivio…</div></div>' : ''}
+      ${chat.busy ? '<div class="m-bubble-row assistant"><div class="m-bubble assistant pending">Elaboro la richiesta…</div></div>' : ''}
     </div>
 
     <div class="m-tier-bar" role="group" aria-label="Fascia modello IA">
@@ -151,8 +179,8 @@ function renderChat() {
     </div>
 
     <div class="m-chat-input">
-      <textarea id="chat-input" class="m-textarea" rows="1" maxlength="4000" placeholder="Scrivi una domanda…" aria-label="Domanda per l'archivio" ${chat.busy ? 'disabled' : ''}>${esc(chat.draft)}</textarea>
-      <button type="button" class="m-send" id="chat-send" aria-label="Invia domanda" ${chat.busy ? 'disabled' : ''}>${mi('send', 19)}</button>
+      <textarea id="chat-input" class="m-textarea" rows="1" maxlength="4000" placeholder="${isEmptyArchive ? 'Scrivi chi sei o annota la giornata…' : 'Chiedi, registra o annota…'}" aria-label="Ingresso unico" ${chat.busy ? 'disabled' : ''}>${esc(chat.draft)}</textarea>
+      <button type="button" class="m-send" id="chat-send" aria-label="Invia" ${chat.busy ? 'disabled' : ''}>${mi('send', 19)}</button>
     </div>
     ${chat.messages.length ? '<button type="button" class="m-link m-link-center" id="chat-new">Nuova conversazione</button>' : ''}`;
 }
@@ -174,18 +202,49 @@ function renderBubble(m, i) {
   const sources = m.sources || [];
   const tierLabel = m.routerTier ? (AI_TIERS[m.routerTier]?.shortLabel || m.routerTier) : '';
   const modelMeta = [tierLabel, [m.provider, m.model].filter(Boolean).join('/')].filter(Boolean).join(' · ');
+  const applied = m.appliedSummaries || [];
+  const pending = m.pendingConfirmations || [];
+  const rules = m.proposedRules || [];
+  const emergent = m.emergentProposals || [];
   return `
     <div class="m-bubble-row assistant">
-      <div class="m-bubble assistant">${esc(m.content)}</div>
-      <div class="m-sources">
-        ${sources.length
-          ? sources.map((s, k) => `<button type="button" class="m-source" data-src="${i}:${k}">${mi('doc', 14)}<span>${esc(s.label)}</span></button>`).join('')
-          : '<span class="m-small">Nessuna fonte citata dall\'archivio.</span>'}
-      </div>
+      ${applied.length ? `
+        <div class="m-card m-card-compact m-mb-2">
+          <div class="m-small"><strong>${m.undone ? 'Annullato' : 'Salvato'}</strong>${m.aiCalls === 0 ? ' (0 €)' : ''}: ${esc(applied.join(' · '))}</div>
+          ${!m.undone && m.unifiedRes ? `<button type="button" class="m-link m-mt-2" data-m-undo="${i}">Annulla</button>` : ''}
+        </div>` : ''}
+      ${m.content ? `<div class="m-bubble assistant">${esc(m.content)}</div>` : ''}
+      ${pending.map((p, k) => `
+        <div class="m-card m-card-compact m-mt-2">
+          <div class="m-small"><strong>Da confermare:</strong> ${esc(p.summary || p.title || '')}</div>
+          ${p.handled ? `<div class="m-small m-mt-2">${esc(p.handledLabel || 'Gestito.')}</div>` : `
+            <div class="m-btn-row m-mt-2">
+              <button type="button" class="m-btn m-btn-primary" data-m-confirm="${i}:${k}">Conferma</button>
+              <button type="button" class="m-btn" data-m-wait="${i}:${k}">Waiting</button>
+            </div>`}
+        </div>`).join('')}
+      ${rules.map((r, k) => `
+        <div class="m-card m-card-compact m-mt-2">
+          <div class="m-small"><strong>Nuova regola proposta:</strong> ${esc(r.subject || 'Io')} · ${esc(r.fact_value || '')}</div>
+          ${r.handled ? `<div class="m-small m-mt-2">${esc(r.handledLabel || 'Gestita.')}</div>` : `
+            <div class="m-btn-row m-mt-2">
+              <button type="button" class="m-btn m-btn-primary" data-m-rule-save="${i}:${k}">Salva regola</button>
+              <button type="button" class="m-btn" data-m-rule-wait="${i}:${k}">Waiting</button>
+            </div>`}
+        </div>`).join('')}
+      ${emergent.length ? `
+        <div class="m-card m-card-compact m-mt-2">
+          <div class="m-small">✨ Ho trovato un pattern ricorrente in Archivio (${esc(emergent.map(x => x.title).join(', '))}). Approvalo in <strong>Waiting</strong>.</div>
+        </div>` : ''}
+      ${sources.length ? `
+        <div class="m-sources">
+          ${sources.map((s, k) => `<button type="button" class="m-source" data-src="${i}:${k}">${mi('doc', 14)}<span>${esc(s.label)}</span></button>`).join('')}
+        </div>` : ''}
       <div class="m-bubble-meta">
-        <button type="button" class="m-link" data-rule="${i}">+ Salva regola${m.suggestedRule ? ' (proposta pronta)' : ''}</button>
-        ${m.question ? `<button type="button" class="m-link" data-regen="${i}" ${chat.busy ? 'disabled' : ''}>↻ Rigenera</button>` : ''}
+        ${m.content ? `<button type="button" class="m-link" data-rule="${i}">+ Salva regola${m.suggestedRule ? ' (proposta pronta)' : ''}</button>` : ''}
+        ${m.question && m.content ? `<button type="button" class="m-link" data-regen="${i}" ${chat.busy ? 'disabled' : ''}>↻ Rigenera</button>` : ''}
         ${m.cacheHit ? '<span class="m-tag green">⚡ Da cache (0 €)</span>' : ''}
+        ${m.aiCalls === 0 && applied.length && !m.content ? '<span class="m-tag green">⚡ 0 token</span>' : ''}
         ${modelMeta ? `<span class="m-trace-meta">${esc(modelMeta)}</span>` : ''}
         ${m.traceId ? `
           <span class="m-fb-group" role="group" aria-label="Valuta risposta">
@@ -287,26 +346,35 @@ async function sendQuestion(text, rerender, { bypassCache = false, replaceIndex 
   chat.draft = '';
   rerender();
   try {
-    const res = await askPersonalRag({
-      question,
+    const res = await processUnifiedEntry({
+      text: question,
       history,
       tierOverride: chat.tierOverride === 'auto' ? null : chat.tierOverride,
       bypassCache,
+      source: 'mobile',
     });
+    const rag = res.ragResult || {};
     const assistantMsg = {
       role: 'assistant',
       question,
-      content: res.answer,
-      sources: res.sources,
-      domain: res.domain,
-      suggestedRule: res.suggestedRule,
-      provider: res.provider,
-      model: res.model,
-      traceId: res.traceId || null,
-      routerTier: res.routerTier || null,
-      cacheHit: Boolean(res.cacheHit),
-      cacheKind: res.cacheKind || null,
+      content: res.answer || '',
+      sources: rag.sources || [],
+      domain: res.domain || rag.domain || null,
+      suggestedRule: rag.suggestedRule || null,
+      provider: rag.provider || null,
+      model: rag.model || null,
+      traceId: rag.traceId || null,
+      routerTier: rag.routerTier || null,
+      cacheHit: Boolean(rag.cacheHit),
+      cacheKind: rag.cacheKind || null,
       feedback: null,
+      aiCalls: res.aiCalls,
+      appliedSummaries: res.appliedSummaries || [],
+      pendingConfirmations: (res.pendingConfirmations || []).map(p => ({ ...p, handled: false })),
+      proposedRules: (res.proposedRules || []).map(r => ({ ...r, handled: false })),
+      emergentProposals: res.emergentProposals || [],
+      unifiedRes: res,
+      undone: false,
     };
     if (typeof replaceIndex === 'number' && replaceIndex >= 0 && chat.messages[replaceIndex]) {
       chat.messages[replaceIndex] = assistantMsg;
@@ -818,6 +886,64 @@ export function render(container, ctx) {
       const idx = Number(b.dataset.regen);
       const m = chat.messages[idx];
       if (m?.question) sendQuestion(m.question, rerender, { bypassCache: true, replaceIndex: idx });
+    }));
+    container.querySelectorAll('[data-m-undo]').forEach(b => b.addEventListener('click', async () => {
+      const m = chat.messages[Number(b.dataset.mUndo)];
+      if (!m?.unifiedRes || m.undone) return;
+      await undoUnifiedEntry(m.unifiedRes);
+      m.undone = true;
+      showToast('Operazione annullata.', 'info', 2500);
+      rerender();
+    }));
+    container.querySelectorAll('[data-m-confirm]').forEach(b => b.addEventListener('click', async () => {
+      const [i, k] = b.dataset.mConfirm.split(':').map(Number);
+      const p = chat.messages[i]?.pendingConfirmations?.[k];
+      if (!p || p.handled) return;
+      b.disabled = true;
+      try {
+        await confirmPendingConfirmation(p, { saveNewItems: true });
+        p.handled = true;
+        p.handledLabel = p.kind === 'collection_log' ? 'Salvato nella raccolta.' : 'Salvato nel gestionale.';
+        showToast('Confermato e salvato.', 'success', 3000);
+        rerender();
+      } catch (err) {
+        b.disabled = false;
+        showToast(`Errore durante il salvataggio: ${err.message}`, 'error', 4000);
+      }
+    }));
+    container.querySelectorAll('[data-m-wait]').forEach(b => b.addEventListener('click', () => {
+      const [i, k] = b.dataset.mWait.split(':').map(Number);
+      const p = chat.messages[i]?.pendingConfirmations?.[k];
+      if (!p || p.handled) return;
+      try {
+        sendPendingConfirmationToWaiting(p, { source: 'mobile' });
+        p.handled = true;
+        p.handledLabel = 'Spostato in Waiting.';
+        showToast('Spostato in Waiting.', 'success', 3000);
+        rerender();
+      } catch (err) {
+        showToast(`Impossibile spostare in Waiting: ${err.message}`, 'error', 4000);
+      }
+    }));
+    container.querySelectorAll('[data-m-rule-save]').forEach(b => b.addEventListener('click', () => {
+      const [i, k] = b.dataset.mRuleSave.split(':').map(Number);
+      const r = chat.messages[i]?.proposedRules?.[k];
+      if (!r || r.handled) return;
+      commitProposedRule(r);
+      r.handled = true;
+      r.handledLabel = 'Regola salvata.';
+      showToast('Regola salvata nel Second Brain.', 'success', 3000);
+      rerender();
+    }));
+    container.querySelectorAll('[data-m-rule-wait]').forEach(b => b.addEventListener('click', () => {
+      const [i, k] = b.dataset.mRuleWait.split(':').map(Number);
+      const r = chat.messages[i]?.proposedRules?.[k];
+      if (!r || r.handled) return;
+      sendProposedRuleToWaiting(r, { source: 'mobile' });
+      r.handled = true;
+      r.handledLabel = 'Proposta inviata a Waiting.';
+      showToast('Proposta inviata in Waiting.', 'success', 3000);
+      rerender();
     }));
     if (chat.messages.length) {
       const thread = container.querySelector('#chat-thread');

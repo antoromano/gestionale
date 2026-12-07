@@ -46,6 +46,7 @@ import {
   commitResolvedCollectionDraft,
 } from '../services/collections.js';
 import { enqueueCollectionDraftToWaiting } from '../services/waiting.js';
+import { discoverEmergentCollections } from '../services/collection-discovery.js';
 
 let selectedCollectionId = null;
 let activeViewMode = 'cards'; // 'cards' | 'table'
@@ -112,6 +113,12 @@ export function renderCollections(container, router, params = {}) {
               </div>
             ` : ''}
           `}
+        </div>
+
+        <div class="mt-3 pt-3 border-top-subtle">
+          <button type="button" class="btn btn-sm btn-secondary w-full" id="col-discover-emergent-btn" title="Analizza gli appunti in Archivio per proporre nuove raccolte in Waiting">
+            ${icon('sparkles', 13)} <span>Cerca nuovi pattern nell'Archivio</span>
+          </button>
         </div>
       </aside>
 
@@ -203,6 +210,23 @@ function bindTreeEvents(container, router) {
 
   container.querySelector('#col-new-collection-btn')?.addEventListener('click', () => {
     openNewCollectionModal(container, router, { initialMode: 'scratch' });
+  });
+
+  container.querySelector('#col-discover-emergent-btn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await discoverEmergentCollections({ fallbackToHeuristic: true, source: 'collections' });
+      if (res.proposalsCreated > 0) {
+        showToast(`Proposte create in Waiting (${res.proposalsCreated}). Apri Second Brain → Waiting per approvare.`, 'success', 6000);
+      } else {
+        showToast('Nessun nuovo pattern ricorrente trovato (servono almeno 10 appunti simili in Archivio).', 'info', 4500);
+      }
+    } catch (err) {
+      showToast(`Errore analisi Archivio: ${err.message}`, 'error');
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   container.querySelectorAll('[data-folder-add-sub]').forEach(btn => {

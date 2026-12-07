@@ -13,6 +13,8 @@ import {
   rejectWaitingItem,
   deleteWaitingItem,
 } from '../services/waiting.js';
+import { listFolders } from '../services/collections.js';
+import { discoverEmergentCollections } from '../services/collection-discovery.js';
 
 let statusFilter = 'pending';
 
@@ -88,11 +90,26 @@ function renderPayloadPreview(item) {
   if (item.kind === 'emergent_collection' || item.kind === 'collection_import') {
     const cfg = payload.collectionConfig || payload;
     const fields = Array.isArray(cfg.schema_fields) ? cfg.schema_fields : [];
+    const folders = listFolders();
+    const samples = Array.isArray(payload.sampleTitles) ? payload.sampleTitles : [];
+    const memCount = Array.isArray(payload.memoryIds) ? payload.memoryIds.length : 0;
+    const selectedFolderId = cfg.folder_id || '';
+    const suggestedFolder = payload.suggestedFolder || '';
     return `
       <div class="surface-box-white text-xs mt-2 stack-xs">
         <div><strong>Raccolta:</strong> ${escapeHtml(cfg.icon || '🗂️')} ${escapeHtml(cfg.name || 'Nuova Raccolta')} (${escapeHtml(cfg.domain || 'personal')})</div>
-        <div><strong>Campi (${fields.length}):</strong> ${fields.map(f => escapeHtml(f.label || f.key)).join(', ') || 'nessuno'}</div>
+        <div><strong>Campi (${fields.length}):</strong> ${fields.map(f => `${escapeHtml(f.label || f.key)}${f.unit ? ` (${escapeHtml(f.unit)})` : ''}`).join(', ') || 'nessuno'}</div>
+        ${memCount > 0 ? `<div><strong>Appunti pronti da organizzare:</strong> <span class="mono">${memCount}</span>${samples.length ? ` — es. ${samples.slice(0, 3).map(escapeHtml).join(', ')}` : ''}</div>` : ''}
         ${Array.isArray(payload.rows) ? `<div><strong>Righe pronte:</strong> <span class="mono">${payload.rows.length}</span></div>` : ''}
+        ${item.status === 'pending' && item.kind === 'emergent_collection' ? `
+          <div class="form-row align-center mt-1">
+            <label class="text-xs text-secondary" for="waiting-folder-${escapeHtml(item.id)}">Cartella in Raccolte:</label>
+            <select id="waiting-folder-${escapeHtml(item.id)}" class="form-select form-select-sm w-auto waiting-folder-select" data-id="${escapeHtml(item.id)}">
+              <option value="">Senza cartella (radice)</option>
+              ${suggestedFolder ? `<option value="__suggested__" ${payload.createSuggestedFolder ? 'selected' : ''}>+ Crea cartella "${escapeHtml(suggestedFolder)}"</option>` : ''}
+              ${folders.map(f => `<option value="${escapeHtml(f.id)}" ${selectedFolderId === f.id ? 'selected' : ''}>${escapeHtml(f.icon || '📁')} ${escapeHtml(f.name)}</option>`).join('')}
+            </select>
+          </div>` : ''}
       </div>`;
   }
 
@@ -120,8 +137,10 @@ export function mountWaitingTab(host, router, onChanged = null) {
               Rifiutati
             </button>
           </div>
-          <div class="text-xs text-tertiary">
-            Nessuna raccolta, regola o batch viene applicato senza la tua approvazione esplicita.
+          <div class="cluster-sm">
+            <button type="button" class="btn btn-sm btn-secondary" id="waiting-discover-btn" title="Analizza gli appunti in Archivio per proporre nuove raccolte">
+              ${icon('sparkles', 13)} <span>Cerca nuovi pattern nell'Archivio</span>
+            </button>
           </div>
         </div>
       </div>
@@ -183,6 +202,50 @@ export function mountWaitingTab(host, router, onChanged = null) {
       btn.addEventListener('click', () => {
         statusFilter = btn.dataset.status;
         paint();
+      });
+    });
+
+    host.querySelector('#waiting-discover-btn')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await discoverEmergentCollections({ fallbackToHeuristic: true, source: 'app' });
+        if (res.proposalsCreated > 0) {
+          showToast(`Trovati ${res.proposalsCreated} nuovi pattern: controlla le proposte qui sotto.`, 'success', 5000);
+          statusFilter = 'pending';
+          onChanged?.();
+          paint();
+        } else {
+          showToast('Nessun nuovo pattern maturo trovato nell\'Archivio (servono almeno 10 appunti simili).', 'info', 4500);
+          btn.disabled = false;
+        }
+      } catch (err) {
+        btn.disabled = false;
+        showToast(`Analisi non riuscita: ${err.message}`, 'error');
+      }
+    });
+
+    host.querySelectorAll('.waiting-folder-select').forEach(sel => {
+      sel.addEventListener('change', () => {
+        const id = sel.dataset.id;
+        const target = listWaitingItems({ status: 'all' }).find(i => i.id === id);
+        if (!target) return;
+        const val = sel.value;
+        const cfg = { ...(target.payload?.collectionConfig || {}) };
+        let createSuggestedFolder = false;
+        if (val === '__suggested__') {
+          cfg.folder_id = null;
+          createSuggestedFolder = true;
+        } else {
+          cfg.folder_id = val || null;
+        }
+        updateWaitingItem(id, {
+          payload: {
+            ...(target.payload || {}),
+            createSuggestedFolder,
+            collectionConfig: cfg,
+          },
+        });
       });
     });
 

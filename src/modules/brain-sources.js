@@ -209,6 +209,24 @@ export function mountBrainSources(root, router, rerender) {
   }));
 }
 
+export async function importArchiveFiles(files = [], { onDone = null } = {}) {
+  const list = [...(files || [])].filter(Boolean);
+  if (list.length === 0) return;
+  const pending = showToast('Leggo i file…', 'info', 60000);
+  try {
+    const { items, warnings } = await readFiles(list);
+    pending?.remove?.();
+    if (items.length === 0) {
+      showToast(warnings[0] || 'Nei file non ho trovato testo da importare.', 'error', 7000);
+      return;
+    }
+    openImportModal({ items, warnings, onDone });
+  } catch (err) {
+    pending?.remove?.();
+    showToast(`Non riesco a leggere il file: ${err.message}`, 'error', 7000);
+  }
+}
+
 async function readFiles(files) {
   const items = [];
   const warnings = [];

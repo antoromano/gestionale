@@ -16,6 +16,7 @@ import { askPersonalRagServer, loadUserRoutingConfig } from './rag-server.js';
 import { formatAnswerText, normalizeProfile, detectDomain, CANONICAL_DOMAINS } from './rag-core.js';
 import { routeAiRequest } from './ai-router.js';
 import { recordTrace, estimateCostEur, hashPrompt } from './ai-trace.js';
+import { classifyTier1Text } from './unified-entry-core.js';
 
 const ok = (body = { ok: true }) => ({ status: 200, body });
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -556,6 +557,28 @@ async function handleMessage(deps, tg, msg) {
     return ok({ ok: false, error: err.message });
   }
   if (!text && media.length === 0) return ok({ ok: true, ignored: true });
+
+  // Ingresso Unico Livello 1 (0 token routing): una domanda pura senza /ask va direttamente al RAG personale
+  if (media.length === 0 && text && classifyTier1Text(text).intent === 'rag_question') {
+    await tg.typing(chatId);
+    try {
+      const result = await askPersonalRagServer({
+        client: supabase,
+        userId: owner,
+        env: deps.env,
+        fetchFn: deps.fetch,
+        question: text,
+        today: localDate(deps, msg.date, ''),
+        traceSource: 'telegram',
+      });
+      for (const piece of splitForTelegram(esc(formatAnswerText(result)))) await tg.send(chatId, piece);
+      return ok({ ok: true, intent: 'rag_question' });
+    } catch (err) {
+      const why = err.code === 'not_configured' || err.code === 'no_api_key' ? 'Nessuna chiave IA è configurata sul server.' : err.message;
+      await tg.send(chatId, `❌ Non sono riuscito a rispondere: ${esc(why)}\nRiprova tra poco.`);
+      return ok({ ok: false, error: err.code || 'rag_error' });
+    }
+  }
 
   // Solo IA: se non risponde, lo dico con il motivo e metto il messaggio da parte (mai perso, mai indovinato)
   try {

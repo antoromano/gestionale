@@ -382,13 +382,54 @@ const DOMAIN_HINTS = {
   hobby: ['hobby', 'tempo libero', 'film', 'libro', 'libri', 'musica', 'chitarr', 'vacanz', 'viaggio', 'fotografi'],
 };
 
-/** Ambito della domanda dalle parole chiave. Nessuna parola riconosciuta → 'personal'. */
-export function detectDomain(question = '') {
+/**
+ * Ambito della domanda dalle parole chiave + eventuali entità note (clienti, raccolte, esercizi)
+ * e ambito suggerito dal classificatore Livello 2. Nessuna parola/entità riconosciuta → 'personal'.
+ */
+export function detectDomain(question = '', context = null) {
   const q = ` ${String(question).toLowerCase()} `;
-  let best = 'personal';
-  let bestScore = 0;
+  const scores = {};
+
   for (const [domain, hints] of Object.entries(DOMAIN_HINTS)) {
     const score = hints.reduce((n, h) => n + (q.includes(h) ? 1 : 0), 0);
+    if (score > 0) scores[domain] = score;
+  }
+
+  // Livello 3: boost da entità reali del gestionale (clienti, raccolte tipizzate, colonne esercizi)
+  if (context && typeof context === 'object') {
+    const clients = Array.isArray(context.clients) ? context.clients : [];
+    for (const c of clients) {
+      const name = String(typeof c === 'string' ? c : (c?.company_name || `${c?.first_name || ''} ${c?.last_name || ''}`)).trim().toLowerCase();
+      if (name.length >= 3 && q.includes(name)) {
+        scores.work = (scores.work || 0) + 2;
+        break;
+      }
+    }
+    const collections = Array.isArray(context.collections) ? context.collections : [];
+    for (const col of collections) {
+      const name = String(col?.name || '').trim().toLowerCase();
+      const dom = String(col?.domain || '').trim().toLowerCase();
+      if (name.length >= 3 && dom && CANONICAL_DOMAINS[dom] && q.includes(name)) {
+        scores[dom] = (scores[dom] || 0) + 2;
+      }
+    }
+    const exercises = Array.isArray(context.exercises) ? context.exercises : [];
+    for (const ex of exercises) {
+      const name = String(typeof ex === 'string' ? ex : ex?.name).trim().toLowerCase();
+      if (name.length >= 3 && q.includes(name)) {
+        scores.body = (scores.body || 0) + 2;
+        break;
+      }
+    }
+    const llmDom = String(context.llmDomain || '').trim().toLowerCase();
+    if (llmDom && CANONICAL_DOMAINS[llmDom] && llmDom !== 'personal') {
+      scores[llmDom] = (scores[llmDom] || 0) + 1.5;
+    }
+  }
+
+  let best = 'personal';
+  let bestScore = 0;
+  for (const [domain, score] of Object.entries(scores)) {
     if (score > bestScore) {
       best = domain;
       bestScore = score;

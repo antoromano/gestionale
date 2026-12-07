@@ -5,7 +5,8 @@
 import { store } from '../services/store.js';
 import { processAiPrompt, processNoteQueueBatch, selectAiProfile, AI_PROFILES } from '../services/ai.js';
 import { enqueueBatchResultToWaiting } from '../services/waiting.js';
-import { ingestKnowledge, BRAIN_DOMAINS } from '../services/brain.js';
+import { ingestKnowledge } from '../services/brain.js';
+import { detectDomain } from '../services/rag-core.js';
 import { formatCurrency, escapeHtml } from '../utils/formatters.js';
 import { parseWorkoutNotation } from '../utils/body-parser.js';
 import { renderNoteQueueBox } from './note-queue-ui.js';
@@ -167,13 +168,8 @@ export function openAiModal(options = {}) {
               <div class="ai-options-body">
                 <label class="checkbox-label">
                   <input type="checkbox" id="ai-save-to-brain" checked />
-                  <span>Memorizza anche i fatti nel Second Brain</span>
+                  <span>Memorizza anche i fatti nel Second Brain (ambito riconosciuto automaticamente)</span>
                 </label>
-                <select id="ai-brain-domain" class="form-select max-w-narrow" aria-label="Area del Second Brain">
-                  ${Object.entries(BRAIN_DOMAINS).map(([k, v]) => `
-                    <option value="${k}" ${(preselectedClientId && k === 'client') ? 'selected' : ''}>${v.icon} ${v.label}</option>
-                  `).join('')}
-                </select>
               </div>
             </details>
 
@@ -1000,8 +996,14 @@ export function openAiModal(options = {}) {
     }
 
     const shouldSaveToBrain = div.querySelector('#ai-save-to-brain')?.checked;
-    const brainDomain = div.querySelector('#ai-brain-domain')?.value || 'work';
     const rawPromptText = batchContext ? batchContext.rawText : textInput.value.trim();
+    const brainDomain = preselectedClientId
+      ? 'client'
+      : (detectDomain(rawPromptText, {
+        clients: store.getAll('clients'),
+        collections: store.getAll('brain_collections'),
+        exercises: store.getAll('body_exercise_columns'),
+      }) || 'work');
 
     if (shouldSaveToBrain && rawPromptText) {
       try {

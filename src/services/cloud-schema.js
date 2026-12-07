@@ -2,7 +2,7 @@
 // GENERATO da scripts/gen-cloud-schema.mjs a partire dallo schema reale di Supabase. Non modificare a mano.
 // t = tipo Postgres, n = nullable, d = ha un valore di default, g = colonna generata/non scrivibile.
 
-export const SYNCED_TABLES = ["settings","clients","services_catalog","quotes","quote_items","quote_item_images","quote_extra_services","payments","todos","appointments","finance_transactions","trading_items","brain_documents","brain_memories","brain_nodes","brain_facts","brain_edges","body_exercise_columns","body_daily_logs","body_workout_entries","ai_note_queue","brain_assistant_profiles"];
+export const SYNCED_TABLES = ["settings","clients","services_catalog","quotes","quote_items","quote_item_images","quote_extra_services","payments","todos","appointments","finance_transactions","trading_items","brain_documents","brain_memories","brain_nodes","brain_facts","brain_edges","body_exercise_columns","body_daily_logs","body_workout_entries","ai_note_queue","brain_assistant_profiles","brain_collection_folders","brain_collections","brain_waiting_items"];
 
 export const CLOUD_SCHEMA = {
  "settings": {
@@ -2228,6 +2228,240 @@ export const CLOUD_SCHEMA = {
   },
   "live_data_permissions": {
    "t": "jsonb",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "extra": {
+   "t": "jsonb",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "created_at": {
+   "t": "timestamptz",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "updated_at": {
+   "t": "timestamptz",
+   "n": false,
+   "d": true,
+   "g": false
+  }
+ },
+ "brain_collection_folders": {
+  "id": {
+   "t": "uuid",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "user_id": {
+   "t": "uuid",
+   "n": true,
+   "d": true,
+   "g": false
+  },
+  "name": {
+   "t": "text",
+   "n": false,
+   "d": false,
+   "g": false
+  },
+  "parent_id": {
+   "t": "uuid",
+   "n": true,
+   "d": false,
+   "g": false
+  },
+  "icon": {
+   "t": "text",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "position": {
+   "t": "int4",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "is_deleted": {
+   "t": "bool",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "extra": {
+   "t": "jsonb",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "created_at": {
+   "t": "timestamptz",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "updated_at": {
+   "t": "timestamptz",
+   "n": false,
+   "d": true,
+   "g": false
+  }
+ },
+ "brain_collections": {
+  "id": {
+   "t": "uuid",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "user_id": {
+   "t": "uuid",
+   "n": true,
+   "d": true,
+   "g": false
+  },
+  "folder_id": {
+   "t": "uuid",
+   "n": true,
+   "d": false,
+   "g": false
+  },
+  "slug": {
+   "t": "text",
+   "n": false,
+   "d": false,
+   "g": false
+  },
+  "name": {
+   "t": "text",
+   "n": false,
+   "d": false,
+   "g": false
+  },
+  "description": {
+   "t": "text",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "icon": {
+   "t": "text",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "domain": {
+   "t": "text",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "schema_fields": {
+   "t": "jsonb",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "bridge_config": {
+   "t": "jsonb",
+   "n": true,
+   "d": false,
+   "g": false
+  },
+  "lookup_enabled": {
+   "t": "bool",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "position": {
+   "t": "int4",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "is_deleted": {
+   "t": "bool",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "extra": {
+   "t": "jsonb",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "created_at": {
+   "t": "timestamptz",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "updated_at": {
+   "t": "timestamptz",
+   "n": false,
+   "d": true,
+   "g": false
+  }
+ },
+ "brain_waiting_items": {
+  "id": {
+   "t": "uuid",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "user_id": {
+   "t": "uuid",
+   "n": true,
+   "d": true,
+   "g": false
+  },
+  "kind": {
+   "t": "text",
+   "n": false,
+   "d": false,
+   "g": false
+  },
+  "title": {
+   "t": "text",
+   "n": false,
+   "d": false,
+   "g": false
+  },
+  "summary": {
+   "t": "text",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "source": {
+   "t": "text",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "payload": {
+   "t": "jsonb",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "status": {
+   "t": "text",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "is_deleted": {
+   "t": "bool",
    "n": false,
    "d": true,
    "g": false

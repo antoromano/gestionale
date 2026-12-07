@@ -5,6 +5,7 @@ import { store } from './services/store.js';
 import { renderDashboard } from './modules/dashboard.js';
 import { renderBrain } from './modules/brain.js';
 import { renderBody } from './modules/body.js';
+import { renderCollections } from './modules/collections.js';
 import { renderTodos } from './modules/todos.js';
 import { renderClients } from './modules/clients.js';
 import { renderCalendar } from './modules/calendar.js';
@@ -48,6 +49,7 @@ export class Router {
       dashboard: { title: 'Oggi', render: renderDashboard },
       brain: { title: 'Second Brain', render: renderBrain },
       body: { title: 'Corpo', render: renderBody },
+      collections: { title: 'Raccolte', render: renderCollections },
       todos: { title: 'Cose da fare', render: renderTodos },
       clients: { title: 'Clienti', render: renderClients },
       calendar: { title: 'Calendario', render: renderCalendar },

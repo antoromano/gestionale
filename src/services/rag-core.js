@@ -426,6 +426,97 @@ export function filterFactsByPrivacy(facts = [], permissions = DEFAULT_LIVE_PERM
   });
 }
 
+/** Verifica se il dominio di una raccolta è autorizzato dai permessi privacy dell'utente. */
+export function isCollectionDomainPermitted(domain = 'personal', permissions = DEFAULT_LIVE_PERMISSIONS) {
+  const perms = normalizeProfile({ live_data_permissions: permissions }).live_data_permissions;
+  const dom = String(domain || 'personal').toLowerCase();
+  if (dom === 'finance' && !perms.finances) return false;
+  if (dom === 'client' && !perms.clients) return false;
+  if (dom === 'body' && !perms.body) return false;
+  return true;
+}
+
+export function filterCollectionItemsByPrivacy(items = [], permissions = DEFAULT_LIVE_PERMISSIONS) {
+  return (Array.isArray(items) ? items : []).filter(it => {
+    if (!it || it.is_deleted) return false;
+    const dom = it.collection_domain || it.domain || 'personal';
+    return isCollectionDomainPermitted(dom, permissions);
+  });
+}
+
+/** Formatta i campi strutturati di un elemento di raccolta per il prompt RAG. */
+export function formatCollectionItemText(item = {}) {
+  const data = item.data && typeof item.data === 'object' ? item.data : {};
+  const schema = Array.isArray(item.schema_fields) ? item.schema_fields : [];
+  const parts = [];
+  if (schema.length > 0) {
+    for (const f of schema) {
+      const val = data[f.key];
+      if (val === null || val === undefined || val === '') continue;
+      const formatted = Array.isArray(val) ? val.join(', ') : String(val);
+      parts.push(`${f.label || f.key}: ${formatted}${f.unit ? ` ${f.unit}` : ''}`);
+    }
+  } else {
+    for (const [k, val] of Object.entries(data)) {
+      if (val === null || val === undefined || val === '') continue;
+      parts.push(`${k}: ${Array.isArray(val) ? val.join(', ') : String(val)}`);
+    }
+  }
+  const tags = Array.isArray(item.tags) && item.tags.length > 0 ? ` [tag: ${item.tags.join(', ')}]` : '';
+  return `${item.title || 'Voce'}${parts.length ? ` — ${parts.join(' | ')}` : ''}${tags}`;
+}
+
+/** Ricerca locale sulle raccolte tipizzate (usata in modalità locale/test; sul cloud gira la RPC). */
+export function searchCollectionItemsLocal(
+  collections = [],
+  items = [],
+  { text = '', embedding = null, source = null, permissions = DEFAULT_LIVE_PERMISSIONS, limit = 6 } = {},
+) {
+  const activeCols = new Map();
+  for (const c of Array.isArray(collections) ? collections : []) {
+    if (!c || c.is_deleted || c.lookup_enabled === false) continue;
+    if (!isCollectionDomainPermitted(c.domain, permissions)) continue;
+    activeCols.set(c.id, c);
+  }
+  if (activeCols.size === 0) return [];
+
+  const qLower = String(text || '').trim().toLowerCase();
+  const out = [];
+  for (const it of Array.isArray(items) ? items : []) {
+    if (!it || it.is_deleted) continue;
+    const col = activeCols.get(it.collection_id);
+    if (!col) continue;
+    const sameSource = embedding && Array.isArray(it.embedding) && (it.embedding_source || 'local') === (source || 'local');
+    const hay = `${it.title || ''} ${it.search_text || ''} ${col.name || ''}`;
+    const s = hybridScore({
+      queryEmbedding: sameSource ? embedding : null,
+      queryText: text,
+      embedding: sameSource ? it.embedding : null,
+      text: hay,
+    });
+    const titleLow = String(it.title || '').toLowerCase();
+    const directBoost = qLower && titleLow && (qLower.includes(titleLow) || titleLow.includes(qLower)) ? 0.35 : 0;
+    if (!(s.similarity > 0.35 || s.lexical > 0 || directBoost > 0)) continue;
+    const usageBoost = Math.log(1 + Math.max(0, Number(it.usage_count) || 0)) * 0.04;
+    out.push({
+      id: it.id,
+      collection_id: col.id,
+      collection_name: col.name,
+      collection_icon: col.icon || '🗂️',
+      collection_domain: col.domain || 'personal',
+      schema_fields: col.schema_fields || [],
+      title: it.title || '',
+      data: it.data || {},
+      tags: it.tags || [],
+      usage_count: Number(it.usage_count) || 0,
+      similarity: s.similarity,
+      lexical_rank: s.lexical,
+      score: Number((s.score + directBoost + usageBoost).toFixed(4)),
+    });
+  }
+  return out.sort((a, b) => b.score - a.score || b.usage_count - a.usage_count).slice(0, limit);
+}
+
 // ---------------------------------------------------------------------------
 // Knowledge Graph: attraversamento puro 1-2 hop sulle entità della domanda
 // ---------------------------------------------------------------------------
@@ -719,6 +810,10 @@ export function graphLabel(g) {
   return `🕸️ Grafo (${g.hop || 1}° hop): ${g.source_label} —[${g.relation_type}]→ ${g.target_label}`;
 }
 
+export function collectionItemLabel(item) {
+  return `${item.collection_icon || '🗂️'} ${item.collection_name || 'Raccolta'}: ${item.title || 'Voce'}`;
+}
+
 // ---------------------------------------------------------------------------
 // Prompt a strati
 // ---------------------------------------------------------------------------
@@ -728,7 +823,7 @@ const clip = (text, max) => {
   return s.length > max ? `${s.slice(0, max)}…` : s;
 };
 
-export function buildRagPrompt({ profile, domain, chunks = [], facts = [], graph = [], live = [], today = todayIn() }) {
+export function buildRagPrompt({ profile, domain, chunks = [], facts = [], graph = [], live = [], collectionItems = [], today = todayIn() }) {
   const p = normalizeProfile(profile);
   const index = {};
   const parts = [];
@@ -811,6 +906,23 @@ export function buildRagPrompt({ profile, domain, chunks = [], facts = [], graph
         text,
       };
       src.push(`[${id}] (Hop ${g.hop || 1}) ${text}`);
+    });
+  }
+  if (collectionItems.length) {
+    src.push('### Raccolte Tipizzate (archivio strutturato)');
+    collectionItems.forEach((item, i) => {
+      const id = `C${i + 1}`;
+      const text = formatCollectionItemText(item);
+      index[id] = {
+        id,
+        type: 'collection_item',
+        label: collectionItemLabel(item),
+        collection_id: item.collection_id || null,
+        collection_name: item.collection_name || '',
+        item_id: item.id || null,
+        text,
+      };
+      src.push(`[${id}] ${collectionItemLabel(item)}\n${clip(text, 800)}`);
     });
   }
   if (live.length) {
@@ -1020,16 +1132,21 @@ export async function askRag({
     }
   }
 
-  // 4) Retrieval ibrido su memorie/chunk, fatti attivi (anche semantici), Knowledge Graph e sezioni live
-  const [rawChunks, rawFacts, rawHybridFacts, rawGraph, rawLive] = await timer.measure('retrieval', () => Promise.all([
+  // 4) Retrieval ibrido su memorie/chunk, fatti attivi (anche semantici), Knowledge Graph, Raccolte e sezioni live
+  const [rawChunks, rawFacts, rawHybridFacts, rawGraph, rawCollectionItems, rawLive] = await timer.measure('retrieval', () => Promise.all([
     deps.searchChunks({ embedding: emb?.values || null, source: emb?.source || null, text: searchText, limit: 14 }),
     deps.getFacts(),
     typeof deps.searchFacts === 'function'
       ? deps.searchFacts({ embedding: emb?.values || null, source: emb?.source || null, text: searchText, limit: 20 })
       : Promise.resolve([]),
     typeof deps.getGraph === 'function' ? deps.getGraph() : Promise.resolve({ nodes: [], edges: [] }),
+    typeof deps.searchCollections === 'function'
+      ? deps.searchCollections({ embedding: emb?.values || null, source: emb?.source || null, text: searchText, domain: dom, permissions: perms, limit: 6 })
+      : Promise.resolve([]),
     deps.getLiveData(perms),
   ]));
+
+  const collectionItems = filterCollectionItemsByPrivacy(rawCollectionItems, perms).slice(0, 6);
 
   const graphTraversal = traverseKnowledgeGraph(rawGraph, searchText, { maxHops: 2, limit: 15 });
   const graph = graphTraversal.connections;
@@ -1098,12 +1215,19 @@ export async function askRag({
       relation: g.relation_type,
       target: g.target_label,
     })),
+    collectionItems: collectionItems.map(ci => ({
+      id: ci.id,
+      collection_id: ci.collection_id || null,
+      collection_name: ci.collection_name || '',
+      title: ci.title || '',
+      score: ci.score ?? null,
+    })),
     liveSections: live.map(l => l.kind),
     embeddingSource: emb?.source || null,
     embeddingError,
   };
 
-  const { system, index } = buildRagPrompt({ profile, domain: dom, chunks, facts, graph, live, today });
+  const { system, index } = buildRagPrompt({ profile, domain: dom, chunks, facts, graph, live, collectionItems, today });
   const promptHash = hashPrompt(system);
 
   let res;
@@ -1219,6 +1343,7 @@ export async function askRag({
       chunks: chunks.length,
       facts: facts.length,
       graph: graph.length,
+      collectionItems: collectionItems.length,
       live: live.map(l => l.kind),
       embeddingSource: emb?.source || null,
       embeddingError,

@@ -18,6 +18,7 @@ import * as notes from './views/m-notes.js';
 import * as clients from './views/m-clients.js';
 import * as search from './views/m-search.js';
 import * as profile from './views/m-profile.js';
+import * as collections from './views/m-collections.js';
 
 const TABS = [
   { route: 'home', label: 'Home', icon: 'home' },
@@ -40,6 +41,7 @@ const VIEWS = {
   client: clients,
   search,
   profile,
+  collections,
 };
 
 const TAB_ROUTES = new Set(TABS.map(t => t.route));

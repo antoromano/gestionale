@@ -24,6 +24,7 @@ export const NAV = [
   { group: 'Persona' },
   { route: 'body', label: 'Corpo', icon: 'body' },
   { route: 'brain', label: 'Second Brain', icon: 'brain', badge: 'nav-brain-badge' },
+  { route: 'collections', label: 'Raccolte', icon: 'collections' },
 ];
 
 export const PAGE_TITLES = {
@@ -37,6 +38,7 @@ export const PAGE_TITLES = {
   reports: 'Report',
   body: 'Corpo',
   brain: 'Second Brain',
+  collections: 'Raccolte',
   settings: 'Impostazioni',
   help: 'Guida',
   trash: 'Cestino',

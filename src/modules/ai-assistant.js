@@ -4,6 +4,7 @@
 
 import { store } from '../services/store.js';
 import { processAiPrompt, processNoteQueueBatch, selectAiProfile, AI_PROFILES } from '../services/ai.js';
+import { enqueueBatchResultToWaiting } from '../services/waiting.js';
 import { ingestKnowledge, BRAIN_DOMAINS } from '../services/brain.js';
 import { formatCurrency, escapeHtml } from '../utils/formatters.js';
 import { parseWorkoutNotation } from '../utils/body-parser.js';
@@ -273,6 +274,9 @@ export function openAiModal(options = {}) {
         <div class="modal-footer" id="ai-footer-section">
           <button type="button" class="btn btn-secondary" id="ai-cancel-btn">Chiudi</button>
           <button type="button" class="btn btn-secondary" id="ai-retry-btn" hidden>Indietro</button>
+          <button type="button" class="btn btn-secondary" id="ai-send-waiting-btn" hidden title="Salva nella coda persistente Waiting per confermare dopo">
+            ${icon('clock', 14)} <span>Sposta in Waiting</span>
+          </button>
           <button type="button" class="btn btn-primary" id="ai-confirm-save-btn" hidden>
             ${icon('check', 14)} <span>Conferma e Salva</span>
           </button>
@@ -291,6 +295,7 @@ export function openAiModal(options = {}) {
   const loadingSection = div.querySelector('#ai-loading-section');
   const resultsSection = div.querySelector('#ai-results-section');
   const retryBtn = div.querySelector('#ai-retry-btn');
+  const waitingBtn = div.querySelector('#ai-send-waiting-btn');
   const confirmBtn = div.querySelector('#ai-confirm-save-btn');
   const textInput = div.querySelector('#ai-text-input');
   const processBtn = div.querySelector('#ai-process-btn');
@@ -549,6 +554,7 @@ export function openAiModal(options = {}) {
       + (data.finance_transactions || []).length + (data.trading_items || []).length + (data.body_log ? 1 : 0);
     const critiqueOnly = proposalCount === 0 && Boolean(data.critique);
     confirmBtn.hidden = critiqueOnly;
+    if (waitingBtn) waitingBtn.hidden = critiqueOnly || proposalCount === 0;
 
     const hintEl = div.querySelector('#ai-summary-hint');
     if (hintEl) {
@@ -1191,6 +1197,22 @@ export function openAiModal(options = {}) {
   }
 
   activeCleanup = destroyNow;
+
+  waitingBtn?.addEventListener('click', () => {
+    if (!currentParsedResult) return;
+    enqueueBatchResultToWaiting(
+      {
+        ...currentParsedResult,
+        noteIds: batchContext?.noteIds || [],
+        notesCount: batchContext?.count || 1,
+      },
+      { source: 'app', markNotes: Boolean(batchContext?.noteIds?.length) },
+    );
+    batchContext = null;
+    showToast('Spostato nella coda Waiting (Second Brain → Waiting).', 'success', 4000);
+    destroyNow();
+    if (onSaved) onSaved();
+  });
 
   div.querySelector('#close-ai-modal-btn').addEventListener('click', destroyNow);
   div.querySelector('#ai-cancel-btn').addEventListener('click', destroyNow);

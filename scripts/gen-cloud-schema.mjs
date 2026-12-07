@@ -11,6 +11,7 @@ const SYNCED = [
   'brain_documents', 'brain_memories', 'brain_nodes', 'brain_facts', 'brain_edges',
   'body_exercise_columns', 'body_daily_logs', 'body_workout_entries', 'ai_note_queue',
   'brain_assistant_profiles',
+  'brain_collection_folders', 'brain_collections', 'brain_waiting_items',
 ];
 
 const raw = JSON.parse(readFileSync(process.argv[2], 'utf8'));

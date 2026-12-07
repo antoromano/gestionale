@@ -10,6 +10,11 @@ import {
   calculateBodyTrends,
 } from '../utils/body-parser.js';
 import { analyzeBodyWithSecondBrain, ingestKnowledge } from '../services/brain.js';
+import {
+  listCollectionLogsByDate,
+  updateCollectionLog,
+  deleteCollectionLog,
+} from '../services/collections.js';
 import { icon } from '../utils/icons.js';
 import { mountBodyRecoveryCore3D } from '../utils/three-scenes.js';
 
@@ -801,10 +806,12 @@ export function openDailyBioModal(dateStr, parentContainer, router) {
               </label>
             </div>
 
-            <div class="form-group form-group-last">
+            <div class="form-group">
               <label class="form-label" for="bio-notes">Note Generali Giornata / Energia</label>
               <input type="text" id="bio-notes" class="form-input" placeholder="es. Ottima energia durante il giorno, idratazione 3L..." value="${esc(existing?.general_notes || '')}" />
             </div>
+
+            <div id="bio-collection-logs-box" class="surface-box" hidden></div>
           </div>
 
           <div class="modal-footer modal-footer-split">
@@ -829,6 +836,78 @@ export function openDailyBioModal(dateStr, parentContainer, router) {
   const closeModal = () => div.remove();
   div.querySelector('#close-bio-modal-btn').addEventListener('click', closeModal);
   div.querySelector('#cancel-bio-modal-btn').addEventListener('click', closeModal);
+
+  const logsBox = div.querySelector('#bio-collection-logs-box');
+  const syncMacroInputsFromStore = (targetDate) => {
+    const fresh = store.getAll('body_daily_logs').find(l => l.date === targetDate) || null;
+    div.querySelector('#bio-kcal').value = fresh?.calories_kcal ?? '';
+    div.querySelector('#bio-prot').value = fresh?.protein_g ?? '';
+    div.querySelector('#bio-carbs').value = fresh?.carbs_g ?? '';
+    div.querySelector('#bio-fat').value = fresh?.fat_g ?? '';
+  };
+
+  const renderDayCollectionLogs = async (targetDate) => {
+    if (!logsBox) return;
+    const dayLogs = await listCollectionLogsByDate(targetDate, { targetTable: 'body_daily_logs' });
+    if (!dayLogs.length) {
+      logsBox.hidden = true;
+      logsBox.innerHTML = '';
+      return;
+    }
+    logsBox.hidden = false;
+    logsBox.innerHTML = `
+      <div class="row-between mb-2">
+        <div class="font-semibold text-sm text-primary">Pasti / Voci loggate dalle Raccolte (${dayLogs.length})</div>
+        <span class="badge badge-green badge-sm">Ponte Corpo</span>
+      </div>
+      <div class="stack-xs">
+        ${dayLogs.map(lg => {
+          const cv = lg.computed_values || {};
+          const title = cv.title || lg.raw_input || 'Voce';
+          return `
+            <div class="surface-box-white row-between text-xs" data-log-id="${esc(lg.id)}">
+              <div class="min-w-0 flex-1">
+                <div class="font-semibold text-primary">${esc(title)}</div>
+                <div class="text-tertiary mono">
+                  ${esc(lg.quantity)}${esc(lg.unit ? ` ${lg.unit}` : '')} ·
+                  ${cv.calories_kcal ?? 0} kcal · P:${cv.protein_g ?? 0}g · C:${cv.carbs_g ?? 0}g · G:${cv.fat_g ?? 0}g
+                </div>
+              </div>
+              <div class="row-actions">
+                <button type="button" class="btn btn-sm btn-secondary btn-icon bio-col-log-edit" data-id="${esc(lg.id)}" data-qty="${esc(lg.quantity)}" data-unit="${esc(lg.unit || '')}" title="Modifica quantità">${icon('edit', 12)}</button>
+                <button type="button" class="btn btn-sm btn-danger btn-icon bio-col-log-del" data-id="${esc(lg.id)}" title="Elimina voce e ricalcola totali">${icon('trash', 12)}</button>
+              </div>
+            </div>`;
+        }).join('')}
+      </div>`;
+
+    logsBox.querySelectorAll('.bio-col-log-edit').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const nextQtyRaw = prompt(`Nuova quantità (${btn.dataset.unit || 'porzione'}):`, btn.dataset.qty || '1');
+        if (nextQtyRaw === null) return;
+        const nextQty = parseFloat(String(nextQtyRaw).replace(',', '.'));
+        if (!Number.isFinite(nextQty) || nextQty <= 0) return;
+        await updateCollectionLog(btn.dataset.id, { quantity: nextQty });
+        syncMacroInputsFromStore(targetDate);
+        await renderDayCollectionLogs(targetDate);
+        showToast('Voce aggiornata e totali ricalcolati.', 'success');
+      });
+    });
+
+    logsBox.querySelectorAll('.bio-col-log-del').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        if (!confirm('Eliminare questa voce e ricalcolare i totali del giorno?')) return;
+        await deleteCollectionLog(btn.dataset.id);
+        syncMacroInputsFromStore(targetDate);
+        await renderDayCollectionLogs(targetDate);
+        showToast('Voce eliminata e totali ricalcolati.', 'success');
+      });
+    });
+  };
+  renderDayCollectionLogs(dateStr);
+  div.querySelector('#bio-date')?.addEventListener('change', (e) => {
+    renderDayCollectionLogs(e.target.value || dateStr);
+  });
 
   let mouseDownOnBackdrop = false;
   overlay.addEventListener('mousedown', (e) => { mouseDownOnBackdrop = (e.target === overlay); });

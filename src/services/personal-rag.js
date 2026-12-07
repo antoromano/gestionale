@@ -11,7 +11,7 @@ import { aiGenerate, GeminiError } from './ai-client.js';
 import { generateEmbeddingDetailed, upsertFact } from './brain.js';
 import { searchChunks } from './brain-docs.js';
 import { getAssistantProfileRow } from './assistant-profile.js';
-import { askRag, todayIn } from './rag-core.js';
+import { askRag, todayIn, searchCollectionItemsLocal } from './rag-core.js';
 import { recordTrace, submitTraceFeedback, upsertLocalTrace } from './ai-trace.js';
 import {
   computeLocalKbVersion,
@@ -76,6 +76,11 @@ function localDeps(settings = {}) {
     },
     getFacts: async () => store.getActiveFacts(),
     getGraph: async () => store.getBrainGraph(),
+    searchCollections: async ({ embedding, source, text, permissions, limit }) => searchCollectionItemsLocal(
+      store.getAll('brain_collections'),
+      store.getAll('brain_collection_items'),
+      { embedding, source, text, permissions, limit },
+    ),
     getLiveData: async (permissions) => localLiveData(permissions),
     generate: (p) => aiGenerate({ ...p, skipEdgeTrace: true }),
   };

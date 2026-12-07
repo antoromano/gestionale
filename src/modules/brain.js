@@ -25,6 +25,8 @@ import { openFormModal } from '../utils/form-modal.js';
 import { showToast } from '../utils/toast.js';
 import { mountBrainChat } from './brain-chat.js';
 import { mountBrainSources } from './brain-sources.js';
+import { mountWaitingTab } from './waiting-ui.js';
+import { getPendingWaitingCount } from '../services/waiting.js';
 import { openAiTracesModal } from './ai-traces-modal.js';
 
 const FACT_CATEGORIES = [
@@ -66,9 +68,11 @@ export function renderBrain(container, router) {
   const activeFacts = store.getActiveFacts();
   const allFacts = store.getAll('brain_facts');
   const { nodes, edges } = store.getBrainGraph();
+  const pendingWaiting = getPendingWaitingCount();
 
   const tabs = [
     { id: 'ask', label: 'Chiedi', count: null },
+    { id: 'waiting', label: 'Waiting', count: pendingWaiting, highlight: pendingWaiting > 0 },
     { id: 'sources', label: 'Fonti', count: documents.length },
     { id: 'memories', label: 'Note', count: memories.length },
     { id: 'facts', label: 'Fatti', count: activeFacts.length },
@@ -94,7 +98,7 @@ export function renderBrain(container, router) {
         ${tabs.map(t => `
           <button type="button" class="segmented-tab-btn brain-tab-btn ${activeTab === t.id ? 'active' : ''}" data-tab="${t.id}">
             <span>${t.label}</span>
-            ${t.count !== null ? `<span class="badge badge-gray badge-sm mono">${t.count}</span>` : ''}
+            ${t.count !== null ? `<span class="badge ${t.highlight ? 'badge-yellow' : 'badge-gray'} badge-sm mono">${t.count}</span>` : ''}
           </button>`).join('')}
       </div>
       <button type="button" class="btn btn-sm btn-secondary" id="brain-open-traces-btn" title="Apri ispettore chiamate, costi, latenze e system prompt">
@@ -105,6 +109,7 @@ export function renderBrain(container, router) {
 
     <div id="brain-tab-content">
       ${activeTab === 'ask' ? '<div id="brain-chat-root"></div>' : ''}
+      ${activeTab === 'waiting' ? '<div id="brain-waiting-root"></div>' : ''}
       ${activeTab === 'sources' ? '<div id="brain-sources-root"></div>' : ''}
       ${activeTab === 'memories' ? renderIngestCard() + renderMemoriesTab(memories) : ''}
       ${activeTab === 'facts' ? renderFactsTab(activeFacts, allFacts) : ''}
@@ -123,6 +128,7 @@ export function renderBrain(container, router) {
   }
 
   if (activeTab === 'ask') mountBrainChat(container.querySelector('#brain-chat-root'), router);
+  if (activeTab === 'waiting') mountWaitingTab(container.querySelector('#brain-waiting-root'), router, () => renderBrain(container, router));
   if (activeTab === 'sources') mountBrainSources(container.querySelector('#brain-sources-root'), router, () => renderBrain(container, router));
 
   container.querySelector('#brain-open-traces-btn')?.addEventListener('click', () => openAiTracesModal());

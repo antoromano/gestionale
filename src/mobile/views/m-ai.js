@@ -8,6 +8,7 @@ import { store } from '../../services/store.js';
 import { askPersonalRag, saveRuleFromChat, sendAiResponseFeedback } from '../../services/personal-rag.js';
 import { getAssistantProfile } from '../../services/assistant-profile.js';
 import { processAiPrompt, processNoteQueueBatch, applyAiResultToStore, undoAiResult } from '../../services/ai.js';
+import { enqueueBatchResultToWaiting } from '../../services/waiting.js';
 import { getMemoryById } from '../../services/brain-docs.js';
 import { LIVE_SOURCES } from '../../services/rag-core.js';
 import { AI_TIERS } from '../../services/ai-router.js';
@@ -486,8 +487,15 @@ async function processQueue(rerender) {
         : '<p class="m-muted">Nessuna entità operativa estratta: confermando, le note verranno segnate come elaborate.</p>'}`,
     footer: `
       <button type="button" class="m-btn m-btn-auto" data-sheet-close>Annulla</button>
+      <button type="button" class="m-btn m-btn-auto" data-to-waiting>Waiting</button>
       <button type="button" class="m-btn m-btn-primary" data-apply>Applica tutto</button>`,
     onMount(el, close) {
+      el.querySelector('[data-to-waiting]')?.addEventListener('click', () => {
+        enqueueBatchResultToWaiting(res, { notes, source: 'mobile', markNotes: true });
+        close();
+        rerender();
+        showToast('Batch spostato in Waiting.', 'success', 4000);
+      });
       el.querySelector('[data-apply]').addEventListener('click', () => {
         const applied = applyAiResultToStore(res);
         store.markNotesProcessed(res.noteIds);

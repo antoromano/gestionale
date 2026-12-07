@@ -16,9 +16,13 @@ const CHECKS = {
   trading_items: { status: ['in_stock', 'sold', 'reserved', 'returned'] },
   ai_note_queue: { source: ['web', 'telegram'], status: ['queued', 'processed'] },
   ai_traces: { status: ['ok', 'error'], router_tier: ['fast', 'balanced', 'strong'], user_feedback: [-1, 1] },
+  brain_waiting_items: {
+    kind: ['batch_extraction', 'collection_import', 'collection_log', 'emergent_collection', 'rule_suggestion', 'mcp_action'],
+    status: ['pending', 'approved', 'rejected', 'expired'],
+  },
 };
 
-// Tabelle (oltre a quelle in CLOUD_SCHEMA) non incluse in SYNCED_TABLES (bot Telegram, log trace on-demand, versioni profilo)
+// Tabelle (oltre a quelle in CLOUD_SCHEMA) non incluse in SYNCED_TABLES (bot Telegram, log trace on-demand, versioni profilo, item/log raccolte paginati)
 const EXTRA_TABLES = [
   'telegram_pending_actions',
   'telegram_bot_subscribers',
@@ -26,6 +30,8 @@ const EXTRA_TABLES = [
   'ai_traces',
   'brain_assistant_profile_versions',
   'ai_response_cache',
+  'brain_collection_items',
+  'brain_collection_logs',
 ];
 
 let uuidCounter = 0;
@@ -197,6 +203,9 @@ export function createFakeCloud() {
             if (table === 'brain_documents') {
               tables.brain_memories = tables.brain_memories.filter(m => m.document_id !== r.id);
             }
+            if (table === 'brain_collections') {
+              tables.brain_collection_items = tables.brain_collection_items.filter(i => i.collection_id !== r.id);
+            }
           }
           return { data: null, error: null };
         }
@@ -224,6 +233,11 @@ export function createFakeCloud() {
         lte(col, v) { q.filters.push(r => r[col] !== null && r[col] !== undefined && String(r[col]) <= String(v)); return builder; },
         is(col, v) { q.filters.push(r => (v === null ? r[col] === null || r[col] === undefined : r[col] === v)); return builder; },
         in(col, list) { q.filters.push(r => list.includes(r[col])); return builder; },
+        contains(col, vals) {
+          const list = Array.isArray(vals) ? vals : [vals];
+          q.filters.push(r => Array.isArray(r[col]) && list.every(v => r[col].includes(v)));
+          return builder;
+        },
         ilike(col, pattern) {
           const re = new RegExp(`^${pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*')}$`, 'i');
           q.filters.push(r => re.test(String(r[col] ?? '')));
@@ -316,6 +330,49 @@ export function createFakeCloud() {
         }
         out.sort((a, b) => b.score - a.score);
         return { data: out.slice(0, params.match_count || 20), error: null };
+      }
+
+      if (name === 'search_collection_items_hybrid') {
+        const emb = typeof params.query_embedding === 'string' ? JSON.parse(params.query_embedding) : params.query_embedding;
+        const source = params.filter_source || 'openai';
+        const qClean = String(params.query_text || '').trim().toLowerCase();
+        const out = [];
+        for (const item of tables.brain_collection_items) {
+          if (item.is_deleted) continue;
+          if (!service && item.user_id !== uid) continue;
+          if (params.filter_user && item.user_id !== params.filter_user) continue;
+          if (params.filter_collection_id && item.collection_id !== params.filter_collection_id) continue;
+          const titleLow = String(item.title || '').trim().toLowerCase();
+          const hayLow = `${titleLow} ${String(item.search_text || '').toLowerCase()}`;
+          const exact = Boolean(qClean) && titleLow === qClean;
+          const strRank = !qClean ? 0 : exact ? 1.0 : titleLow.startsWith(qClean) ? 0.85 : titleLow.includes(qClean) ? 0.65 : hayLow.includes(qClean) ? 0.45 : 0;
+          const itemEmb = typeof item.embedding === 'string' ? JSON.parse(item.embedding) : item.embedding;
+          const s = hybridScore({
+            queryEmbedding: emb,
+            queryText: params.query_text || '',
+            embedding: item.embedding_source === source ? itemEmb : null,
+            text: `${item.title || ''} ${item.search_text || ''}`,
+          });
+          if (!(strRank > 0 || s.lexical > 0 || s.similarity > 0.35)) continue;
+          const usage = Number(item.usage_count) || 0;
+          const score = (exact ? 1 : 0) + strRank * 0.55 + s.lexical * 0.35 + s.similarity * 0.45 + Math.log(1 + Math.max(usage, 0)) * 0.06;
+          out.push({
+            id: item.id,
+            collection_id: item.collection_id,
+            title: item.title,
+            data: item.data || {},
+            search_text: item.search_text || '',
+            tags: item.tags || [],
+            usage_count: usage,
+            last_used_at: item.last_used_at || null,
+            similarity: s.similarity,
+            lexical_rank: Math.max(strRank, s.lexical),
+            exact_match: exact,
+            score,
+          });
+        }
+        out.sort((a, b) => (Number(b.exact_match) - Number(a.exact_match)) || (b.score - a.score) || (b.usage_count - a.usage_count));
+        return { data: out.slice(0, params.match_count || 10), error: null };
       }
 
       if (name !== 'match_brain_memories_hybrid') return { data: null, error: { code: 'PGRST202', message: `function ${name} not found` } };

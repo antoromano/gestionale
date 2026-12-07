@@ -128,6 +128,11 @@ function createEmptyData() {
     telegram_bot_subscribers: [],
     brain_documents: [],
     brain_assistant_profiles: [],
+    brain_collection_folders: [],
+    brain_collections: [],
+    brain_collection_items: [],
+    brain_collection_logs: [],
+    brain_waiting_items: [],
   };
 }
 

@@ -3,7 +3,7 @@
 // pezzi + chunk adiacenti, Knowledge Graph e dati vivi dal database, chiama l'IA (o serve da `ai_response_cache`)
 // e registra il trace su `public.ai_traces` in modo non bloccante.
 
-import { askRag, todayIn } from './rag-core.js';
+import { askRag, todayIn, isCollectionDomainPermitted } from './rag-core.js';
 import { generateStructured, openaiEmbed } from './ai-providers.js';
 import { embed as geminiEmbed } from './gemini-core.js';
 import { normalizeRoutingConfig } from './ai-router.js';
@@ -184,6 +184,55 @@ export function createDataDeps({ client, userId = null, today = todayIn(), cache
         nodes: rows(nodesRes, 'Lettura nodi Knowledge Graph'),
         edges: rows(edgesRes, 'Lettura archi Knowledge Graph'),
       };
+    },
+
+    async searchCollections({ embedding = null, source = 'openai', text = '', domain = null, permissions = {}, limit = 6 } = {}) {
+      try {
+        const colRes = await own(
+          client.from('brain_collections')
+            .select('id, name, icon, domain, schema_fields, lookup_enabled, is_deleted'),
+        ).eq('is_deleted', false).eq('lookup_enabled', true).limit(40);
+        if (colRes?.error || !Array.isArray(colRes?.data) || colRes.data.length === 0) return [];
+
+        const permittedCols = colRes.data.filter(c => isCollectionDomainPermitted(c.domain, permissions));
+        if (permittedCols.length === 0) return [];
+
+        const colMap = new Map(permittedCols.map(c => [c.id, c]));
+        // Priorità alle raccolte del dominio rilevato (e cucina/body quando affini), fino a 6 raccolte
+        const ordered = [...permittedCols].sort((a, b) => {
+          const aMatch = a.domain === domain ? 2 : ((domain === 'cucina' && a.domain === 'body') || (domain === 'body' && a.domain === 'cucina') ? 1 : 0);
+          const bMatch = b.domain === domain ? 2 : ((domain === 'cucina' && b.domain === 'body') || (domain === 'body' && b.domain === 'cucina') ? 1 : 0);
+          return bMatch - aMatch;
+        }).slice(0, 6);
+
+        const allHits = [];
+        for (const col of ordered) {
+          const rpcRes = await client.rpc('search_collection_items_hybrid', {
+            filter_collection_id: col.id,
+            query_text: text,
+            query_embedding: embedding ? JSON.stringify(embedding) : null,
+            filter_source: source || 'openai',
+            match_count: Math.min(limit, 5),
+            filter_user: userId,
+          });
+          if (rpcRes?.error || !Array.isArray(rpcRes?.data)) continue;
+          for (const hit of rpcRes.data) {
+            const cMeta = colMap.get(hit.collection_id) || col;
+            allHits.push({
+              ...hit,
+              collection_name: cMeta.name,
+              collection_icon: cMeta.icon || '🗂️',
+              collection_domain: cMeta.domain || 'personal',
+              schema_fields: cMeta.schema_fields || [],
+            });
+          }
+        }
+        return allHits
+          .sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0) || (Number(b.usage_count) || 0) - (Number(a.usage_count) || 0))
+          .slice(0, limit);
+      } catch {
+        return []; // retrocompatibile se la migrazione 014 non è ancora applicata
+      }
     },
 
     /** Si leggono SOLO le tabelle il cui interruttore è acceso: i dati spenti non lasciano mai il database. */

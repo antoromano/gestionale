@@ -546,19 +546,48 @@ export function buildBatchPrompt(notes = []) {
 
 /**
  * Elabora tutte le note in coda con UNA sola chiamata (profilo `ingestion_batch`).
- * Non segna le note come elaborate: lo fa il chiamante dopo la conferma (UI) o l’applicazione (Telegram).
+ * Se `options.sendToWaiting === true`, salva subito l'esito strutturato nella coda persistente `Waiting`
+ * (`brain_waiting_items`, status `'pending'`) e segna le note grezze come elaborate, così non si perde nulla.
+ * Altrimenti lascia la conferma alla UI (che può comunque cliccare "Sposta in Waiting").
  */
 export async function processNoteQueueBatch(notes = store.getQueuedNotes(), options = {}) {
   if (!Array.isArray(notes) || notes.length === 0) {
     return { ok: false, empty: true, notesCount: 0, noteIds: [], aiCalls: 0 };
   }
+  const { sendToWaiting = false, source = 'app', ...promptOpts } = options || {};
   const result = await processAiPrompt({
-    ...options,
+    ...promptOpts,
     prompt: buildBatchPrompt(notes),
     profile: 'ingestion_batch',
     batchNotes: notes.map(n => n.content),
   });
-  return { ok: true, ...result, notesCount: notes.length, noteIds: notes.map(n => n.id) };
+  const noteIds = notes.map(n => n.id);
+  let waitingItem = null;
+  if (sendToWaiting) {
+    const extraction = {
+      summary: result.summary || '',
+      clients_to_create: result.clients_to_create || [],
+      todos: result.todos || [],
+      appointments: result.appointments || [],
+      body_log: result.body_log || null,
+      finance_transactions: result.finance_transactions || [],
+      trading_items: result.trading_items || [],
+    };
+    waitingItem = store.create('brain_waiting_items', {
+      kind: 'batch_extraction',
+      title: `Elaborazione Coda (${notes.length} ${notes.length === 1 ? 'nota' : 'note'})`,
+      summary: result.summary || 'Estrazione batch pronta per la conferma',
+      source: source || 'app',
+      payload: {
+        noteIds,
+        notesCount: notes.length,
+        extraction,
+      },
+      status: 'pending',
+    });
+    store.markNotesProcessed(noteIds);
+  }
+  return { ok: true, ...result, notesCount: notes.length, noteIds, waitingItem };
 }
 
 /**

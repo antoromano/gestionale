@@ -574,6 +574,7 @@ export const BODY_METRICS = {
   protein_g: { label: 'Proteine', unit: 'g', step: '1', decimals: 0, int: true },
   carbs_g: { label: 'Carbo', unit: 'g', step: '1', decimals: 0, int: true },
   fat_g: { label: 'Grassi', unit: 'g', step: '1', decimals: 0, int: true },
+  steps: { label: 'Passi', unit: '', step: '100', decimals: 0, int: true },
 };
 
 const parseMetric = (key, raw) => {

@@ -2016,6 +2016,12 @@ export const CLOUD_SCHEMA = {
    "d": false,
    "g": false
   },
+  "steps": {
+   "t": "int4",
+   "n": true,
+   "d": false,
+   "g": false
+  },
   "energy_level": {
    "t": "int4",
    "n": true,

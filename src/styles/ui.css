@@ -1210,6 +1210,10 @@
 .body-matrix-table th.bio-col-weight {
   min-width: 92px;
   text-align: center;
+}
+.body-matrix-table th.bio-col-steps {
+  min-width: 82px;
+  text-align: center;
   border-right: 2px solid var(--border-strong);
 }
 
@@ -1257,6 +1261,9 @@
 }
 
 .body-matrix-table td.bio-weight-cell {
+  text-align: center;
+}
+.body-matrix-table td.bio-steps-cell {
   text-align: center;
   border-right: 2px solid var(--border-strong);
 }

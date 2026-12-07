@@ -1,7 +1,7 @@
 // public/sw.js
 // Service Worker per PWA con policy di sicurezza: non memorizza dati privati o risposte autenticate
 
-const CACHE_NAME = 'gestionale-static-v1';
+const CACHE_NAME = 'gestionale-static-v2';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -44,6 +44,22 @@ self.addEventListener('fetch', (event) => {
     url.pathname.includes('/api/') ||
     event.request.headers.has('authorization')
   ) {
+    return;
+  }
+
+  // Navigazioni / HTML: Network-First per ricevere sempre l'ultimo deploy (cache solo offline)
+  if (event.request.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('.html')) {
+    event.respondWith(
+      fetch(event.request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
+            const copy = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+          }
+          return networkResponse;
+        })
+        .catch(() => caches.match(event.request))
+    );
     return;
   }
 

@@ -259,6 +259,7 @@ function renderMatrixDiaryView(matrixDates, columns, dailyLogs, workoutEntries, 
               <th class="bio-col-sleep">SONNO</th>
               <th class="bio-col-macro">KCAL & MACRO</th>
               <th class="bio-col-weight">PESO</th>
+              <th class="bio-col-steps">PASSI</th>
               ${columns.map(col => {
                 const rec = recoveryByCol[col.id];
                 return `
@@ -323,6 +324,12 @@ function renderMatrixDiaryView(matrixDates, columns, dailyLogs, workoutEntries, 
                     ${log?.body_weight_kg ? `
                       <div class="font-bold text-primary">${Number(log.body_weight_kg).toFixed(1)} kg</div>
                       ${movAvg ? `<div class="text-xs text-tertiary">avg7: ${movAvg}</div>` : ''}
+                    ` : '<span class="text-tertiary">—</span>'}
+                  </td>
+
+                  <td class="matrix-bio-cell bio-steps-cell mono" data-date="${dateStr}">
+                    ${log?.steps != null ? `
+                      <span class="font-semibold text-primary">${Number(log.steps).toLocaleString('it-IT')}</span>
                     ` : '<span class="text-tertiary">—</span>'}
                   </td>
 
@@ -775,6 +782,10 @@ export function openDailyBioModal(dateStr, parentContainer, router) {
                 <label class="form-label" for="bio-sleep">Ore di Sonno (h)</label>
                 <input type="number" id="bio-sleep" class="form-input mono" step="0.25" placeholder="es. 7.5" value="${existing?.sleep_hours || ''}" />
               </div>
+              <div class="form-group flex-1">
+                <label class="form-label" for="bio-steps">Passi</label>
+                <input type="number" id="bio-steps" class="form-input mono" step="100" placeholder="es. 8500" value="${existing?.steps ?? ''}" />
+              </div>
             </div>
 
             <div class="surface-box mb-3">
@@ -932,6 +943,7 @@ export function openDailyBioModal(dateStr, parentContainer, router) {
       date: targetDate,
       body_weight_kg: parseFloat(div.querySelector('#bio-weight').value) || null,
       sleep_hours: parseFloat(div.querySelector('#bio-sleep').value) || null,
+      steps: parseInt(div.querySelector('#bio-steps').value, 10) || null,
       calories_kcal: parseInt(div.querySelector('#bio-kcal').value, 10) || null,
       protein_g: parseInt(div.querySelector('#bio-prot').value, 10) || null,
       carbs_g: parseInt(div.querySelector('#bio-carbs').value, 10) || null,

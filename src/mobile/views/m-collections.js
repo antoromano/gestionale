@@ -17,16 +17,7 @@ import {
   resolveCollectionInput,
   commitResolvedCollectionDraft,
 } from '../../services/collections.js';
-import {
-  WAITING_KINDS,
-  listWaitingItems,
-  getPendingWaitingCount,
-  approveWaitingItem,
-  rejectWaitingItem,
-  enqueueCollectionDraftToWaiting,
-} from '../../services/waiting.js';
 
-let activeSection = 'collections'; // 'collections' | 'waiting'
 let selectedCollectionId = null;
 let mobileSearch = '';
 
@@ -58,115 +49,45 @@ function renderColRow(c) {
 
 export function render(container, ctx) {
   if (!ctx?._internalRerender) {
-    if (ctx?.params?.tab === 'waiting') {
-      activeSection = 'waiting';
-      selectedCollectionId = null;
-    } else if (ctx?.params?.collectionId) {
-      activeSection = 'collections';
+    if (ctx?.params?.collectionId) {
       selectedCollectionId = ctx.params.collectionId;
     } else {
-      activeSection = 'collections';
       selectedCollectionId = null;
       mobileSearch = '';
     }
   }
 
-  const pendingCount = getPendingWaitingCount();
   const activeCol = selectedCollectionId ? getCollection(selectedCollectionId) : null;
 
-  if (activeSection === 'collections' && activeCol) {
+  if (activeCol) {
     renderCollectionDetail(container, ctx, activeCol);
     return;
   }
 
   const tree = getCollectionTree();
-  const waitingItems = listWaitingItems({ status: 'pending' });
 
   container.innerHTML = `
     ${header({
-      title: activeSection === 'waiting' ? 'Waiting' : 'Raccolte',
-      subtitle: activeSection === 'waiting'
-        ? `${pendingCount} in attesa di approvazione`
-        : 'Albero tipizzato & Lookup-First',
+      title: 'Raccolte',
+      subtitle: 'Cataloghi tipizzati & Lookup 1-tap',
       back: true,
       initial: ctx.initial,
     })}
     <div class="m-page">
-      <div class="m-choice-row m-mb-3" role="tablist">
-        <button type="button" class="m-pill" data-sec="collections" aria-pressed="${activeSection === 'collections'}">Raccolte</button>
-        <button type="button" class="m-pill" data-sec="waiting" aria-pressed="${activeSection === 'waiting'}">
-          Waiting ${pendingCount > 0 ? `(${pendingCount})` : ''}
-        </button>
+      <div class="m-list">
+        ${tree.roots.length === 0 && tree.unassigned.length === 0
+          ? '<div class="m-empty">Nessuna raccolta ancora. Crea o importa CSV/JSON dalla Vista Desktop.</div>'
+          : `
+            ${tree.roots.map(r => renderFolderList(r, 0)).join('')}
+            ${tree.unassigned.map(c => renderColRow(c)).join('')}
+          `}
       </div>
-
-      ${activeSection === 'collections' ? `
-        <div class="m-list">
-          ${tree.roots.length === 0 && tree.unassigned.length === 0
-            ? '<div class="m-empty">Nessuna raccolta ancora. Crea o importa CSV/JSON dalla Vista Desktop.</div>'
-            : `
-              ${tree.roots.map(r => renderFolderList(r, 0)).join('')}
-              ${tree.unassigned.map(c => renderColRow(c)).join('')}
-            `}
-        </div>
-      ` : `
-        <div class="m-list">
-          ${waitingItems.length === 0
-            ? '<div class="m-empty">Nessuna voce in attesa di approvazione.</div>'
-            : waitingItems.map(w => {
-                const meta = WAITING_KINDS[w.kind] || { label: w.kind, icon: '⏳' };
-                return `
-                  <div class="m-row" style="flex-direction:column;align-items:stretch;gap:8px;">
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                      <span class="m-tag amber">${esc(meta.icon)} ${esc(meta.label)}</span>
-                      <span class="m-small">${esc(String(w.created_at || '').slice(0, 10))}</span>
-                    </div>
-                    <div>
-                      <div class="m-row-title">${esc(w.title)}</div>
-                      ${w.summary ? `<div class="m-row-sub">${esc(w.summary)}</div>` : ''}
-                    </div>
-                    <div style="display:flex;gap:8px;">
-                      <button type="button" class="m-btn m-btn-primary" data-w-approve="${esc(w.id)}">Approva</button>
-                      <button type="button" class="m-btn" data-w-reject="${esc(w.id)}">Rifiuta</button>
-                    </div>
-                  </div>`;
-              }).join('')}
-        </div>
-      `}
     </div>`;
-
-  container.querySelectorAll('[data-sec]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      activeSection = btn.dataset.sec;
-      render(container, { ...ctx, _internalRerender: true });
-    });
-  });
 
   container.querySelectorAll('[data-open-col]').forEach(btn => {
     btn.addEventListener('click', () => {
       selectedCollectionId = btn.dataset.openCol;
       mobileSearch = '';
-      render(container, { ...ctx, _internalRerender: true });
-    });
-  });
-
-  container.querySelectorAll('[data-w-approve]').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      btn.disabled = true;
-      try {
-        await approveWaitingItem(btn.dataset.wApprove, { saveNewItems: true });
-        showToast('Voce approvata e applicata.', 'success');
-        render(container, { ...ctx, _internalRerender: true });
-      } catch (err) {
-        btn.disabled = false;
-        showToast(err.message, 'error');
-      }
-    });
-  });
-
-  container.querySelectorAll('[data-w-reject]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      rejectWaitingItem(btn.dataset.wReject);
-      showToast('Voce rifiutata.', 'info');
       render(container, { ...ctx, _internalRerender: true });
     });
   });
@@ -319,15 +240,9 @@ async function renderCollectionDetail(container, ctx, col) {
                 </div>`).join('')}
             </div>`,
           footer: `
-            <button type="button" class="m-btn" data-m-to-waiting>Waiting</button>
+            <button type="button" class="m-btn" data-sheet-close>Annulla</button>
             <button type="button" class="m-btn m-btn-primary" data-m-commit>Conferma</button>`,
           onMount(el, close) {
-            el.querySelector('[data-m-to-waiting]').addEventListener('click', () => {
-              enqueueCollectionDraftToWaiting(res, { source: 'mobile' });
-              close();
-              inp.value = '';
-              showToast('Spostato in Waiting.', 'success');
-            });
             el.querySelector('[data-m-commit]').addEventListener('click', async () => {
               await commitResolvedCollectionDraft(res, { saveNewItems: true });
               close();

@@ -1,7 +1,7 @@
 // public/sw.js
 // Service Worker per PWA con policy di sicurezza: non memorizza dati privati o risposte autenticate
 
-const CACHE_NAME = 'gestionale-static-v2';
+const CACHE_NAME = 'gestionale-static-v3';
 const STATIC_ASSETS = [
   '/',
   '/index.html',

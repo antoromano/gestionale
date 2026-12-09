@@ -6,13 +6,13 @@
 import './mobile.css';
 import { store } from '../services/store.js';
 import { cloud } from '../services/cloud.js';
+import { showToastWithAction } from '../utils/toast.js';
 import { mi, esc, isSheetOpen } from './ui.js';
 import * as home from './views/m-home.js';
 import * as add from './views/m-add.js';
 import * as calendar from './views/m-calendar.js';
 import * as tasks from './views/m-tasks.js';
 import * as body from './views/m-body.js';
-import * as ai from './views/m-ai.js';
 import * as finances from './views/m-finances.js';
 import * as notes from './views/m-notes.js';
 import * as clients from './views/m-clients.js';
@@ -25,7 +25,7 @@ const TABS = [
   { route: 'calendar', label: 'Agenda', icon: 'calendar' },
   { route: 'tasks', label: 'To-do', icon: 'tasks' },
   { route: 'body', label: 'Corpo', icon: 'body' },
-  { route: 'ai', label: 'AI', icon: 'ai' },
+  { route: 'finances', label: 'Soldi', icon: 'wallet' },
 ];
 
 const VIEWS = {
@@ -33,7 +33,6 @@ const VIEWS = {
   calendar,
   tasks,
   body,
-  ai,
   add,
   finances,
   notes,
@@ -53,6 +52,7 @@ class MobileApp {
     this.stack = [{ route: 'home', params: {} }];
     this.cleanup = null;
     this.refreshTimer = null;
+    this.lastAlertedSyncError = null;
 
     root.innerHTML = `
       <div class="m-shell">
@@ -206,7 +206,7 @@ class MobileApp {
       const active = document.activeElement;
       const typing = active && this.view.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName);
       if (typing || isSheetOpen() || document.querySelector('.modal-overlay')) return;
-      if (this.current.route === 'ai' || this.current.route === 'search') return;
+      if (this.current.route === 'search') return;
       this.refresh();
     }, 280);
   }
@@ -255,6 +255,21 @@ class MobileApp {
     this.root.querySelectorAll('[data-m-sync]').forEach(el => {
       el.dataset.state = state;
     });
+    if (s.state === 'error' || s.failedRows > 0) {
+      const sig = `${s.failedRows}|${s.lastError || 'err'}`;
+      if (this.lastAlertedSyncError !== sig) {
+        this.lastAlertedSyncError = sig;
+        const msg = s.failedRows > 0
+          ? `Sync: ${s.failedRows} ${s.failedRows === 1 ? 'modifica non salvata' : 'modifiche non salvate'} nel cloud.`
+          : `Sync cloud fallita: ${s.lastError || 'controlla la connessione'}`;
+        showToastWithAction(msg, 'Riprova', () => {
+          this.lastAlertedSyncError = null;
+          cloud.retryNow().catch(() => {});
+        }, { type: 'error', durationMs: 10000 });
+      }
+    } else if (s.state === 'idle' && s.failedRows === 0) {
+      this.lastAlertedSyncError = null;
+    }
   }
 }
 

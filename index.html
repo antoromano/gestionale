@@ -45,34 +45,26 @@
           <h1 class="page-title" id="page-title-text">Oggi</h1>
         </div>
 
-        <!-- Quick Inbox centrale stile Spotlight (⌘K / Ctrl+K) -->
+        <!-- Quick Inbox deterministica (⌘K / Ctrl+K) -->
         <form class="inbox" id="inbox-form" autocomplete="off" role="search">
           <span class="inbox-leading-icon" aria-hidden="true">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8Z"/><path d="M15 3v5h6"/></svg>
           </span>
           <input
             id="inbox-input"
             class="inbox-input"
             type="text"
             maxlength="2000"
-            placeholder="Cattura rapida: spesa, to-do, allenamento o nota…"
-            aria-label="Cattura rapida (⌘K)"
+            placeholder="Appunto rapido in Inbox… (⌘K)"
+            aria-label="Appunto rapido in Inbox (⌘K)"
           />
           <kbd class="kbd-hint inbox-kbd" id="inbox-kbd-hint" aria-hidden="true">⌘K</kbd>
           <div class="inbox-actions">
-            <button type="button" class="inbox-action-btn secondary" id="inbox-queue" title="Metti in coda senza chiamare l'IA (elaborazione unica successiva)">In coda</button>
-            <button type="submit" class="inbox-action-btn primary" id="inbox-send">Invia</button>
+            <button type="submit" class="inbox-action-btn primary" id="inbox-send">Salva nota</button>
           </div>
         </form>
 
-        <div class="top-actions">
-          <button type="button" class="queue-chip" id="inbox-queue-chip" title="Apri ed elabora la coda note" hidden></button>
-          <button type="button" class="toolbar-ai-btn" id="top-ai-inspector-btn" aria-label="Apri o chiudi Inspector Assistente AI (⌘J)" title="Assistente AI Inspector (⌘J)">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/><path d="M5 3v4"/><path d="M3 5h4"/></svg>
-            <span class="toolbar-ai-label">Inspector AI</span>
-            <kbd class="kbd-hint">⌘J</kbd>
-          </button>
-        </div>
+        <div class="top-actions"></div>
       </header>
 
       <main class="content-body" id="app-main-content"></main>

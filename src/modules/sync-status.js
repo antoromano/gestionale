@@ -3,6 +3,7 @@
 
 import { cloud } from '../services/cloud.js';
 import { escapeHtml } from '../utils/formatters.js';
+import { showToastWithAction } from '../utils/toast.js';
 
 const LABELS = {
   idle: { dot: 'ok', text: 'Cloud ok' },
@@ -34,12 +35,25 @@ export function mountSyncStatus(host) {
   const chip = wrap.querySelector('#sync-chip');
   const pop = wrap.querySelector('#sync-pop');
 
+  let lastAlertedErr = null;
   const paint = (status = cloud.getStatus()) => {
     const l = LABELS[status.state] || LABELS.stopped;
     const full = FULL_LABELS[status.state] || l.text;
     wrap.querySelector('#sync-dot').className = `sync-dot ${l.dot}`;
     const extra = status.pending > 0 && status.state !== 'idle' ? ` · ${status.pending}` : '';
     wrap.querySelector('#sync-text').textContent = l.text + extra;
+
+    if ((status.state === 'error' || status.failedRows > 0) && status.lastError && status.lastError !== lastAlertedErr) {
+      lastAlertedErr = status.lastError;
+      showToastWithAction(
+        `Attenzione — errore sync cloud: ${status.lastError}`,
+        'Riprova',
+        () => cloud.retryNow(),
+        { type: 'error', durationMs: 10000 },
+      );
+    } else if (status.state === 'idle' && status.failedRows === 0) {
+      lastAlertedErr = null;
+    }
 
     const when = status.lastSyncAt
       ? new Date(status.lastSyncAt).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })

@@ -7,7 +7,6 @@ import { openTodoModal } from './todos.js';
 import { openAppointmentModal } from './calendar.js';
 import { openQuoteEditorModal, openPdfChoiceModal } from './quotes.js';
 import { openQuoteManagerModal } from './quote-manager.js';
-import { openAiModal } from './ai-assistant.js';
 import { icon } from '../utils/icons.js';
 
 let activeClientId = null;
@@ -265,10 +264,6 @@ function renderClientProfile(container, clientId, router) {
         </div>
 
         <div class="cluster-sm">
-          <button type="button" id="client-ai-btn" class="btn btn-sm btn-ai">
-            ${icon('sparkles', 14)}
-            <span>Chiedi all'IA</span>
-          </button>
           <button type="button" id="client-edit-profile-btn" class="btn btn-sm btn-secondary">
             ${icon('edit', 14)}
             <span>Modifica</span>
@@ -697,14 +692,6 @@ function renderClientProfile(container, clientId, router) {
       activeClientId = null;
       renderClients(container, router);
     }
-  });
-
-  // IA contestuale per questo cliente
-  container.querySelector('#client-ai-btn')?.addEventListener('click', () => {
-    openAiModal({
-      preselectedClientId: clientId,
-      onSaved: () => renderClientProfile(container, clientId, router),
-    });
   });
 
   // Aggiungi To-do per questo cliente

@@ -209,10 +209,19 @@ function buildIso(y, m, d) {
   return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
 
-/** Converte vari formati data in "YYYY-MM-DD" (default italiano GG/MM/AAAA; MM/GG/AAAA solo se inequivocabile). */
+/** Converte vari formati data in "YYYY-MM-DD" (inclusi seriali numerici Excel e formati italiani/USA). */
 export function parseDateValue(value) {
   const s = cellText(value);
   if (!s) return null;
+
+  // Seriale numerico Excel (es. 45634 -> 2024-12-08; range sicuro 1954-2091)
+  const serialNum = typeof value === 'number'
+    ? value
+    : (/^\d{5}(?:[.,]\d+)?$/.test(s) ? Number(s.replace(',', '.')) : null);
+  if (serialNum !== null && Number.isFinite(serialNum) && serialNum >= 20000 && serialNum <= 70000) {
+    const dt = new Date(Date.UTC(1899, 11, 30) + Math.floor(serialNum) * 86400000);
+    return buildIso(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+  }
 
   let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$/);
   if (m) return buildIso(Number(m[1]), Number(m[2]), Number(m[3]));
@@ -261,8 +270,8 @@ export const IMPORT_TEMPLATES = {
       platform: ['piattaforma', 'platform', 'marketplace', 'canale', 'sito'],
       extra_costs: ['spese extra', 'costi extra', 'extra costs', 'extra', 'riparazione', 'riparazioni', 'spedizione', 'costi aggiuntivi'],
       platform_fees: ['commissioni', 'commissione', 'platform fees', 'fees', 'fee'],
-      sale_date: ['data vendita', 'sale date', 'venduto il', 'data di vendita'],
-      purchase_date: ['data acquisto', 'purchase date', 'acquistato il', 'data di acquisto', 'data', 'date'],
+      sale_date: ['data vendita', 'sale date', 'venduto il', 'data di vendita', 'vendita data', 'data cessione', 'data chiusura', 'data incasso'],
+      purchase_date: ['data acquisto', 'purchase date', 'acquistato il', 'data di acquisto', 'acquisto data', 'data', 'date'],
       status: ['stato', 'status'],
       hours_spent: ['ore impiegate', 'ore', 'hours', 'hours spent', 'tempo'],
       notes: ['note', 'notes', 'nota', 'annotazioni'],
@@ -542,7 +551,10 @@ function buildTradingRecord(base) {
 
 function buildTradingPlan(table, mapping) {
   const errors = [];
+  const warnings = [];
   const records = [];
+  let missingPurchaseCount = 0;
+  let unparsedSaleDateCount = 0;
 
   table.rows.forEach((row, i) => {
     const rowNumber = table.rowNumbers[i];
@@ -551,12 +563,28 @@ function buildTradingPlan(table, mapping) {
       addError(errors, rowNumber, 'Oggetto mancante');
       return;
     }
-    const purchase = parseNumber(cell(row, mapping.purchase_price), { money: true });
-    if (purchase === null || purchase < 0) {
-      addError(errors, rowNumber, `Prezzo di acquisto non valido per "${title}"`);
+    const rawPurchaseCell = cell(row, mapping.purchase_price);
+    let purchase = parseNumber(rawPurchaseCell, { money: true });
+    if (purchase === null) {
+      if (isEmptyCell(rawPurchaseCell)) {
+        purchase = 0;
+        missingPurchaseCount++;
+      } else {
+        addError(errors, rowNumber, `Prezzo di acquisto non valido per "${title}"`);
+        return;
+      }
+    }
+    if (purchase < 0) {
+      addError(errors, rowNumber, `Prezzo di acquisto negativo per "${title}"`);
       return;
     }
+
     const salePrice = parseNumber(cell(row, mapping.sale_price), { money: true });
+    const rawSaleDate = cell(row, mapping.sale_date);
+    const parsedSaleDate = parseDateValue(rawSaleDate);
+    if (!isEmptyCell(rawSaleDate) && !parsedSaleDate) {
+      unparsedSaleDateCount++;
+    }
     const explicitStatus = tradingStatusFromText(cellText(cell(row, mapping.status)));
 
     records.push(buildTradingRecord({
@@ -566,14 +594,21 @@ function buildTradingPlan(table, mapping) {
       purchase_price: purchase,
       extra_costs: parseNumber(cell(row, mapping.extra_costs), { money: true }) || 0,
       sale_price: salePrice,
-      sale_date: parseDateValue(cell(row, mapping.sale_date)),
+      sale_date: parsedSaleDate,
       platform_fees: parseNumber(cell(row, mapping.platform_fees), { money: true }) || 0,
       status: explicitStatus || undefined,
       hours_spent: parseNumber(cell(row, mapping.hours_spent)),
       notes: cellText(cell(row, mapping.notes)),
     }));
   });
-  return { records, errors, warnings: [] };
+
+  if (missingPurchaseCount > 0) {
+    warnings.push(`${missingPurchaseCount} ${missingPurchaseCount === 1 ? 'articolo senza prezzo di acquisto importato' : 'articoli senza prezzo di acquisto importati'} con costo 0 €`);
+  }
+  if (unparsedSaleDateCount > 0) {
+    warnings.push(`${unparsedSaleDateCount} ${unparsedSaleDateCount === 1 ? 'data di vendita non riconosciuta (lasciata vuota)' : 'date di vendita non riconosciute (lasciate vuote)'}`);
+  }
+  return { records, errors, warnings };
 }
 
 function buildFinancePlan(table, mapping, options = {}) {
@@ -832,45 +867,72 @@ export function estimateDuplicates(plan, store = defaultStore) {
 }
 
 /**
- * Scrive il piano nello store con un solo salvataggio.
+ * Scrive il piano nello store con un solo salvataggio, marcando i nuovi record con un `import_batch_id`
+ * che permette l'annullamento completo dell'importazione (rollbackImportBatch).
  * Re-importare lo stesso file non duplica nulla: transazioni e articoli già presenti vengono saltati,
  * i log giornalieri Body sono upsert per data.
- * @returns {{target: string, imported: number, updated: number, duplicates: number, errors: number}}
+ * @returns {{target: string, imported: number, updated: number, duplicates: number, errors: number, batchId: string|null, createdIds: string[]}}
  */
 export function commitImportPlan(plan, store = defaultStore) {
   if (!plan || !plan.target) {
-    return { target: null, imported: 0, updated: 0, duplicates: 0, errors: plan?.errors?.length || 0 };
+    return { target: null, imported: 0, updated: 0, duplicates: 0, errors: plan?.errors?.length || 0, batchId: null, createdIds: [] };
   }
 
   let imported = 0;
   let updated = 0;
   let duplicates = 0;
+  const batchId = `imp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  let createdIds = [];
 
   if (plan.target === 'body_daily_logs') {
     const existingDates = new Set(store.getAll('body_daily_logs').map(l => String(l.date).slice(0, 10)));
     store.runBatch(() => {
       for (const record of plan.records) {
         const isUpdate = existingDates.has(record.date);
-        store.upsertBodyDailyLog(record);
+        const saved = store.upsertBodyDailyLog(record);
         if (isUpdate) updated++;
-        else imported++;
+        else {
+          imported++;
+          if (saved?.id) createdIds.push(saved.id);
+        }
         existingDates.add(record.date);
       }
     });
   } else if (plan.target === 'finance_transactions') {
     const normalized = plan.records.map(r => normalizeTransaction(r));
     const { fresh, duplicates: dup } = dropKnown(normalized, store.getAll('finance_transactions'), transactionSignature);
-    store.createBatch('finance_transactions', fresh);
+    const tagged = fresh.map(r => ({ ...r, import_batch_id: batchId }));
+    const created = store.createBatch('finance_transactions', tagged) || [];
+    createdIds = created.map(c => c.id);
     imported = fresh.length;
     duplicates = dup;
   } else if (plan.target === 'trading_items') {
     const { fresh, duplicates: dup } = dropKnown(plan.records, store.getAll('trading_items'), tradingSignature);
-    store.createBatch('trading_items', fresh);
+    const tagged = fresh.map(r => ({ ...r, import_batch_id: batchId }));
+    const created = store.createBatch('trading_items', tagged) || [];
+    createdIds = created.map(c => c.id);
     imported = fresh.length;
     duplicates = dup;
   }
 
-  return { target: plan.target, imported, updated, duplicates, errors: plan.errors.length };
+  return { target: plan.target, imported, updated, duplicates, errors: plan.errors.length, batchId, createdIds };
+}
+
+/**
+ * Sposta nel cestino tutti i record creati da un singolo batch di importazione (`import_batch_id`).
+ * @returns {{rolledBack: number, ids: string[]}}
+ */
+export function rollbackImportBatch(batchId, target, store = defaultStore) {
+  if (!batchId || !target) return { rolledBack: 0, ids: [] };
+  const matching = store.getAll(target).filter(item => item.import_batch_id === batchId);
+  const ids = matching.map(item => item.id);
+  if (ids.length === 0) return { rolledBack: 0, ids: [] };
+  store.runBatch(() => {
+    for (const id of ids) {
+      store.moveToTrash(target, id);
+    }
+  });
+  return { rolledBack: ids.length, ids };
 }
 
 /** Messaggio di esito pronto per il toast di successo. */

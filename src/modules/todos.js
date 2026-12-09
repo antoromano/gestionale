@@ -3,12 +3,14 @@
 
 import { store } from '../services/store.js';
 import { formatDateTime, formatCurrency, formatMonthYear } from '../utils/formatters.js';
-import { openAiModal } from './ai-assistant.js';
+import { showToast, showToastWithAction } from '../utils/toast.js';
 import { icon } from '../utils/icons.js';
 
 let currentFilter = 'all'; // 'all' | 'open' | 'completed' | 'urgent'
 let searchQuery = '';
 let clientFilter = '';
+let selectMode = false;
+const selectedTodoIds = new Set();
 
 const esc = (v) => String(v ?? '')
   .replace(/&/g, '&amp;')
@@ -40,6 +42,11 @@ export function renderTodos(container, router) {
     }
     return true;
   });
+
+  const visibleIds = new Set(filteredTodos.map(t => t.id));
+  for (const id of [...selectedTodoIds]) {
+    if (!visibleIds.has(id)) selectedTodoIds.delete(id);
+  }
 
   const groupedByMonth = {};
   filteredTodos.forEach(t => {
@@ -76,9 +83,8 @@ export function renderTodos(container, router) {
         </div>
 
         <div class="filter-toolbar-right">
-          <button type="button" id="todos-open-ai-btn" class="btn btn-ai">
-            ${icon('sparkles', 14)}
-            <span>Assistente IA</span>
+          <button type="button" id="todos-select-mode-btn" class="btn btn-secondary">
+            ${selectMode ? 'Fine selezione' : 'Seleziona'}
           </button>
           <button type="button" id="todos-new-btn" class="btn btn-primary">
             ${icon('plus', 14)}
@@ -87,6 +93,22 @@ export function renderTodos(container, router) {
         </div>
       </div>
     </div>
+
+    ${selectMode ? `
+      <div class="card card-compact row-between mb-3" style="background:var(--surface-subtle, #f5f5f7);">
+        <div class="cluster-sm">
+          <button type="button" id="todos-select-all-btn" class="btn btn-sm btn-secondary">
+            ${selectedTodoIds.size === filteredTodos.length && filteredTodos.length > 0 ? 'Deseleziona tutti' : `Seleziona tutti (${filteredTodos.length})`}
+          </button>
+          <span class="text-sm font-semibold">${selectedTodoIds.size} selezionati</span>
+        </div>
+        ${selectedTodoIds.size > 0 ? `
+          <div class="cluster-sm">
+            <button type="button" id="todos-bulk-complete-btn" class="btn btn-sm btn-secondary">${icon('check', 13)} <span>Completa (${selectedTodoIds.size})</span></button>
+            <button type="button" id="todos-bulk-trash-btn" class="btn btn-sm btn-danger">${icon('trash', 13)} <span>Sposta nel cestino (${selectedTodoIds.size})</span></button>
+          </div>
+        ` : ''}
+      </div>` : ''}
 
     ${Object.keys(groupedByMonth).length === 0 ? `
       <div class="card empty-state">
@@ -151,14 +173,59 @@ export function renderTodos(container, router) {
     renderTodos(container, router);
   });
 
-  container.querySelector('#todos-open-ai-btn')?.addEventListener('click', () => {
-    openAiModal({
-      onSaved: () => renderTodos(container, router),
+  container.querySelector('#todos-select-mode-btn')?.addEventListener('click', () => {
+    selectMode = !selectMode;
+    if (!selectMode) selectedTodoIds.clear();
+    renderTodos(container, router);
+  });
+
+  container.querySelector('#todos-select-all-btn')?.addEventListener('click', () => {
+    if (selectedTodoIds.size === filteredTodos.length) selectedTodoIds.clear();
+    else filteredTodos.forEach(t => selectedTodoIds.add(t.id));
+    renderTodos(container, router);
+  });
+
+  container.querySelector('#todos-bulk-complete-btn')?.addEventListener('click', () => {
+    const ids = [...selectedTodoIds];
+    if (!ids.length) return;
+    const nowIso = new Date().toISOString();
+    store.runBatch(() => {
+      for (const id of ids) store.update('todos', id, { is_completed: true, completed_at: nowIso });
     });
+    selectedTodoIds.clear();
+    selectMode = false;
+    showToast(`${ids.length} to-do completati.`, 'success', 2500);
+    renderTodos(container, router);
+  });
+
+  container.querySelector('#todos-bulk-trash-btn')?.addEventListener('click', () => {
+    const ids = [...selectedTodoIds];
+    if (!ids.length) return;
+    store.runBatch(() => {
+      for (const id of ids) store.moveToTrash('todos', id);
+    });
+    selectedTodoIds.clear();
+    selectMode = false;
+    showToastWithAction(`${ids.length} to-do spostati nel cestino.`, 'Annulla', () => {
+      store.runBatch(() => {
+        for (const id of ids) store.restoreFromTrash('todos', id);
+      });
+      renderTodos(container, router);
+    }, { durationMs: 6000 });
+    renderTodos(container, router);
   });
 
   container.querySelector('#todos-new-btn')?.addEventListener('click', () => {
     openTodoModal(null, container, router);
+  });
+
+  container.querySelectorAll('.todo-select-check').forEach(cb => {
+    cb.addEventListener('change', (e) => {
+      const id = e.target.getAttribute('data-id');
+      if (e.target.checked) selectedTodoIds.add(id);
+      else selectedTodoIds.delete(id);
+      renderTodos(container, router);
+    });
   });
 
   container.querySelectorAll('.todo-checkbox').forEach(cb => {
@@ -184,10 +251,12 @@ export function renderTodos(container, router) {
   container.querySelectorAll('.todo-trash-btn').forEach(btn => {
     btn.addEventListener('click', (e) => {
       const todoId = e.currentTarget.getAttribute('data-id');
-      if (confirm('Vuoi spostare questo to-do nel cestino?')) {
-        store.moveToTrash('todos', todoId);
+      store.moveToTrash('todos', todoId);
+      showToastWithAction('To-do spostato nel cestino.', 'Annulla', () => {
+        store.restoreFromTrash('todos', todoId);
         renderTodos(container, router);
-      }
+      }, { durationMs: 5000 });
+      renderTodos(container, router);
     });
   });
 }
@@ -210,13 +279,21 @@ function renderTodoRow(t, clients, quotes) {
   return `
     <div class="list-row ${t.is_completed ? 'list-row-completed' : ''}">
       <div class="cluster-md min-w-0 flex-1">
-        <input
-          type="checkbox"
-          data-id="${esc(t.id)}"
-          class="todo-checkbox"
-          ${t.is_completed ? 'checked' : ''}
-          aria-label="${esc(t.title)}"
-        />
+        ${selectMode ? `
+          <input
+            type="checkbox"
+            data-id="${esc(t.id)}"
+            class="todo-select-check"
+            ${selectedTodoIds.has(t.id) ? 'checked' : ''}
+            aria-label="Seleziona ${esc(t.title)}"
+          />` : `
+          <input
+            type="checkbox"
+            data-id="${esc(t.id)}"
+            class="todo-checkbox"
+            ${t.is_completed ? 'checked' : ''}
+            aria-label="${esc(t.title)}"
+          />`}
         <div class="min-w-0 flex-1">
           <div class="font-semibold text-base ${t.is_completed ? 'line-through text-tertiary' : 'text-primary'}">
             ${esc(t.title)}

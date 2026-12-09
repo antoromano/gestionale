@@ -114,12 +114,6 @@ export function renderCollections(container, router, params = {}) {
             ` : ''}
           `}
         </div>
-
-        <div class="mt-3 pt-3 border-top-subtle">
-          <button type="button" class="btn btn-sm btn-secondary w-full" id="col-discover-emergent-btn" title="Analizza gli appunti in Archivio per proporre nuove raccolte in Waiting">
-            ${icon('sparkles', 13)} <span>Cerca nuovi pattern nell'Archivio</span>
-          </button>
-        </div>
       </aside>
 
       <!-- COLONNA DESTRA: DOPPIA VISTA FISSA (PANORAMICA/SCHEDE ↔ TABELLA TECNICA) -->

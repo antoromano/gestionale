@@ -1,12 +1,13 @@
 // src/mobile/views/m-tasks.js
 // To-do Mobile: ricerca istantanea + Segmented Control iOS "Oggi | In arrivo | Fatti"
-// + checkbox circolari con animazione pulita e toast Annulla 5s.
+// + selezione multipla (Completa / Elimina in blocco con Undo 6s).
 
 import { store } from '../../services/store.js';
+import { showToast, showToastWithAction } from '../../utils/toast.js';
 import { header, mi, esc, todayIso, dayOf, prioBadge, isOverdue, dueLabel, checkButton, clientName } from '../ui.js';
 import { openTodoSheet, toggleTodo } from '../forms.js';
 
-const state = { filter: 'today', query: '' };
+const state = { filter: 'today', query: '', selectMode: false, selected: new Set() };
 
 function groups(today = todayIso()) {
   const all = store.getAll('todos');
@@ -22,10 +23,13 @@ function groups(today = todayIso()) {
 function row(t) {
   const client = t.client_id ? store.getById('clients', t.client_id) : null;
   const late = isOverdue(t);
+  const picked = state.selected.has(t.id);
   return `
     <div class="m-row">
-      ${checkButton(t.is_completed, `data-toggle="${esc(t.id)}" aria-label="${t.is_completed ? 'Riapri' : 'Segna come completato'}: ${esc(t.title)}"`)}
-      <button type="button" class="m-row-main-btn" data-edit="${esc(t.id)}">
+      ${state.selectMode
+        ? `<button type="button" class="m-icon-badge ${picked ? 'green' : 'subtle'}" data-pick="${esc(t.id)}" aria-label="Seleziona ${esc(t.title)}">${picked ? mi('check', 17) : ''}</button>`
+        : checkButton(t.is_completed, `data-toggle="${esc(t.id)}" aria-label="${t.is_completed ? 'Riapri' : 'Segna come completato'}: ${esc(t.title)}"`)}
+      <button type="button" class="m-row-main-btn" data-${state.selectMode ? 'pick' : 'edit'}="${esc(t.id)}">
         <span class="m-row-title ${t.is_completed ? 'm-done' : ''}">${esc(t.title)}</span>
         <span class="m-row-sub ${late ? 'm-late' : ''}">${esc([late ? 'Scaduto' : '', dueLabel(t), clientName(client)].filter(Boolean).join(' · ') || 'Senza scadenza')}</span>
       </button>
@@ -42,6 +46,18 @@ function paintList(container) {
       const cName = clientName(t.client_id ? store.getById('clients', t.client_id) : null);
       return `${t.title} ${t.notes || ''} ${cName}`.toLowerCase().includes(q);
     });
+  }
+
+  const bulkBar = container.querySelector('#tasks-bulk-bar');
+  if (bulkBar) {
+    bulkBar.hidden = !state.selectMode;
+    const count = state.selected.size;
+    bulkBar.innerHTML = state.selectMode ? `
+      <span class="m-small"><strong>${count}</strong> selezionati</span>
+      <div style="display:flex;gap:8px;">
+        <button type="button" class="m-btn m-btn-auto" id="tasks-bulk-done" ${count === 0 ? 'disabled' : ''}>Completa</button>
+        <button type="button" class="m-btn m-btn-danger m-btn-auto" id="tasks-bulk-del" ${count === 0 ? 'disabled' : ''}>Elimina (${count})</button>
+      </div>` : '';
   }
 
   const host = container.querySelector('#tasks-list');
@@ -71,9 +87,13 @@ export function render(container, ctx) {
       title: 'To-do',
       subtitle: `${openCount} ${openCount === 1 ? 'aperto' : 'aperti'}`,
       initial: ctx.initial,
-      right: `<button type="button" class="m-icon-btn" id="tasks-add" aria-label="Nuovo to-do">${mi('plus', 20)}</button>`,
+      right: `
+        <button type="button" class="m-link" id="tasks-select-toggle">${state.selectMode ? 'Fine' : 'Seleziona'}</button>
+        <button type="button" class="m-icon-btn" id="tasks-add" aria-label="Nuovo to-do">${mi('plus', 20)}</button>`,
     })}
     <div class="m-page">
+      <div id="tasks-bulk-bar" class="m-card m-card-compact m-mb-3" style="display:flex;justify-content:space-between;align-items:center;gap:8px;" ${state.selectMode ? '' : 'hidden'}></div>
+
       <label class="m-search">
         ${mi('search', 18)}
         <input type="search" id="tasks-q" placeholder="Cerca nei to-do…" value="${esc(state.query)}" aria-label="Cerca nei to-do" />
@@ -90,6 +110,44 @@ export function render(container, ctx) {
 
   const onChange = () => paintList(container);
   paintList(container);
+
+  container.querySelector('#tasks-select-toggle').addEventListener('click', () => {
+    state.selectMode = !state.selectMode;
+    if (!state.selectMode) state.selected.clear();
+    ctx.refresh();
+  });
+
+  container.querySelector('#tasks-bulk-bar').addEventListener('click', (e) => {
+    if (e.target.closest('#tasks-bulk-done')) {
+      const ids = [...state.selected];
+      if (!ids.length) return;
+      const nowIso = new Date().toISOString();
+      store.runBatch(() => {
+        for (const id of ids) store.update('todos', id, { is_completed: true, completed_at: nowIso });
+      });
+      state.selected.clear();
+      state.selectMode = false;
+      showToast(`${ids.length} to-do completati.`, 'success', 2500);
+      ctx.refresh();
+      return;
+    }
+    if (e.target.closest('#tasks-bulk-del')) {
+      const ids = [...state.selected];
+      if (!ids.length) return;
+      store.runBatch(() => {
+        for (const id of ids) store.moveToTrash('todos', id);
+      });
+      state.selected.clear();
+      state.selectMode = false;
+      showToastWithAction(`${ids.length} to-do spostati nel cestino.`, 'Annulla', () => {
+        store.runBatch(() => {
+          for (const id of ids) store.restoreFromTrash('todos', id);
+        });
+        ctx.refresh();
+      }, { durationMs: 6000 });
+      ctx.refresh();
+    }
+  });
 
   container.querySelector('#tasks-q').addEventListener('input', (e) => {
     state.query = e.target.value;
@@ -111,6 +169,14 @@ export function render(container, ctx) {
   });
 
   container.querySelector('#tasks-list').addEventListener('click', (e) => {
+    const pk = e.target.closest('[data-pick]');
+    if (pk) {
+      const id = pk.dataset.pick;
+      if (state.selected.has(id)) state.selected.delete(id);
+      else state.selected.add(id);
+      paintList(container);
+      return;
+    }
     const tg = e.target.closest('[data-toggle]');
     if (tg) {
       toggleTodo(tg.dataset.toggle, onChange);

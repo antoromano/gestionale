@@ -161,10 +161,6 @@ export function renderBody(container, router) {
           ${icon('plus', 13)}
           <span>Registra Oggi</span>
         </button>
-        <button type="button" id="body-brain-analyze-btn" class="btn btn-sm btn-ai">
-          ${icon('sparkles', 14)}
-          <span>Analizza con Second Brain</span>
-        </button>
         <button type="button" id="body-manage-cols-btn" class="btn btn-sm btn-secondary">
           ${icon('sliders', 14)}
           <span>Colonne & Varianti</span>
@@ -762,7 +758,7 @@ export function openDailyBioModal(dateStr, parentContainer, router) {
         <div class="modal-header">
           <div>
             <div class="modal-title">Biometria, Sonno & Nutrizione — ${formatShortItalianDate(dateStr)}</div>
-            <div class="modal-subtitle">Sincronizzato automaticamente con i Fatti Atomici del Second Brain</div>
+            <div class="modal-subtitle">Salvato e sincronizzato nel cloud</div>
           </div>
           <button type="button" class="btn btn-sm btn-secondary btn-icon" id="close-bio-modal-btn" aria-label="Chiudi">${icon('close', 14)}</button>
         </div>

@@ -75,7 +75,7 @@ export function formatClientMemory(client) {
   const name = clientDisplayName(client);
   if (!name) return null;
 
-  const lines = [`Cliente: ${name} (${client.type === 'person' ? 'Privato / Professionista' : 'Azienda'})`];
+  const lines = [`Cliente: ${name} (${(client.type === 'person' || client.type === 'individual') ? 'Privato / Professionista' : 'Azienda'})`];
   const fullName = `${client.first_name || ''} ${client.last_name || ''}`.trim();
   if (client.company_name && fullName) lines.push(`Referente: ${fullName}`);
   if (client.contact_person) lines.push(`Contatto operativo: ${client.contact_person}`);

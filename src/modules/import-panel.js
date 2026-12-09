@@ -10,13 +10,15 @@ import {
   buildWizardPlan,
   suggestWizardMapping,
   commitImportPlan,
+  rollbackImportBatch,
   describeImportResult,
   estimateDuplicates,
   IMPORT_TEMPLATES,
   WIZARD_FIELDS,
 } from '../utils/csv-importer.js';
+import { TRADING_STATUS_LABELS } from '../services/finances.js';
 import { formatCurrency, formatDate, escapeHtml } from '../utils/formatters.js';
-import { showToast } from '../utils/toast.js';
+import { showToast, showToastWithAction } from '../utils/toast.js';
 import { icon } from '../utils/icons.js';
 
 const FIELD_LABELS = {
@@ -51,15 +53,16 @@ function previewRecordsTable(plan) {
   if (plan.target === 'trading_items') {
     return `
       <table class="data-table">
-        <thead><tr><th>Oggetto</th><th>Piattaforma</th><th class="col-right">Acquisto</th><th class="col-right">Vendita</th><th class="col-right">Netto</th><th class="col-right">ROI</th></tr></thead>
+        <thead><tr><th>Oggetto</th><th>Acquisto</th><th>Vendita</th><th>Stato</th><th class="col-right">Costo</th><th class="col-right">Ricavo</th><th class="col-right">Netto</th></tr></thead>
         <tbody>${rows.map(r => `
           <tr>
             <td>${escapeHtml(r.title)}</td>
-            <td>${escapeHtml(r.platform)}</td>
+            <td class="mono">${r.purchase_date ? formatDate(r.purchase_date) : '—'}</td>
+            <td class="mono">${r.sale_date ? formatDate(r.sale_date) : '—'}</td>
+            <td><span class="badge badge-gray">${escapeHtml(TRADING_STATUS_LABELS[r.status] || r.status)}</span></td>
             <td class="col-right mono">${formatCurrency(r.purchase_price)}</td>
             <td class="col-right mono">${r.sale_price != null ? formatCurrency(r.sale_price) : '—'}</td>
             <td class="col-right mono">${r.net_profit != null ? formatCurrency(r.net_profit) : '—'}</td>
-            <td class="col-right mono">${r.roi_percent != null ? `${r.roi_percent}%` : '—'}</td>
           </tr>`).join('')}</tbody>
       </table>`;
   }
@@ -124,6 +127,7 @@ export function mountImportPanel(host, { onImported = null } = {}) {
     wizardOptions: { destination: 'auto', positiveAs: 'income' },
     positiveAs: 'income',
     lastResult: null,
+    lastBatch: null,
   };
 
   function render() {
@@ -141,8 +145,11 @@ export function mountImportPanel(host, { onImported = null } = {}) {
           <span class="badge badge-green">100% locale • zero token IA</span>
         </div>
         ${state.lastResult ? `
-          <div class="notice ok font-semibold">
-            ${escapeHtml(state.lastResult)}
+          <div class="notice ok row-between">
+            <span class="font-semibold">${escapeHtml(state.lastResult)}</span>
+            ${state.lastBatch?.batchId && state.lastBatch?.count > 0 ? `
+              <button type="button" class="btn btn-sm btn-secondary" id="import-rollback-btn">Annulla importazione (${state.lastBatch.count})</button>
+            ` : ''}
           </div>` : ''}
         <label class="dropzone" id="import-dropzone" for="import-file-input" tabindex="0">
           ${icon('upload', 26)}
@@ -299,8 +306,29 @@ export function mountImportPanel(host, { onImported = null } = {}) {
   function finishImport() {
     const result = commitImportPlan(state.plan, store);
     const message = describeImportResult(result);
-    showToast(message, 'success');
-    state = { ...state, stage: 'idle', file: null, table: null, detection: null, plan: null, lastResult: message };
+    const canRollback = Boolean(result.batchId && result.imported > 0 && (result.target === 'finance_transactions' || result.target === 'trading_items'));
+    if (canRollback) {
+      showToastWithAction(message, 'Annulla import', () => {
+        const rb = rollbackImportBatch(result.batchId, result.target, store);
+        if (rb.rolledBack > 0) {
+          showToast(`Annullata importazione: ${rb.rolledBack} record spostati nel cestino.`, 'info', 4000);
+          if (onImported) onImported(rb);
+          else render();
+        }
+      }, { durationMs: 10000 });
+    } else {
+      showToast(message, 'success');
+    }
+    state = {
+      ...state,
+      stage: 'idle',
+      file: null,
+      table: null,
+      detection: null,
+      plan: null,
+      lastResult: message,
+      lastBatch: canRollback ? { batchId: result.batchId, target: result.target, count: result.imported } : null,
+    };
     if (onImported) onImported(result);
     else render();
   }
@@ -326,6 +354,16 @@ export function mountImportPanel(host, { onImported = null } = {}) {
         }
       });
     }
+
+    host.querySelector('#import-rollback-btn')?.addEventListener('click', () => {
+      if (!state.lastBatch?.batchId) return;
+      const rb = rollbackImportBatch(state.lastBatch.batchId, state.lastBatch.target, store);
+      state.lastBatch = null;
+      state.lastResult = `Importazione annullata (${rb.rolledBack} record spostati nel cestino).`;
+      showToast(state.lastResult, 'info', 4000);
+      if (onImported) onImported(rb);
+      else render();
+    });
 
     host.querySelector('#import-cancel-btn')?.addEventListener('click', () => {
       state = { ...state, stage: 'idle', file: null, table: null, plan: null };

@@ -345,7 +345,7 @@ export function normalizeTradingItem(raw = {}) {
     extra_costs: round2(raw.extra_costs),
     platform_fees: round2(raw.platform_fees),
     sale_price: hasSale ? round2(raw.sale_price) : null,
-    sale_date: hasSale ? String(raw.sale_date || localTodayIso()).slice(0, 10) : raw.sale_date ? String(raw.sale_date).slice(0, 10) : null,
+    sale_date: raw.sale_date ? String(raw.sale_date).slice(0, 10) : null,
     status,
     notes: raw.notes || '',
     hours_spent: raw.hours_spent === '' || raw.hours_spent == null ? null : toNumber(raw.hours_spent, null),

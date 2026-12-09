@@ -3,7 +3,7 @@
 
 import { store } from './services/store.js';
 import { renderDashboard } from './modules/dashboard.js';
-import { renderBrain } from './modules/brain.js';
+import { renderNotesInbox } from './modules/notes-inbox.js';
 import { renderBody } from './modules/body.js';
 import { renderCollections } from './modules/collections.js';
 import { renderTodos } from './modules/todos.js';
@@ -30,9 +30,10 @@ window._appModules = {
   quotes: { openQuoteEditorModal },
 };
 
-// Alias di rotte legacy: il vecchio modulo Spese vive ora in Finanze & Spese
+// Alias di rotte legacy: il vecchio modulo Spese vive ora in Finanze & Spese, Second Brain in Note & Inbox
 const ROUTE_ALIASES = {
   expenses: 'finances',
+  brain: 'notes',
 };
 
 export class Router {
@@ -47,7 +48,7 @@ export class Router {
 
     this.routes = {
       dashboard: { title: 'Oggi', render: renderDashboard },
-      brain: { title: 'Second Brain', render: renderBrain },
+      notes: { title: 'Note & Inbox', render: renderNotesInbox },
       body: { title: 'Corpo', render: renderBody },
       collections: { title: 'Raccolte', render: renderCollections },
       todos: { title: 'Cose da fare', render: renderTodos },
@@ -195,7 +196,7 @@ export class Router {
 
     setBadge('nav-todos-badge', store.getAll('todos').filter(t => !t.is_completed).length);
     setBadge('nav-trash-badge', store.getAllTrash().length);
-    setBadge('nav-brain-badge', store.getActiveFacts().length);
+    setBadge('nav-notes-badge', store.getQueuedNotes().length);
   }
 }
 

@@ -54,6 +54,44 @@ function sanitizeValue(spec, value) {
   return value;
 }
 
+const VALID_ENUMS = {
+  clients: {
+    type: { allowed: ['person', 'company'], aliases: { individual: 'person', privato: 'person', persona: 'person', azienda: 'company' }, fallback: 'company' },
+  },
+  todos: {
+    compensation_mode: { allowed: ['autonomous', 'included_in_quote', 'extra', 'none'], aliases: {}, fallback: 'none' },
+    priority: { allowed: ['bassa', 'media', 'alta', 'urgente'], aliases: { low: 'bassa', medium: 'media', high: 'alta', urgent: 'urgente' }, fallback: 'media' },
+  },
+  finance_transactions: {
+    type: { allowed: ['income', 'expense'], aliases: { entrata: 'income', uscita: 'expense' }, fallback: 'expense' },
+  },
+  trading_items: {
+    status: { allowed: ['in_stock', 'sold', 'reserved', 'returned'], aliases: {}, fallback: 'in_stock' },
+  },
+  payments: {
+    type: { allowed: ['acconto', 'saldo', 'extra', 'rimborso', 'altro'], aliases: {}, fallback: 'altro' },
+    status: { allowed: ['previsto', 'incassato', 'annullato'], aliases: {}, fallback: 'previsto' },
+  },
+  quotes: {
+    status: { allowed: ['bozza', 'inviato', 'accettato', 'rifiutato', 'scaduto'], aliases: {}, fallback: 'bozza' },
+  },
+};
+
+function normalizeRowEnums(table, row) {
+  const rules = VALID_ENUMS[table];
+  if (!rules) return;
+  for (const [col, rule] of Object.entries(rules)) {
+    if (!(col in row) || row[col] == null) continue;
+    const raw = String(row[col]).trim().toLowerCase();
+    if (rule.allowed.includes(raw)) {
+      row[col] = raw;
+    } else if (rule.aliases[raw]) {
+      row[col] = rule.aliases[raw];
+    }
+    // Lascia invariati valori davvero sconosciuti/invalidi così il DB li rifiuta con errore visibile
+  }
+}
+
 /** Oggetto dell'app → riga del database (campi sconosciuti in `extra`, colonne generate escluse). */
 export function toRow(table, item, userId) {
   const cols = CLOUD_SCHEMA[table];
@@ -73,6 +111,7 @@ export function toRow(table, item, userId) {
     if (clean !== undefined) row[key] = clean;
   }
 
+  normalizeRowEnums(table, row);
   if ('user_id' in cols && userId) row.user_id = userId;
   if ('extra' in cols) row.extra = extra;
   if ((table === 'brain_memories' || table === 'brain_facts') && Array.isArray(row.embedding)) row.embedding = JSON.stringify(row.embedding);

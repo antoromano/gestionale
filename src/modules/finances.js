@@ -24,7 +24,7 @@ import {
 } from '../services/finances.js';
 import { formatCurrency, formatDate, formatMonthYear, escapeHtml } from '../utils/formatters.js';
 import { icon } from '../utils/icons.js';
-import { showToast } from '../utils/toast.js';
+import { showToast, showToastWithAction } from '../utils/toast.js';
 import { mountImportPanel } from './import-panel.js';
 import { getDevHourlyRate } from '../services/devils-advocate.js';
 
@@ -46,6 +46,8 @@ const state = {
   txSearch: '',
   tradeStatus: 'all',
   tradeSearch: '',
+  selectedTxIds: new Set(),
+  selectedTradeIds: new Set(),
 };
 
 const STATUS_BADGES = {
@@ -128,6 +130,13 @@ function renderOverviewTab({ content, modalHost, rerender }) {
   const categories = Array.from(new Set(allTx.map(t => t.category).filter(Boolean))).sort();
   const q = state.txSearch.trim().toLowerCase();
 
+  const currentYear = new Date().getFullYear();
+  const anomalousTx = allTx.filter(t => {
+    const y = Number(String(t.date || '').slice(0, 4));
+    return Number.isFinite(y) && (y < 2010 || y > currentYear + 1);
+  });
+  const outsideMonthCount = allTx.filter(t => t.date < summary.periodStart || t.date > summary.periodEnd).length;
+
   const rows = allTx
     .filter(t => {
       if (!state.allMonths && (t.date < summary.periodStart || t.date > summary.periodEnd)) return false;
@@ -140,6 +149,12 @@ function renderOverviewTab({ content, modalHost, rerender }) {
       return true;
     })
     .sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.created_at).localeCompare(String(a.created_at)));
+
+  const visibleTxIds = new Set(rows.map(r => r.id));
+  for (const id of [...state.selectedTxIds]) {
+    if (!visibleTxIds.has(id)) state.selectedTxIds.delete(id);
+  }
+  const allTxSelected = rows.length > 0 && rows.every(r => state.selectedTxIds.has(r.id));
 
   const filteredIncome = rows.filter(r => r.type === 'income').reduce((s, r) => s + Number(r.amount), 0);
   const filteredExpense = rows.filter(r => r.type === 'expense').reduce((s, r) => s + Number(r.amount), 0);
@@ -228,15 +243,36 @@ function renderOverviewTab({ content, modalHost, rerender }) {
       </div>
     </div>
 
+    ${anomalousTx.length > 0 && !state.allMonths ? `
+      <div class="notice warn row-between mb-3">
+        <span>
+          <strong>Attenzione:</strong> ${anomalousTx.length === 1
+            ? `trovata 1 transazione con data anomala (${formatDate(anomalousTx[0].date)} — ${escapeHtml(anomalousTx[0].description || anomalousTx[0].category)}).`
+            : `trovate ${anomalousTx.length} transazioni con data fuori intervallo (es. ${formatDate(anomalousTx[0].date)}).`}
+        </span>
+        <button type="button" class="btn btn-sm btn-secondary" id="fin-show-all-anomalous">Mostra tutti i mesi</button>
+      </div>` : ''}
+
+    ${state.selectedTxIds.size > 0 ? `
+      <div class="card card-compact row-between mb-3" style="background:var(--surface-subtle, #f5f5f7);">
+        <span class="font-semibold text-sm">${state.selectedTxIds.size} ${state.selectedTxIds.size === 1 ? 'transazione selezionata' : 'transazioni selezionate'}</span>
+        <div class="cluster-sm">
+          <button type="button" class="btn btn-sm btn-secondary" id="fin-tx-clear-sel">Deseleziona</button>
+          <button type="button" class="btn btn-sm btn-danger" id="fin-tx-bulk-trash">${icon('trash', 13)} <span>Sposta nel cestino (${state.selectedTxIds.size})</span></button>
+        </div>
+      </div>` : ''}
+
     <div class="card card-flush">
       ${rows.length === 0 ? `
         <div class="empty-state">
-          Nessuna transazione ${state.allMonths ? '' : `in ${monthLabel}`}. Registra la prima con “Nuova Transazione” o importa un estratto conto.
+          <div>Nessuna transazione ${state.allMonths ? '' : `in ${monthLabel}`}. Registra la prima con “Nuova Transazione” o importa un estratto conto.</div>
+          ${!state.allMonths && outsideMonthCount > 0 ? `<button type="button" class="btn btn-sm btn-secondary mt-3" id="fin-show-other-months">Mostra tutti i mesi (${outsideMonthCount} movimenti in altri periodi)</button>` : ''}
         </div>` : `
         <div class="data-table-wrapper">
           <table class="data-table mobile-cards-table">
             <thead>
               <tr>
+                <th style="width:36px;"><input type="checkbox" id="fin-tx-select-all" ${allTxSelected ? 'checked' : ''} aria-label="Seleziona tutte le transazioni" /></th>
                 <th>Data</th>
                 <th>Descrizione</th>
                 <th>Categoria</th>
@@ -246,9 +282,13 @@ function renderOverviewTab({ content, modalHost, rerender }) {
               </tr>
             </thead>
             <tbody>
-              ${rows.map(t => `
+              ${rows.map(t => {
+                const yr = Number(String(t.date || '').slice(0, 4));
+                const isAnomalous = Number.isFinite(yr) && (yr < 2010 || yr > currentYear + 1);
+                return `
                 <tr>
-                  <td data-label="Data" class="mono text-secondary">${formatDate(t.date)}</td>
+                  <td><input type="checkbox" class="tx-row-check" data-id="${t.id}" ${state.selectedTxIds.has(t.id) ? 'checked' : ''} aria-label="Seleziona ${escapeHtml(t.description)}" /></td>
+                  <td data-label="Data" class="mono ${isAnomalous ? 'text-danger font-semibold' : 'text-secondary'}">${formatDate(t.date)}${isAnomalous ? ' ⚠' : ''}</td>
                   <td data-label="Descrizione" class="font-semibold">
                     <div class="cluster-sm">
                       <span>${escapeHtml(t.description)}</span>
@@ -264,11 +304,12 @@ function renderOverviewTab({ content, modalHost, rerender }) {
                       <button type="button" class="btn btn-sm btn-danger btn-icon tx-trash-btn" data-id="${t.id}" aria-label="Sposta nel cestino">${icon('trash', 13)}</button>
                     </div>
                   </td>
-                </tr>`).join('')}
+                </tr>`;
+              }).join('')}
             </tbody>
             <tfoot>
               <tr>
-                <td colspan="4">Totale filtrato</td>
+                <td colspan="5">Totale filtrato</td>
                 <td class="col-right mono">
                   <span class="text-success">+${formatCurrency(filteredIncome)}</span> /
                   <span class="text-danger">-${formatCurrency(filteredExpense)}</span>
@@ -318,16 +359,54 @@ function renderOverviewTab({ content, modalHost, rerender }) {
   content.querySelector('#fin-type-filter').addEventListener('change', (e) => { state.txType = e.target.value; rerender(); });
   content.querySelector('#fin-cat-filter').addEventListener('change', (e) => { state.txCategory = e.target.value; rerender(); });
   content.querySelector('#fin-all-months').addEventListener('change', (e) => { state.allMonths = e.target.checked; rerender(); });
+  content.querySelector('#fin-show-all-anomalous')?.addEventListener('click', () => { state.allMonths = true; rerender(); });
+  content.querySelector('#fin-show-other-months')?.addEventListener('click', () => { state.allMonths = true; rerender(); });
+
+  content.querySelector('#fin-tx-select-all')?.addEventListener('change', (e) => {
+    if (e.target.checked) rows.forEach(r => state.selectedTxIds.add(r.id));
+    else state.selectedTxIds.clear();
+    rerender();
+  });
+  content.querySelectorAll('.tx-row-check').forEach(chk => {
+    chk.addEventListener('change', () => {
+      if (chk.checked) state.selectedTxIds.add(chk.dataset.id);
+      else state.selectedTxIds.delete(chk.dataset.id);
+      rerender();
+    });
+  });
+  content.querySelector('#fin-tx-clear-sel')?.addEventListener('click', () => {
+    state.selectedTxIds.clear();
+    rerender();
+  });
+  content.querySelector('#fin-tx-bulk-trash')?.addEventListener('click', () => {
+    const ids = [...state.selectedTxIds];
+    if (!ids.length) return;
+    store.runBatch(() => {
+      for (const id of ids) store.moveToTrash('finance_transactions', id);
+    });
+    state.selectedTxIds.clear();
+    showToastWithAction(`${ids.length} ${ids.length === 1 ? 'transazione spostata' : 'transazioni spostate'} nel cestino.`, 'Annulla', () => {
+      store.runBatch(() => {
+        for (const id of ids) store.restoreFromTrash('finance_transactions', id);
+      });
+      rerender();
+    }, { durationMs: 6000 });
+    rerender();
+  });
 
   content.querySelector('#fin-new-tx-btn').addEventListener('click', () => openTransactionModal({ modalHost, rerender }));
   content.querySelectorAll('.tx-edit-btn').forEach(btn => btn.addEventListener('click', () => {
     openTransactionModal({ tx: store.getById('finance_transactions', btn.dataset.id), modalHost, rerender });
   }));
   content.querySelectorAll('.tx-trash-btn').forEach(btn => btn.addEventListener('click', () => {
-    if (confirm('Spostare questa transazione nel cestino?')) {
-      store.moveToTrash('finance_transactions', btn.dataset.id);
+    const id = btn.dataset.id;
+    store.moveToTrash('finance_transactions', id);
+    state.selectedTxIds.delete(id);
+    showToastWithAction('Transazione spostata nel cestino.', 'Annulla', () => {
+      store.restoreFromTrash('finance_transactions', id);
       rerender();
-    }
+    }, { durationMs: 5000 });
+    rerender();
   }));
 }
 
@@ -344,6 +423,12 @@ function renderTradingTab({ content, modalHost, rerender }) {
     .filter(i => (state.tradeStatus === 'all' || i.status === state.tradeStatus)
       && (!q || `${i.title} ${i.platform} ${i.notes || ''}`.toLowerCase().includes(q)))
     .sort((a, b) => String(b.purchase_date).localeCompare(String(a.purchase_date)));
+
+  const visibleTradeIds = new Set(rows.map(r => r.id));
+  for (const id of [...state.selectedTradeIds]) {
+    if (!visibleTradeIds.has(id)) state.selectedTradeIds.delete(id);
+  }
+  const allTradeSelected = rows.length > 0 && rows.every(r => state.selectedTradeIds.has(r.id));
 
   content.innerHTML = `
     <div class="kpi-grid fin-kpis">
@@ -377,6 +462,17 @@ function renderTradingTab({ content, modalHost, rerender }) {
       </div>
     </div>
 
+    ${state.selectedTradeIds.size > 0 ? `
+      <div class="card card-compact row-between mb-3" style="background:var(--surface-subtle, #f5f5f7);">
+        <span class="font-semibold text-sm">${state.selectedTradeIds.size} ${state.selectedTradeIds.size === 1 ? 'articolo selezionato' : 'articoli selezionati'}</span>
+        <div class="cluster-sm flex-wrap">
+          <button type="button" class="btn btn-sm btn-secondary" id="trade-bulk-instock">Segna In Vendita</button>
+          <button type="button" class="btn btn-sm btn-secondary" id="trade-bulk-sold">Segna Venduti</button>
+          <button type="button" class="btn btn-sm btn-secondary" id="trade-clear-sel">Deseleziona</button>
+          <button type="button" class="btn btn-sm btn-danger" id="trade-bulk-trash">${icon('trash', 13)} <span>Sposta nel cestino (${state.selectedTradeIds.size})</span></button>
+        </div>
+      </div>` : ''}
+
     <div class="card card-flush">
       ${rows.length === 0 ? `
         <div class="empty-state">
@@ -386,6 +482,7 @@ function renderTradingTab({ content, modalHost, rerender }) {
           <table class="data-table mobile-cards-table">
             <thead>
               <tr>
+                <th style="width:36px;"><input type="checkbox" id="trade-select-all" ${allTradeSelected ? 'checked' : ''} aria-label="Seleziona tutti gli articoli" /></th>
                 <th>Oggetto</th>
                 <th>Piattaforma</th>
                 <th class="col-right">Costo</th>
@@ -402,9 +499,12 @@ function renderTradingTab({ content, modalHost, rerender }) {
                 const sold = m.net_profit !== null;
                 return `
                   <tr>
+                    <td><input type="checkbox" class="trade-row-check" data-id="${i.id}" ${state.selectedTradeIds.has(i.id) ? 'checked' : ''} aria-label="Seleziona ${escapeHtml(i.title)}" /></td>
                     <td data-label="Oggetto">
                       <div class="font-semibold">${escapeHtml(i.title)}</div>
-                      <div class="text-xs text-tertiary">Acquistato ${formatDate(i.purchase_date)}</div>
+                      <div class="text-xs text-tertiary">
+                        Acquistato ${formatDate(i.purchase_date)}${i.sale_date ? ` · Venduto ${formatDate(i.sale_date)}` : ''}
+                      </div>
                     </td>
                     <td data-label="Piattaforma">${escapeHtml(i.platform)}</td>
                     <td data-label="Costo" class="col-right mono">
@@ -448,6 +548,57 @@ function renderTradingTab({ content, modalHost, rerender }) {
     }
   });
   content.querySelector('#trade-status-filter').addEventListener('change', (e) => { state.tradeStatus = e.target.value; rerender(); });
+  content.querySelector('#trade-select-all')?.addEventListener('change', (e) => {
+    if (e.target.checked) rows.forEach(r => state.selectedTradeIds.add(r.id));
+    else state.selectedTradeIds.clear();
+    rerender();
+  });
+  content.querySelectorAll('.trade-row-check').forEach(chk => {
+    chk.addEventListener('change', () => {
+      if (chk.checked) state.selectedTradeIds.add(chk.dataset.id);
+      else state.selectedTradeIds.delete(chk.dataset.id);
+      rerender();
+    });
+  });
+  content.querySelector('#trade-clear-sel')?.addEventListener('click', () => {
+    state.selectedTradeIds.clear();
+    rerender();
+  });
+  content.querySelector('#trade-bulk-instock')?.addEventListener('click', () => {
+    const ids = [...state.selectedTradeIds];
+    if (!ids.length) return;
+    store.runBatch(() => {
+      for (const id of ids) store.update('trading_items', id, { status: 'in_stock' });
+    });
+    state.selectedTradeIds.clear();
+    showToast(`${ids.length} articoli segnati In Vendita.`, 'success', 2500);
+    rerender();
+  });
+  content.querySelector('#trade-bulk-sold')?.addEventListener('click', () => {
+    const ids = [...state.selectedTradeIds];
+    if (!ids.length) return;
+    store.runBatch(() => {
+      for (const id of ids) store.update('trading_items', id, { status: 'sold' });
+    });
+    state.selectedTradeIds.clear();
+    showToast(`${ids.length} articoli segnati Venduti.`, 'success', 2500);
+    rerender();
+  });
+  content.querySelector('#trade-bulk-trash')?.addEventListener('click', () => {
+    const ids = [...state.selectedTradeIds];
+    if (!ids.length) return;
+    store.runBatch(() => {
+      for (const id of ids) store.moveToTrash('trading_items', id);
+    });
+    state.selectedTradeIds.clear();
+    showToastWithAction(`${ids.length} ${ids.length === 1 ? 'articolo spostato' : 'articoli spostati'} nel cestino.`, 'Annulla', () => {
+      store.runBatch(() => {
+        for (const id of ids) store.restoreFromTrash('trading_items', id);
+      });
+      rerender();
+    }, { durationMs: 6000 });
+    rerender();
+  });
   content.querySelector('#trade-new-btn').addEventListener('click', () => openTradingModal({ modalHost, rerender }));
   content.querySelectorAll('.trade-edit-btn').forEach(b => b.addEventListener('click', () => {
     openTradingModal({ item: store.getById('trading_items', b.dataset.id), modalHost, rerender });
@@ -456,10 +607,14 @@ function renderTradingTab({ content, modalHost, rerender }) {
     openTradingModal({ item: store.getById('trading_items', b.dataset.id), markSold: true, modalHost, rerender });
   }));
   content.querySelectorAll('.trade-trash-btn').forEach(b => b.addEventListener('click', () => {
-    if (confirm('Spostare questo articolo nel cestino?')) {
-      store.moveToTrash('trading_items', b.dataset.id);
+    const id = b.dataset.id;
+    store.moveToTrash('trading_items', id);
+    state.selectedTradeIds.delete(id);
+    showToastWithAction('Articolo spostato nel cestino.', 'Annulla', () => {
+      store.restoreFromTrash('trading_items', id);
       rerender();
-    }
+    }, { durationMs: 5000 });
+    rerender();
   }));
 }
 

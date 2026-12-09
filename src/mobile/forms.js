@@ -261,36 +261,21 @@ export function openAppointmentSheet(appt = null, { onChange, defaults = {} } = 
 const DOMAIN_OPTIONS = Object.entries(BRAIN_DOMAINS).map(([value, m]) => ({ value, label: m.label }));
 
 export function openNoteSheet({ onChange } = {}) {
-  const sheet = formSheet({
-    title: 'Nuova nota Second Brain',
+  return formSheet({
+    title: 'Nuova nota',
     fields: [
-      { id: 'text', label: 'Contenuto della nota', type: 'textarea', rows: 5, required: true, placeholder: 'es. TechCorp usa Next.js e Supabase, rinnovo canone a gennaio.' },
-      { id: 'title', label: 'Titolo (facoltativo)', value: '' },
-      { id: 'domain', label: 'Ambito', type: 'select', value: 'personal', options: DOMAIN_OPTIONS },
-      { id: 'extract', label: 'Estrai fatti stabili con IA', type: 'checkbox', value: true, hint: 'Potrai verificare i fatti estratti prima del salvataggio.' },
+      { id: 'title', label: 'Titolo (facoltativo)', value: '', placeholder: 'es. Idea progetto, appunto chiamata…' },
+      { id: 'text', label: 'Contenuto della nota', type: 'textarea', rows: 5, required: true, placeholder: 'Scrivi liberamente: salvata subito in cloud.' },
+      { id: 'domain', label: 'Categoria', type: 'select', value: 'personal', options: DOMAIN_OPTIONS },
     ],
-    extraHtml: '<button type="button" class="m-link m-link-block" data-open-fact>Oppure registra un fatto diretto (es. tariffa = 60 €/h) ›</button>',
     submitLabel: 'Salva nota',
-    onSubmit: async (v, close) => {
+    onSubmit: async (v) => {
       const args = { text: v.text.trim(), title: v.title.trim(), domain: v.domain, sourceType: 'manual', tags: [] };
-      if (!v.extract) {
-        await commitKnowledge(args, { engine: 'manual', summary: '', tags: [], facts: [], nodes: [], edges: [] });
-        showToast('Nota salvata.', 'success', 2500);
-        onChange?.();
-        return;
-      }
-      const proposal = await proposeKnowledge(args);
-      close();
-      setTimeout(() => openFactsPreview(args, proposal, onChange), 0);
-      return 'keep';
+      await commitKnowledge(args, { engine: 'manual', summary: '', tags: [], facts: [], nodes: [], edges: [] });
+      showToast('Nota salvata.', 'success', 2500);
+      onChange?.();
     },
   });
-
-  sheet.el.querySelector('[data-open-fact]')?.addEventListener('click', () => {
-    sheet.close();
-    setTimeout(() => openFactSheet({ onChange }), 210);
-  });
-  return sheet;
 }
 
 function openFactsPreview(args, proposal, onChange) {
@@ -802,7 +787,7 @@ export function openClientQuickSheet(client = null, { onChange } = {}) {
   return formSheet({
     title: isEdit ? 'Modifica cliente' : 'Nuovo cliente',
     fields: [
-      { id: 'type', label: 'Tipologia', type: 'choice', value: client?.type || 'company', options: [{ value: 'company', label: 'Azienda' }, { value: 'individual', label: 'Privato' }] },
+      { id: 'type', label: 'Tipologia', type: 'choice', value: (client?.type === 'person' || client?.type === 'individual') ? 'person' : 'company', options: [{ value: 'company', label: 'Azienda' }, { value: 'person', label: 'Privato' }] },
       { id: 'company_name', label: 'Azienda / Nome Studio', value: client?.company_name || '', placeholder: 'es. TechCorp S.r.l.' },
       { id: 'first_name', label: 'Nome referente', value: client?.first_name || '', half: true },
       { id: 'last_name', label: 'Cognome', value: client?.last_name || '', half: true },
@@ -816,8 +801,9 @@ export function openClientQuickSheet(client = null, { onChange } = {}) {
       if (!v.company_name.trim() && !v.first_name.trim() && !v.last_name.trim()) {
         throw new Error('Inserisci il nome dell\'azienda o del referente.');
       }
+      const normalizedType = (v.type === 'person' || v.type === 'individual') ? 'person' : 'company';
       const payload = {
-        type: v.type || 'company',
+        type: normalizedType,
         company_name: v.company_name.trim(),
         contact_person: `${v.first_name.trim()} ${v.last_name.trim()}`.trim(),
         first_name: v.first_name.trim(),

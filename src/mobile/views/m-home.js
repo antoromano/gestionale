@@ -4,7 +4,6 @@
 // al volo con toast Annulla 5s, Prossimi eventi e scorciatoie alle sottoviste.
 
 import { store } from '../../services/store.js';
-import { getPendingWaitingCount } from '../../services/waiting.js';
 import { calculateColumnRecoveryStatus } from '../../utils/body-parser.js';
 import {
   header, mi, esc, todayIso, dayOf, timeOf, relativeDay, longDate, greeting, eur, num,
@@ -116,8 +115,8 @@ export function render(container, ctx) {
   const fin = store.getFinancialSummary(m, y);
   const events = upcomingAppointments(3, today);
   const queuedCount = store.getQueuedNotes().length;
+  const notesCount = store.getAll('brain_memories').filter(x => !x.document_id).length;
   const collectionsCount = store.getAll('brain_collections').length;
-  const waitingCount = getPendingWaitingCount();
   const pct = total > 0 ? Math.round((doneToday.length / total) * 100) : 0;
   const shownTodos = open.length
     ? open.slice(0, 5)
@@ -136,10 +135,10 @@ export function render(container, ctx) {
       initial: ctx.initial,
     })}
     <div class="m-page">
-      <button type="button" class="m-insight" data-m-tab="ai">
-        <span class="m-icon-badge m-insight-icon">${mi('ai', 20)}</span>
+      <button type="button" class="m-insight" data-m-tab="tasks">
+        <span class="m-icon-badge m-insight-icon">${mi('tasks', 20)}</span>
         <span class="m-insight-body">
-          <span class="m-insight-title">AI Insight · Oggi</span>
+          <span class="m-insight-title">Riepilogo di oggi</span>
           <p>${esc(dayInsight(today))}</p>
         </span>
       </button>
@@ -220,18 +219,18 @@ export function render(container, ctx) {
           <button type="button" class="m-row" data-m-nav="collections">
             <span class="m-icon-badge">${mi('folder', 19)}</span>
             <span class="m-row-main">
-              <span class="m-row-title">Raccolte & Waiting</span>
-              <span class="m-row-sub">${collectionsCount} ${collectionsCount === 1 ? 'raccolta' : 'raccolte'}${waitingCount > 0 ? ` · ${waitingCount} in attesa` : ' · lookup rapido 1-tap'}</span>
+              <span class="m-row-title">Raccolte</span>
+              <span class="m-row-sub">${collectionsCount} ${collectionsCount === 1 ? 'raccolta' : 'raccolte'} · lookup rapido 1-tap</span>
             </span>
-            <span class="m-row-end">${waitingCount > 0 ? `<span class="m-tag amber">${waitingCount}</span>` : ''}${mi('chevron', 18)}</span>
+            <span class="m-row-end">${mi('chevron', 18)}</span>
           </button>
           <button type="button" class="m-row" data-m-nav="notes">
             <span class="m-icon-badge purple">${mi('note', 19)}</span>
             <span class="m-row-main">
-              <span class="m-row-title">Note e Second Brain</span>
-              <span class="m-row-sub">${store.getAll('brain_memories').filter(x => !x.document_id).length} note · ${store.getActiveFacts().length} fatti attivi</span>
+              <span class="m-row-title">Note & Inbox</span>
+              <span class="m-row-sub">${queuedCount} in inbox · ${notesCount} note salvate</span>
             </span>
-            <span class="m-row-end">${mi('chevron', 18)}</span>
+            <span class="m-row-end">${queuedCount > 0 ? `<span class="m-tag amber">${queuedCount}</span>` : ''}${mi('chevron', 18)}</span>
           </button>
           <button type="button" class="m-row" data-m-nav="clients">
             <span class="m-icon-badge amber">${mi('briefcase', 19)}</span>
@@ -241,15 +240,6 @@ export function render(container, ctx) {
             </span>
             <span class="m-row-end">${mi('chevron', 18)}</span>
           </button>
-          ${queuedCount > 0 ? `
-            <button type="button" class="m-row" data-m-nav="ai" data-m-params='{"tab":"coach"}'>
-              <span class="m-icon-badge">${mi('inbox', 19)}</span>
-              <span class="m-row-main">
-                <span class="m-row-title">Coda appunti da elaborare</span>
-                <span class="m-row-sub">${queuedCount} ${queuedCount === 1 ? 'appunto pronto' : 'appunti pronti'} per l'estrazione batch</span>
-              </span>
-              <span class="m-row-end"><span class="m-tag amber">${queuedCount}</span>${mi('chevron', 18)}</span>
-            </button>` : ''}
         </div>
       </section>
     </div>`;

@@ -13,6 +13,7 @@ import {
   parseDateValue,
   analyzeRows,
   buildImportPlan,
+  buildWizardPlan,
   commitImportPlan,
   rollbackImportBatch,
 } from '../src/utils/csv-importer.js';
@@ -108,5 +109,42 @@ describe('Step 1 — Sync difensivo, Compravendita CSV & Rollback', () => {
     expect(rb.rolledBack).toBe(3);
     expect(store.getAll('trading_items')).toHaveLength(0);
     expect(store.getAllTrash().filter(t => t.collection === 'trading_items')).toHaveLength(3);
+  });
+
+  it('sincronizza Progetti e collegamento todos.project_id senza errori su Supabase', async () => {
+    const { data } = await fake.browser().auth.signUp({ email: 'proj@example.com', password: 'secret' });
+    await cloud.start(fake.browser(), data.user.id);
+
+    const proj = store.create('projects', { name: 'Niolab studio', status: 'active', category: 'personale' });
+    const todo = store.create('todos', { title: 'Pubblica video', project_id: proj.id, priority: 'alta' });
+    await cloud.flush();
+
+    expect(cloud.getStatus().failedRows).toBe(0);
+    expect(fake.tables.projects.find(r => r.id === proj.id)?.name).toBe('Niolab studio');
+    expect(fake.tables.todos.find(r => r.id === todo.id)?.project_id).toBe(proj.id);
+  });
+
+  it('CSV adattivo preserva colonne extra non mappate e supporta colonne Compravendita estese nel wizard', () => {
+    const csv = [
+      'Nome;Costo;Ricavo;VendutoIl;Canale;Colore',
+      'Borsa Vintage;30;75;14/04/2025;Vinted;Marrone',
+    ].join('\n');
+    const { table } = analyzeRows(parseCsv(csv));
+    const plan = buildWizardPlan(table, {
+      description: 0,
+      amount: 1,
+      sale_price: 2,
+      sale_date: 3,
+      platform: 4,
+      date: null,
+      type: null,
+    }, { destination: 'trading' });
+
+    expect(plan.errors).toHaveLength(0);
+    expect(plan.records).toHaveLength(1);
+    expect(plan.records[0].sale_price).toBe(75);
+    expect(plan.records[0].sale_date).toBe('2025-04-14');
+    expect(plan.records[0].platform).toBe('Vinted');
+    expect(plan.records[0].extra_columns).toEqual({ Colore: 'Marrone' });
   });
 });

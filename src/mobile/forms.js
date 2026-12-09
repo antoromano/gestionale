@@ -49,6 +49,11 @@ const clientOptions = () => [
   ...store.getAll('clients').map(c => ({ value: c.id, label: clientName(c) })),
 ];
 
+const projectOptions = () => [
+  { value: '', label: 'Nessun progetto' },
+  ...store.getAll('projects').map(p => ({ value: p.id, label: p.name })),
+];
+
 /** Sposta nel cestino con toast "Annulla" da 5 secondi. */
 export function trashWithUndo(collection, id, label, onChange) {
   if (!store.moveToTrash(collection, id)) return;
@@ -76,6 +81,7 @@ export function openTodoSheet(todo = null, { onChange, defaults = {} } = {}) {
       { id: 'time', label: 'Ora (opz.)', type: 'time', value: time && time !== '00:00' ? time : '', half: true },
       { id: 'priority', label: 'Priorità', type: 'choice', value: t.priority || 'media', options: PRIORITY_OPTIONS },
       { id: 'client_id', label: 'Cliente', type: 'select', value: t.client_id || '', options: clientOptions() },
+      { id: 'project_id', label: 'Progetto', type: 'select', value: t.project_id || defaults.project_id || '', options: projectOptions() },
       { id: 'notes', label: 'Note', type: 'textarea', rows: 3, value: t.notes || '' },
     ],
     submitLabel: isEdit ? 'Salva' : 'Aggiungi',
@@ -89,6 +95,7 @@ export function openTodoSheet(todo = null, { onChange, defaults = {} } = {}) {
         due_date: v.date ? `${v.date}T${v.time || '00:00'}` : null,
         priority: v.priority || 'media',
         client_id: v.client_id || null,
+        project_id: v.project_id || null,
         notes: v.notes.trim(),
       };
       if (isEdit) store.update('todos', todo.id, payload);
@@ -982,4 +989,53 @@ export async function runAiCapture(text, { onChange, imageBase64 = null, imageMi
     }
     return false;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Progetti
+// ---------------------------------------------------------------------------
+
+export function openProjectSheet(project = null, { onChange } = {}) {
+  const isEdit = Boolean(project?.id);
+  const p = project || {};
+  return formSheet({
+    title: isEdit ? 'Modifica Progetto' : 'Nuovo Progetto',
+    fields: [
+      { id: 'name', label: 'Nome progetto', value: p.name || '', required: true, placeholder: 'es. Niolab YouTube, Niobase...' },
+      {
+        id: 'status',
+        label: 'Stato',
+        type: 'select',
+        value: p.status || 'active',
+        options: [
+          { value: 'idea', label: 'Idea' },
+          { value: 'active', label: 'Attivo' },
+          { value: 'paused', label: 'In pausa' },
+          { value: 'completed', label: 'Completato' },
+          { value: 'archived', label: 'Archiviato' },
+        ],
+      },
+      { id: 'category', label: 'Categoria', value: p.category || 'personale', placeholder: 'es. prodotto, contenuti, studio' },
+      { id: 'description', label: 'Obiettivo / Descrizione', value: p.description || '', placeholder: 'Cosa stai costruendo?' },
+      { id: 'notes', label: 'Note', type: 'textarea', rows: 3, value: p.notes || '' },
+    ],
+    submitLabel: isEdit ? 'Salva' : 'Crea progetto',
+    danger: isEdit ? {
+      label: 'Elimina',
+      onClick: (close) => { close(); trashWithUndo('projects', project.id, 'Progetto', onChange); },
+    } : null,
+    onSubmit: (v) => {
+      const payload = {
+        name: v.name.trim(),
+        status: v.status || 'active',
+        category: v.category?.trim() || 'personale',
+        description: v.description?.trim() || '',
+        notes: v.notes?.trim() || '',
+      };
+      if (isEdit) store.update('projects', project.id, payload);
+      else store.create('projects', { ...payload, color: '#0066CC', links: [] });
+      showToast(isEdit ? 'Progetto aggiornato.' : 'Progetto creato.', 'success', 2500);
+      onChange?.();
+    },
+  });
 }

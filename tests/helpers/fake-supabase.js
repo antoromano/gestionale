@@ -9,6 +9,7 @@ import { hashPrompt } from '../../src/services/ai-trace.js';
 
 const CHECKS = {
   clients: { type: ['person', 'company'] },
+  projects: { status: ['idea', 'active', 'paused', 'completed', 'archived'] },
   todos: { priority: ['bassa', 'media', 'alta', 'urgente'], source: ['manual', 'ai', 'integration'], compensation_mode: ['autonomous', 'included_in_quote', 'extra', 'none'] },
   quotes: { status: ['bozza', 'inviato', 'accettato', 'rifiutato', 'scaduto'] },
   payments: { status: ['previsto', 'incassato', 'annullato'], type: ['acconto', 'saldo', 'extra', 'rimborso', 'altro'] },

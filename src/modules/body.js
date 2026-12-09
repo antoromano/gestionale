@@ -3,6 +3,7 @@
 // Semaforo Frequenza 2-3 Giorni, Varianti a Parole Complete, Dettagli RPE e Integrazione Second Brain.
 
 import { showToast } from '../utils/toast.js';
+import { openBodyMealPickerModal } from './body-meal-picker.js';
 import { store } from '../services/store.js';
 import {
   parseWorkoutNotation,
@@ -160,6 +161,10 @@ export function renderBody(container, router) {
         <button type="button" id="body-log-today-btn" class="btn btn-sm btn-primary">
           ${icon('plus', 13)}
           <span>Registra Oggi</span>
+        </button>
+        <button type="button" id="body-add-meal-btn" class="btn btn-sm btn-secondary">
+          ${icon('plus', 13)}
+          <span>Aggiungi Pasto</span>
         </button>
         <button type="button" id="body-manage-cols-btn" class="btn btn-sm btn-secondary">
           ${icon('sliders', 14)}
@@ -1214,6 +1219,10 @@ function bindBodyEvents(container, router, columns) {
   container.querySelector('#body-log-today-btn')?.addEventListener('click', () => {
     const todayIso = new Date().toISOString().split('T')[0];
     openDailyBioModal(todayIso, container, router);
+  });
+
+  container.querySelector('#body-add-meal-btn')?.addEventListener('click', () => {
+    openBodyMealPickerModal({ onSaved: () => renderBody(container, router) });
   });
 
   container.querySelector('#body-brain-analyze-btn')?.addEventListener('click', () => {

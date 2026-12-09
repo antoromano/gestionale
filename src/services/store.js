@@ -93,11 +93,11 @@ const COLLECTION_ALIASES = {
 // Collezioni con elementi cestinabili (Soft Delete) mostrate nella sezione Cestino
 // Collezioni che notificano gli hook di sincronizzazione (Second Brain, coda appunti -> Supabase)
 const ENTITY_HOOK_COLLECTIONS = new Set([
-  'clients', 'quotes', 'todos', 'appointments', 'body_daily_logs', 'body_workout_entries', 'ai_note_queue',
+  'clients', 'projects', 'quotes', 'todos', 'appointments', 'body_daily_logs', 'body_workout_entries', 'ai_note_queue',
 ]);
 
 const TRASHABLE_COLLECTIONS = [
-  'clients', 'quotes', 'todos', 'appointments', 'finance_transactions', 'trading_items',
+  'clients', 'projects', 'quotes', 'todos', 'appointments', 'finance_transactions', 'trading_items',
   'services_catalog', 'payments', 'brain_memories',
 ];
 
@@ -105,6 +105,7 @@ function createEmptyData() {
   return {
     settings: { ...defaultSettings },
     clients: [],
+    projects: [],
     quotes: [],
     quote_items: [],
     quote_item_images: [],

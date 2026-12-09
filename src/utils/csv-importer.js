@@ -486,6 +486,8 @@ function buildNutritionPlan(table, mapping) {
   const weightLbs = /\blbs?\b|pound/.test(table.normHeaders[mapping.weight] || '');
   const sleepMinutes = /\bmin/.test(table.normHeaders[mapping.sleep] || '');
 
+  const mappedIndices = new Set(Object.values(mapping).filter(v => typeof v === 'number' && v >= 0));
+
   table.rows.forEach((row, i) => {
     const rowNumber = table.rowNumbers[i];
     const date = parseDateValue(cell(row, mapping.date));
@@ -556,6 +558,8 @@ function buildTradingPlan(table, mapping) {
   let missingPurchaseCount = 0;
   let unparsedSaleDateCount = 0;
 
+  const mappedIndices = new Set(Object.values(mapping).filter(v => typeof v === 'number' && v >= 0));
+
   table.rows.forEach((row, i) => {
     const rowNumber = table.rowNumbers[i];
     const title = cellText(cell(row, mapping.title));
@@ -586,6 +590,12 @@ function buildTradingPlan(table, mapping) {
       unparsedSaleDateCount++;
     }
     const explicitStatus = tradingStatusFromText(cellText(cell(row, mapping.status)));
+    const extra_columns = {};
+    table.headers.forEach((hdr, colIdx) => {
+      if (mappedIndices.has(colIdx) || !hdr) return;
+      const v = cellText(row[colIdx]);
+      if (v) extra_columns[hdr] = v;
+    });
 
     records.push(buildTradingRecord({
       title,
@@ -599,6 +609,7 @@ function buildTradingPlan(table, mapping) {
       status: explicitStatus || undefined,
       hours_spent: parseNumber(cell(row, mapping.hours_spent)),
       notes: cellText(cell(row, mapping.notes)),
+      ...(Object.keys(extra_columns).length > 0 ? { extra_columns } : {}),
     }));
   });
 
@@ -618,6 +629,8 @@ function buildFinancePlan(table, mapping, options = {}) {
   const records = [];
   const hasSplitColumns = 'income' in mapping || 'expense' in mapping;
   let skippedZero = 0;
+
+  const mappedIndices = new Set(Object.values(mapping).filter(v => typeof v === 'number' && v >= 0));
 
   table.rows.forEach((row, i) => {
     const rowNumber = table.rowNumbers[i];
@@ -771,8 +784,24 @@ export function buildWizardPlan(table, wizard, options = {}) {
     return { ...plan, label: 'Mappatura manuale — Finanze' };
   }
 
+  // Se il wizard ha colonne Compravendita dedicate (es. prezzo vendita / data vendita / piattaforma / stato), usa buildTradingPlan direttamente
+  const hasExtendedTrading = ['sale_price', 'sale_date', 'platform', 'status', 'notes'].some(k => wizard[k] !== null && wizard[k] !== undefined);
+  if (hasExtendedTrading) {
+    const mapping = {
+      title: wizard.description,
+      purchase_price: wizard.amount,
+    };
+    if (wizard.date !== null && wizard.date !== undefined) mapping.purchase_date = wizard.date;
+    for (const k of ['sale_price', 'sale_date', 'platform', 'status', 'notes']) {
+      if (wizard[k] !== null && wizard[k] !== undefined) mapping[k] = wizard[k];
+    }
+    const plan = buildImportPlan(table, 'trading', mapping, options);
+    return { ...plan, label: 'Mappatura manuale — Compravendita' };
+  }
+
   // Compravendita: righe "Acquisto" e "Vendita" dello stesso oggetto vengono accoppiate per titolo
   const groups = new Map();
+
   table.rows.forEach((row, i) => {
     const rowNumber = table.rowNumbers[i];
     const title = cellText(row[wizard.description]);

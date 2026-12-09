@@ -8,11 +8,14 @@ import { generateId } from '../utils/id.js';
 import { saveQuoteDraft, getQuoteDraft, deleteQuoteDraft } from '../utils/indexed-db.js';
 import { openPdfPrintWindow } from '../services/pdf.js';
 import { openQuoteManagerModal } from './quote-manager.js';
-import { showToast } from '../utils/toast.js';
+import { showToast, showToastWithAction } from '../utils/toast.js';
+import { renderAppleMenu, closeAppleMenus } from '../utils/apple-menu.js';
 import { icon } from '../utils/icons.js';
 
 let quotesSearchQuery = '';
 let quotesStatusFilter = 'all';
+let quotesSortBy = 'date_desc'; // 'date_desc' | 'total_desc' | 'number'
+const selectedQuoteIds = new Set();
 
 const esc = (v) => String(v ?? '')
   .replace(/&/g, '&amp;')
@@ -45,6 +48,41 @@ export function renderQuotes(container, router, options = {}) {
       return numMatch || titleMatch || clientMatch;
     }
     return true;
+  }).sort((a, b) => {
+    if (quotesSortBy === 'total_desc') return (Number(b.agreed_total) || 0) - (Number(a.agreed_total) || 0);
+    if (quotesSortBy === 'number') return String(b.quote_number || '').localeCompare(String(a.quote_number || ''));
+    return String(b.issue_date || b.created_at || '').localeCompare(String(a.issue_date || a.created_at || ''));
+  });
+
+  const visibleQuoteIds = new Set(filteredQuotes.map(q => q.id));
+  for (const id of [...selectedQuoteIds]) {
+    if (!visibleQuoteIds.has(id)) selectedQuoteIds.delete(id);
+  }
+  const allQuotesSelected = filteredQuotes.length > 0 && filteredQuotes.every(q => selectedQuoteIds.has(q.id));
+  const activeQuoteFilters = (quotesStatusFilter !== 'all' ? 1 : 0) + (quotesSortBy !== 'date_desc' ? 1 : 0);
+
+  const filterMenu = renderAppleMenu({
+    label: 'Filtra & Ordina',
+    badge: activeQuoteFilters || '',
+    bodyHtml: `
+      <div class="apple-menu-section">Stato</div>
+      <select id="quotes-status-filter" class="form-select" aria-label="Filtra per stato">
+        <option value="all" ${quotesStatusFilter === 'all' ? 'selected' : ''}>Tutti gli stati</option>
+        <option value="bozza" ${quotesStatusFilter === 'bozza' ? 'selected' : ''}>Bozza</option>
+        <option value="inviato" ${quotesStatusFilter === 'inviato' ? 'selected' : ''}>Inviato</option>
+        <option value="accettato" ${quotesStatusFilter === 'accettato' ? 'selected' : ''}>Accettato</option>
+        <option value="rifiutato" ${quotesStatusFilter === 'rifiutato' ? 'selected' : ''}>Rifiutato</option>
+        <option value="scaduto" ${quotesStatusFilter === 'scaduto' ? 'selected' : ''}>Scaduto</option>
+      </select>
+      <div class="apple-menu-sep"></div>
+      <div class="apple-menu-section">Ordina per</div>
+      <select id="quotes-sort-select" class="form-select">
+        <option value="date_desc" ${quotesSortBy === 'date_desc' ? 'selected' : ''}>Più recenti</option>
+        <option value="total_desc" ${quotesSortBy === 'total_desc' ? 'selected' : ''}>Importo decrescente</option>
+        <option value="number" ${quotesSortBy === 'number' ? 'selected' : ''}>Numero preventivo</option>
+      </select>
+      ${activeQuoteFilters ? '<button type="button" class="apple-menu-item" id="quotes-reset-filters">Ripristina filtri</button>' : ''}
+    `,
   });
 
   container.innerHTML = `
@@ -59,22 +97,26 @@ export function renderQuotes(container, router, options = {}) {
             value="${esc(quotesSearchQuery)}"
             aria-label="Cerca preventivi"
           />
-          <select id="quotes-status-filter" class="form-select max-w-narrow" aria-label="Filtra per stato">
-            <option value="all" ${quotesStatusFilter === 'all' ? 'selected' : ''}>Tutti gli stati</option>
-            <option value="bozza" ${quotesStatusFilter === 'bozza' ? 'selected' : ''}>Bozza</option>
-            <option value="inviato" ${quotesStatusFilter === 'inviato' ? 'selected' : ''}>Inviato</option>
-            <option value="accettato" ${quotesStatusFilter === 'accettato' ? 'selected' : ''}>Accettato</option>
-            <option value="rifiutato" ${quotesStatusFilter === 'rifiutato' ? 'selected' : ''}>Rifiutato</option>
-            <option value="scaduto" ${quotesStatusFilter === 'scaduto' ? 'selected' : ''}>Scaduto</option>
-          </select>
         </div>
 
-        <button type="button" id="new-quote-btn" class="btn btn-primary">
-          ${icon('plus', 14)}
-          <span>Nuovo Preventivo</span>
-        </button>
+        <div class="filter-toolbar-right cluster-sm">
+          ${filterMenu}
+          <button type="button" id="new-quote-btn" class="btn btn-primary">
+            ${icon('plus', 14)}
+            <span>Nuovo Preventivo</span>
+          </button>
+        </div>
       </div>
     </div>
+
+    ${selectedQuoteIds.size > 0 ? `
+      <div class="card card-compact row-between mb-3" style="background:var(--surface-subtle, #f5f5f7);">
+        <span class="text-sm font-semibold">${selectedQuoteIds.size} preventivi selezionati</span>
+        <div class="cluster-sm">
+          <button type="button" class="btn btn-sm btn-secondary" id="quotes-clear-sel">Deseleziona</button>
+          <button type="button" class="btn btn-sm btn-danger" id="quotes-bulk-trash">${icon('trash', 13)} <span>Sposta nel cestino (${selectedQuoteIds.size})</span></button>
+        </div>
+      </div>` : ''}
 
     <div class="card card-flush">
       ${filteredQuotes.length === 0 ? `
@@ -86,6 +128,7 @@ export function renderQuotes(container, router, options = {}) {
           <table class="data-table mobile-cards-table">
             <thead>
               <tr>
+                <th style="width:36px;"><input type="checkbox" id="quotes-select-all" ${allQuotesSelected ? 'checked' : ''} aria-label="Seleziona tutti i preventivi" /></th>
                 <th>Numero</th>
                 <th>Titolo</th>
                 <th>Cliente / Destinatario</th>
@@ -111,6 +154,7 @@ export function renderQuotes(container, router, options = {}) {
 
                 return `
                   <tr>
+                    <td><input type="checkbox" class="quote-row-check" data-id="${esc(q.id)}" ${selectedQuoteIds.has(q.id) ? 'checked' : ''} aria-label="Seleziona preventivo ${esc(q.quote_number)}" /></td>
                     <td data-label="Numero" class="mono font-semibold text-accent">N. ${esc(q.quote_number)}</td>
                     <td data-label="Titolo" class="font-semibold">${esc(q.title)}</td>
                     <td data-label="Destinatario">${esc(recipientText)}</td>
@@ -163,6 +207,43 @@ export function renderQuotes(container, router, options = {}) {
   });
   container.querySelector('#quotes-status-filter')?.addEventListener('change', (e) => {
     quotesStatusFilter = e.target.value;
+    renderQuotes(container, router);
+  });
+  container.querySelector('#quotes-sort-select')?.addEventListener('change', (e) => {
+    quotesSortBy = e.target.value;
+    renderQuotes(container, router);
+  });
+  container.querySelector('#quotes-reset-filters')?.addEventListener('click', () => {
+    quotesStatusFilter = 'all';
+    quotesSortBy = 'date_desc';
+    closeAppleMenus();
+    renderQuotes(container, router);
+  });
+  container.querySelector('#quotes-select-all')?.addEventListener('change', (e) => {
+    if (e.target.checked) filteredQuotes.forEach(q => selectedQuoteIds.add(q.id));
+    else selectedQuoteIds.clear();
+    renderQuotes(container, router);
+  });
+  container.querySelectorAll('.quote-row-check').forEach(chk => {
+    chk.addEventListener('change', () => {
+      if (chk.checked) selectedQuoteIds.add(chk.dataset.id);
+      else selectedQuoteIds.delete(chk.dataset.id);
+      renderQuotes(container, router);
+    });
+  });
+  container.querySelector('#quotes-clear-sel')?.addEventListener('click', () => {
+    selectedQuoteIds.clear();
+    renderQuotes(container, router);
+  });
+  container.querySelector('#quotes-bulk-trash')?.addEventListener('click', () => {
+    const ids = [...selectedQuoteIds];
+    if (!ids.length) return;
+    store.runBatch(() => { for (const id of ids) store.moveToTrash('quotes', id); });
+    selectedQuoteIds.clear();
+    showToastWithAction(`${ids.length} preventivi spostati nel cestino.`, 'Annulla', () => {
+      store.runBatch(() => { for (const id of ids) store.restoreFromTrash('quotes', id); });
+      renderQuotes(container, router);
+    }, { durationMs: 6000 });
     renderQuotes(container, router);
   });
 

@@ -3,10 +3,15 @@
 
 import { store } from '../services/store.js';
 import { formatCurrency } from '../utils/formatters.js';
+import { showToastWithAction } from '../utils/toast.js';
+import { renderAppleMenu, closeAppleMenus } from '../utils/apple-menu.js';
 import { icon } from '../utils/icons.js';
 
 let catalogSearch = '';
 let catalogCatFilter = 'all';
+let catalogSortBy = 'name'; // 'name' | 'price_desc' | 'price_asc'
+let catalogSelectMode = false;
+const selectedCatalogIds = new Set();
 
 const esc = (v) => String(v ?? '')
   .replace(/&/g, '&amp;')
@@ -32,9 +37,47 @@ export function renderCatalog(container, router) {
       return nMatch || dMatch;
     }
     return true;
+  }).sort((a, b) => {
+    if (catalogSortBy === 'price_desc') return (Number(b.price) || 0) - (Number(a.price) || 0);
+    if (catalogSortBy === 'price_asc') return (Number(a.price) || 0) - (Number(b.price) || 0);
+    return String(a.name || '').localeCompare(String(b.name || ''));
   });
 
+  const visibleCatIds = new Set(filtered.map(it => it.id));
+  for (const id of [...selectedCatalogIds]) {
+    if (!visibleCatIds.has(id)) selectedCatalogIds.delete(id);
+  }
   const categories = Array.from(new Set(items.map(it => it.category).filter(Boolean)));
+  const activeCatFilters = (catalogCatFilter !== 'all' ? 1 : 0) + (catalogSortBy !== 'name' ? 1 : 0);
+
+  const filterMenu = renderAppleMenu({
+    label: 'Filtra & Ordina',
+    badge: activeCatFilters || '',
+    bodyHtml: `
+      <div class="apple-menu-section">Categoria</div>
+      <select id="cat-category-filter" class="form-select" aria-label="Filtra per categoria">
+        <option value="all" ${catalogCatFilter === 'all' ? 'selected' : ''}>Tutte le categorie</option>
+        ${categories.map(c => `<option value="${esc(c)}" ${catalogCatFilter === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+      </select>
+      <div class="apple-menu-sep"></div>
+      <div class="apple-menu-section">Ordina per</div>
+      <select id="cat-sort-select" class="form-select">
+        <option value="name" ${catalogSortBy === 'name' ? 'selected' : ''}>Nome (A → Z)</option>
+        <option value="price_desc" ${catalogSortBy === 'price_desc' ? 'selected' : ''}>Prezzo decrescente</option>
+        <option value="price_asc" ${catalogSortBy === 'price_asc' ? 'selected' : ''}>Prezzo crescente</option>
+      </select>
+      ${activeCatFilters ? '<button type="button" class="apple-menu-item" id="cat-reset-filters">Ripristina filtri</button>' : ''}
+    `,
+  });
+
+  const actionsMenu = renderAppleMenu({
+    label: 'Azioni',
+    bodyHtml: `
+      <button type="button" class="apple-menu-item" id="cat-toggle-select">
+        <span>${catalogSelectMode ? 'Esci da selezione multipla' : 'Selezione multipla'}</span>
+      </button>
+    `,
+  });
 
   container.innerHTML = `
     <div class="card filter-bar-card">
@@ -48,18 +91,31 @@ export function renderCatalog(container, router) {
             value="${esc(catalogSearch)}"
             aria-label="Cerca nel catalogo"
           />
-          <select id="cat-category-filter" class="form-select max-w-input" aria-label="Filtra per categoria">
-            <option value="all" ${catalogCatFilter === 'all' ? 'selected' : ''}>Tutte le categorie</option>
-            ${categories.map(c => `<option value="${esc(c)}" ${catalogCatFilter === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
-          </select>
         </div>
 
-        <button type="button" id="new-catalog-item-btn" class="btn btn-primary">
-          ${icon('plus', 14)}
-          <span>Nuovo Servizio / Prodotto</span>
-        </button>
+        <div class="filter-toolbar-right cluster-sm">
+          ${filterMenu}
+          ${actionsMenu}
+          <button type="button" id="new-catalog-item-btn" class="btn btn-primary">
+            ${icon('plus', 14)}
+            <span>Nuovo Servizio / Prodotto</span>
+          </button>
+        </div>
       </div>
     </div>
+
+    ${catalogSelectMode ? `
+      <div class="card card-compact row-between mb-3" style="background:var(--surface-subtle, #f5f5f7);">
+        <div class="cluster-sm">
+          <button type="button" class="btn btn-sm btn-secondary" id="cat-sel-all">
+            ${selectedCatalogIds.size === filtered.length && filtered.length > 0 ? 'Deseleziona tutti' : `Seleziona tutti (${filtered.length})`}
+          </button>
+          <span class="text-sm font-semibold">${selectedCatalogIds.size} selezionati</span>
+        </div>
+        ${selectedCatalogIds.size > 0 ? `
+          <button type="button" class="btn btn-sm btn-danger" id="cat-bulk-trash">${icon('trash', 13)} <span>Sposta nel cestino (${selectedCatalogIds.size})</span></button>
+        ` : ''}
+      </div>` : ''}
 
     ${filtered.length === 0 ? `
       <div class="card empty-state">
@@ -71,7 +127,10 @@ export function renderCatalog(container, router) {
           <div class="card kpi-card">
             <div>
               <div class="row-between-start mb-2">
-                <span class="badge badge-gray">${esc(it.category || 'Generale')}</span>
+                <div class="cluster-xs">
+                  ${catalogSelectMode ? `<input type="checkbox" class="cat-sel-check" data-id="${esc(it.id)}" ${selectedCatalogIds.has(it.id) ? 'checked' : ''} />` : ''}
+                  <span class="badge badge-gray">${esc(it.category || 'Generale')}</span>
+                </div>
                 <div class="row-actions">
                   <button type="button" class="btn btn-sm btn-secondary btn-icon cat-edit-btn" data-id="${esc(it.id)}" title="Modifica" aria-label="Modifica">${icon('edit', 13)}</button>
                   <button type="button" class="btn btn-sm btn-secondary btn-icon cat-duplicate-btn" data-id="${esc(it.id)}" title="Duplica questa voce" aria-label="Duplica questa voce">${icon('quotes', 13)}</button>
@@ -117,6 +176,46 @@ export function renderCatalog(container, router) {
   });
   container.querySelector('#cat-category-filter')?.addEventListener('change', (e) => {
     catalogCatFilter = e.target.value;
+    renderCatalog(container, router);
+  });
+  container.querySelector('#cat-sort-select')?.addEventListener('change', (e) => {
+    catalogSortBy = e.target.value;
+    renderCatalog(container, router);
+  });
+  container.querySelector('#cat-reset-filters')?.addEventListener('click', () => {
+    catalogCatFilter = 'all';
+    catalogSortBy = 'name';
+    closeAppleMenus();
+    renderCatalog(container, router);
+  });
+  container.querySelector('#cat-toggle-select')?.addEventListener('click', () => {
+    catalogSelectMode = !catalogSelectMode;
+    if (!catalogSelectMode) selectedCatalogIds.clear();
+    closeAppleMenus();
+    renderCatalog(container, router);
+  });
+  container.querySelector('#cat-sel-all')?.addEventListener('click', () => {
+    if (selectedCatalogIds.size === filtered.length) selectedCatalogIds.clear();
+    else filtered.forEach(it => selectedCatalogIds.add(it.id));
+    renderCatalog(container, router);
+  });
+  container.querySelectorAll('.cat-sel-check').forEach(chk => {
+    chk.addEventListener('change', () => {
+      if (chk.checked) selectedCatalogIds.add(chk.dataset.id);
+      else selectedCatalogIds.delete(chk.dataset.id);
+      renderCatalog(container, router);
+    });
+  });
+  container.querySelector('#cat-bulk-trash')?.addEventListener('click', () => {
+    const ids = [...selectedCatalogIds];
+    if (!ids.length) return;
+    store.runBatch(() => { for (const id of ids) store.moveToTrash('services_catalog', id); });
+    selectedCatalogIds.clear();
+    catalogSelectMode = false;
+    showToastWithAction(`${ids.length} servizi spostati nel cestino.`, 'Annulla', () => {
+      store.runBatch(() => { for (const id of ids) store.restoreFromTrash('services_catalog', id); });
+      renderCatalog(container, router);
+    }, { durationMs: 6000 });
     renderCatalog(container, router);
   });
 

@@ -58,6 +58,9 @@ const VALID_ENUMS = {
   clients: {
     type: { allowed: ['person', 'company'], aliases: { individual: 'person', privato: 'person', persona: 'person', azienda: 'company' }, fallback: 'company' },
   },
+  projects: {
+    status: { allowed: ['idea', 'active', 'paused', 'completed', 'archived'], aliases: { attivo: 'active', pausa: 'paused', completato: 'completed', archiviato: 'archived' }, fallback: 'active' },
+  },
   todos: {
     compensation_mode: { allowed: ['autonomous', 'included_in_quote', 'extra', 'none'], aliases: {}, fallback: 'none' },
     priority: { allowed: ['bassa', 'media', 'alta', 'urgente'], aliases: { low: 'bassa', medium: 'media', high: 'alta', urgent: 'urgente' }, fallback: 'media' },

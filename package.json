@@ -13,6 +13,12 @@
     "prepare": "git config core.hooksPath .githooks || true"
   },
   "dependencies": {
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/core": "^9.1.1",
+    "@capacitor/haptics": "^9.0.0",
+    "@capacitor/ios": "^9.1.1",
+    "@capacitor/keyboard": "^9.0.0",
+    "@capacitor/status-bar": "^9.0.2",
     "@supabase/supabase-js": "^2.49.1",
     "idb": "^8.0.2",
     "lucide": "^0.475.0",
@@ -20,6 +26,7 @@
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@capacitor/cli": "^9.1.1",
     "vite": "^6.2.0",
     "vitest": "^3.0.5"
   }

@@ -17,8 +17,18 @@ export function getUiMode() {
   }
 }
 
+/** true se l'app sta girando dentro il contenitore nativo Capacitor (iOS / Android). */
+export function isNativeApp() {
+  try {
+    return typeof window !== 'undefined' && Boolean(window.Capacitor?.isNativePlatform?.());
+  } catch {
+    return false;
+  }
+}
+
 /** true = interfaccia per telefono. */
 export function shouldUseMobileUi() {
+  if (isNativeApp()) return true;
   const mode = getUiMode();
   if (mode === 'mobile') return true;
   if (mode === 'desktop') return false;

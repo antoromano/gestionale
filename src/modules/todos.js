@@ -9,6 +9,7 @@ import { icon } from '../utils/icons.js';
 let currentFilter = 'all'; // 'all' | 'open' | 'completed' | 'urgent'
 let searchQuery = '';
 let clientFilter = '';
+let projectFilter = '';
 let selectMode = false;
 const selectedTodoIds = new Set();
 
@@ -21,6 +22,7 @@ const esc = (v) => String(v ?? '')
 export function renderTodos(container, router) {
   const allTodos = store.getAll('todos');
   const clients = store.getAll('clients');
+  const projects = store.getAll('projects');
   const quotes = store.getAll('quotes');
 
   // Preserve search focus across live keystrokes
@@ -34,6 +36,7 @@ export function renderTodos(container, router) {
     if (currentFilter === 'completed' && !t.is_completed) return false;
     if (currentFilter === 'urgent' && (t.is_completed || (t.priority !== 'urgente' && t.priority !== 'alta'))) return false;
     if (clientFilter && t.client_id !== clientFilter) return false;
+    if (projectFilter && t.project_id !== projectFilter) return false;
     if (searchQuery) {
       const q = searchQuery.toLowerCase();
       const titleMatch = (t.title || '').toLowerCase().includes(q);
@@ -73,6 +76,10 @@ export function renderTodos(container, router) {
           <select id="todos-client-filter" class="form-select max-w-input" aria-label="Filtra per cliente">
             <option value="">Tutti i clienti</option>
             ${clients.map(c => `<option value="${esc(c.id)}" ${clientFilter === c.id ? 'selected' : ''}>${esc(c.company_name || `${c.first_name || ''} ${c.last_name || ''}`.trim())}</option>`).join('')}
+          </select>
+          <select id="todos-project-filter" class="form-select max-w-input" aria-label="Filtra per progetto">
+            <option value="">Tutti i progetti</option>
+            ${projects.map(p => `<option value="${esc(p.id)}" ${projectFilter === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
           </select>
           <select id="todos-status-filter" class="form-select max-w-narrow" aria-label="Filtra per stato">
             <option value="all" ${currentFilter === 'all' ? 'selected' : ''}>Tutti</option>
@@ -133,7 +140,7 @@ export function renderTodos(container, router) {
             <div class="text-sm text-tertiary italic mb-3">Nessuna attività in sospeso</div>
           ` : `
             <div class="stack-sm mb-3">
-              ${group.pending.map(t => renderTodoRow(t, clients, quotes)).join('')}
+              ${group.pending.map(t => renderTodoRow(t, clients, quotes, projects)).join('')}
             </div>
           `}
         </div>
@@ -142,7 +149,7 @@ export function renderTodos(container, router) {
           <div class="pt-3 border-top-subtle">
             <div class="section-h section-h-first text-success">Completati (${group.completed.length})</div>
             <div class="stack-sm">
-              ${group.completed.map(t => renderTodoRow(t, clients, quotes)).join('')}
+              ${group.completed.map(t => renderTodoRow(t, clients, quotes, projects)).join('')}
             </div>
           </div>
         ` : ''}
@@ -166,6 +173,10 @@ export function renderTodos(container, router) {
   });
   container.querySelector('#todos-client-filter')?.addEventListener('change', (e) => {
     clientFilter = e.target.value;
+    renderTodos(container, router);
+  });
+  container.querySelector('#todos-project-filter')?.addEventListener('change', (e) => {
+    projectFilter = e.target.value;
     renderTodos(container, router);
   });
   container.querySelector('#todos-status-filter')?.addEventListener('change', (e) => {
@@ -261,9 +272,10 @@ export function renderTodos(container, router) {
   });
 }
 
-function renderTodoRow(t, clients, quotes) {
+function renderTodoRow(t, clients, quotes, projects = []) {
   const client = t.client_id ? clients.find(c => c.id === t.client_id) : null;
   const clientLabel = client ? (client.company_name || `${client.first_name || ''} ${client.last_name || ''}`.trim()) : '';
+  const project = t.project_id ? projects.find(p => p.id === t.project_id) : null;
   const quote = t.quote_id ? quotes.find(q => q.id === t.quote_id) : null;
   const isOverdue = !t.is_completed && t.due_date && t.due_date < new Date().toISOString();
 
@@ -301,6 +313,7 @@ function renderTodoRow(t, clients, quotes) {
           ${t.notes ? `<div class="text-sm text-secondary mt-1">${esc(t.notes)}</div>` : ''}
           <div class="cluster-sm text-xs text-tertiary mt-1">
             ${clientLabel ? `<span class="font-medium text-secondary">${esc(clientLabel)}</span>` : ''}
+            ${project ? `<span class="badge badge-blue badge-sm">${esc(project.name)}</span>` : ''}
             ${t.due_date ? `<span class="mono ${isOverdue ? 'text-danger font-semibold' : ''}">${formatDateTime(t.due_date)}</span>` : ''}
             ${compBadge}
             ${t.source === 'ai' ? `<span class="badge badge-purple badge-sm">${icon('sparkles', 10)} <span>IA</span></span>` : ''}
@@ -319,9 +332,10 @@ function renderTodoRow(t, clients, quotes) {
   `;
 }
 
-export function openTodoModal(todo, parentContainer, router, initialClientId = null) {
+export function openTodoModal(todo, parentContainer, router, initialClientId = null, initialProjectId = null) {
   const modalContainer = parentContainer.querySelector('#todo-modal-container') || document.body;
   const clients = store.getAll('clients');
+  const projects = store.getAll('projects');
   const quotes = store.getAll('quotes');
 
   const isEdit = Boolean(todo);
@@ -357,6 +371,18 @@ export function openTodoModal(todo, parentContainer, router, initialClientId = n
                   ${clients.map(c => `
                     <option value="${esc(c.id)}" ${(todo?.client_id || initialClientId) === c.id ? 'selected' : ''}>
                       ${esc(c.company_name || `${c.first_name || ''} ${c.last_name || ''}`.trim())}
+                    </option>
+                  `).join('')}
+                </select>
+              </div>
+
+              <div class="form-group flex-1">
+                <label class="form-label" for="m-todo-project">Progetto</label>
+                <select id="m-todo-project" class="form-select">
+                  <option value="">Nessun progetto</option>
+                  ${projects.map(p => `
+                    <option value="${esc(p.id)}" ${(todo?.project_id || initialProjectId) === p.id ? 'selected' : ''}>
+                      ${esc(p.name)}
                     </option>
                   `).join('')}
                 </select>
@@ -483,6 +509,7 @@ export function openTodoModal(todo, parentContainer, router, initialClientId = n
     const payload = {
       title,
       client_id: div.querySelector('#m-todo-client').value || null,
+      project_id: div.querySelector('#m-todo-project')?.value || null,
       quote_id: div.querySelector('#m-todo-quote').value || null,
       due_date: div.querySelector('#m-todo-due').value || null,
       priority: div.querySelector('#m-todo-priority').value || 'media',

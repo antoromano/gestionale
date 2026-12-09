@@ -6,8 +6,17 @@
 
 import { store } from '../../services/store.js';
 import { calculateBodyTrends, calculateColumnRecoveryStatus } from '../../utils/body-parser.js';
-import { header, mi, esc, todayIso, addDays, relativeDay, longDate, num } from '../ui.js';
+import { header, mi, esc, todayIso, addDays, relativeDay, longDate, num, openSheet } from '../ui.js';
 import { BODY_METRICS, openMetricSheet, openDailyLogSheet, openWorkoutSheet } from '../forms.js';
+import { resolveItemBaseServing } from '../../services/collections-core.js';
+import {
+  listCollections,
+  getCollectionSummary,
+  listCollectionItems,
+  logCollectionUsage,
+  undoCollectionLogActions,
+} from '../../services/collections.js';
+import { showToast, showToastWithAction } from '../../utils/toast.js';
 
 let selectedDate = null;
 
@@ -108,7 +117,7 @@ export function render(container, ctx) {
       <section class="m-section">
         <div class="m-section-head">
           <h2>Biometria & Macro</h2>
-          <span class="m-small">tocca per aggiornare</span>
+          <button type="button" class="m-link" id="body-add-meal">+ Aggiungi pasto</button>
         </div>
         <div class="m-stat-grid">
           ${Object.entries(BODY_METRICS).map(([key, m]) => {
@@ -157,6 +166,7 @@ export function render(container, ctx) {
 
   const onChange = () => ctx.refresh();
   container.querySelector('#body-log').addEventListener('click', () => openDailyLogSheet({ date: selectedDate, onChange }));
+  container.querySelector('#body-add-meal')?.addEventListener('click', () => openMobileMealSheet(selectedDate, onChange));
   container.querySelectorAll('[data-day-shift]').forEach(b => b.addEventListener('click', () => {
     const next = addDays(selectedDate, Number(b.dataset.dayShift));
     if (next <= today) {
@@ -173,4 +183,107 @@ export function render(container, ctx) {
     const col = columns.find(c => c.id === b.dataset.col);
     if (col) openWorkoutSheet(col, { date: selectedDate, onChange });
   }));
+}
+
+async function openMobileMealSheet(logDate, onChange) {
+  const col = listCollections().find(c => c.bridge_config?.type === 'scale_and_sum_to_body');
+  if (!col) {
+    showToast('Nessuna raccolta Alimenti collegata a Corpo.', 'info', 3500);
+    return;
+  }
+  const summary = await getCollectionSummary(col.id, { topN: 6 });
+  let items = (await listCollectionItems(col.id, { search: '', page: 1, pageSize: 20 })).items || [];
+  let picked = null;
+
+  openSheet({
+    title: 'Aggiungi Pasto',
+    body: `
+      <input type="search" id="mm-search" class="m-input m-mb-2" placeholder="Cerca alimento (es. riso, pollo)…" autocomplete="off" />
+      <div id="mm-pick-box"></div>
+      <div id="mm-top" class="m-choice-row m-mb-2" style="flex-wrap:wrap;">
+        ${summary.topUsed.map(it => `<button type="button" class="m-pill" data-mm-id="${esc(it.id)}">+ ${esc(it.title)}</button>`).join('')}
+      </div>
+      <div class="m-list" id="mm-list"></div>`,
+    footer: '<button type="button" class="m-btn" data-sheet-close>Chiudi</button>',
+    onMount(el, close) {
+      const map = new Map();
+      const paintList = () => {
+        map.clear();
+        [...summary.topUsed, ...items].forEach(it => map.set(it.id, it));
+        const host = el.querySelector('#mm-list');
+        host.innerHTML = items.length ? items.map(it => {
+          const srv = resolveItemBaseServing(it, col.bridge_config);
+          const kcal = it.data?.kcal_per_100g ?? it.data?.kcal ?? it.data?.calories ?? '—';
+          return `
+            <button type="button" class="m-row" data-mm-id="${esc(it.id)}">
+              <span class="m-row-main">
+                <span class="m-row-title">${esc(it.title)}</span>
+                <span class="m-row-sub">${esc(String(kcal))} kcal / ${srv.quantity}${esc(srv.unit)}</span>
+              </span>
+              <span class="m-row-end"><span class="m-tag green">Scegli</span></span>
+            </button>`;
+        }).join('') : '<div class="m-empty">Nessun alimento trovato.</div>';
+      };
+
+      const paintPick = () => {
+        const box = el.querySelector('#mm-pick-box');
+        if (!picked) { box.innerHTML = ''; return; }
+        const srv = resolveItemBaseServing(picked, col.bridge_config);
+        box.innerHTML = `
+          <div class="m-card m-card-compact m-mb-2">
+            <div class="m-row-title m-mb-2">${esc(picked.title)}</div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <input type="number" id="mm-qty" class="m-input" style="flex:1;" min="1" step="1" value="${srv.quantity || 100}" />
+              <span class="m-small">${esc(srv.unit || 'g')}</span>
+              <button type="button" class="m-btn m-btn-primary m-btn-auto" id="mm-save">Aggiungi</button>
+            </div>
+          </div>`;
+        box.querySelector('#mm-save').addEventListener('click', async (ev) => {
+          const qty = Number(box.querySelector('#mm-qty').value) || 0;
+          if (qty <= 0) return;
+          ev.currentTarget.disabled = true;
+          try {
+            const res = await logCollectionUsage({
+              collectionId: col.id,
+              item: picked,
+              quantity: qty,
+              unit: srv.unit || 'g',
+              logDate,
+            });
+            close();
+            onChange?.();
+            showToastWithAction(`Aggiunto: ${picked.title} (${qty} ${srv.unit || 'g'})`, 'Annulla', async () => {
+              await undoCollectionLogActions([res.undoToken]);
+              onChange?.();
+            }, { durationMs: 6000 });
+          } catch (err) {
+            ev.currentTarget.disabled = false;
+            showToast(err.message, 'error', 4000);
+          }
+        });
+      };
+
+      paintList();
+
+      let timer = null;
+      el.querySelector('#mm-search').addEventListener('input', (e) => {
+        const q = e.target.value;
+        clearTimeout(timer);
+        timer = setTimeout(async () => {
+          items = (await listCollectionItems(col.id, { search: q, page: 1, pageSize: 20 })).items || [];
+          paintList();
+        }, 160);
+      });
+
+      el.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-mm-id]');
+        if (!b) return;
+        const found = map.get(b.dataset.mmId);
+        if (found) {
+          picked = found;
+          paintPick();
+        }
+      });
+    },
+  });
 }

@@ -8,6 +8,7 @@ import { renderBody } from './modules/body.js';
 import { renderCollections } from './modules/collections.js';
 import { renderTodos } from './modules/todos.js';
 import { renderClients } from './modules/clients.js';
+import { renderProjects } from './modules/projects.js';
 import { renderCalendar } from './modules/calendar.js';
 import { renderQuotes, openQuoteEditorModal } from './modules/quotes.js';
 import { renderFinances } from './modules/finances.js';
@@ -53,6 +54,7 @@ export class Router {
       collections: { title: 'Raccolte', render: renderCollections },
       todos: { title: 'Cose da fare', render: renderTodos },
       clients: { title: 'Clienti', render: renderClients },
+      projects: { title: 'Progetti', render: renderProjects },
       calendar: { title: 'Calendario', render: renderCalendar },
       quotes: { title: 'Preventivi', render: renderQuotes },
       finances: { title: 'Entrate e uscite', render: renderFinances },

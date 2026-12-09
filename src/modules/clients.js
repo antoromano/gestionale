@@ -7,10 +7,16 @@ import { openTodoModal } from './todos.js';
 import { openAppointmentModal } from './calendar.js';
 import { openQuoteEditorModal, openPdfChoiceModal } from './quotes.js';
 import { openQuoteManagerModal } from './quote-manager.js';
+import { showToastWithAction } from '../utils/toast.js';
+import { renderAppleMenu, closeAppleMenus } from '../utils/apple-menu.js';
 import { icon } from '../utils/icons.js';
 
 let activeClientId = null;
 let clientSearchQuery = '';
+let clientTypeFilter = 'all'; // 'all' | 'company' | 'person'
+let clientSortBy = 'name'; // 'name' | 'recent'
+let clientSelectMode = false;
+const selectedClientIds = new Set();
 let activeClientTab = 'all'; // 'all' | 'todos' | 'tech' | 'billing' | 'events'
 
 const esc = (v) => String(v ?? '')
@@ -35,6 +41,7 @@ export function renderClients(container, router) {
   const selEnd = restoreSearchFocus ? activeEl.selectionEnd : null;
 
   const filtered = clients.filter(c => {
+    if (clientTypeFilter !== 'all' && c.type !== clientTypeFilter) return false;
     if (!clientSearchQuery) return true;
     const q = clientSearchQuery.toLowerCase();
     const nameMatch = `${c.first_name || ''} ${c.last_name || ''}`.toLowerCase().includes(q);
@@ -42,6 +49,46 @@ export function renderClients(container, router) {
     const vatMatch = (c.vat_number || '').toLowerCase().includes(q);
     const emailMatch = (c.email || '').toLowerCase().includes(q);
     return nameMatch || companyMatch || vatMatch || emailMatch;
+  }).sort((a, b) => {
+    if (clientSortBy === 'recent') return String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || ''));
+    const na = a.company_name || `${a.first_name || ''} ${a.last_name || ''}`.trim();
+    const nb = b.company_name || `${b.first_name || ''} ${b.last_name || ''}`.trim();
+    return na.localeCompare(nb);
+  });
+
+  const visibleIds = new Set(filtered.map(c => c.id));
+  for (const id of [...selectedClientIds]) {
+    if (!visibleIds.has(id)) selectedClientIds.delete(id);
+  }
+  const activeFilters = (clientTypeFilter !== 'all' ? 1 : 0) + (clientSortBy !== 'name' ? 1 : 0);
+
+  const filterMenu = renderAppleMenu({
+    label: 'Filtra & Ordina',
+    badge: activeFilters || '',
+    bodyHtml: `
+      <div class="apple-menu-section">Tipologia</div>
+      <select id="clients-type-filter" class="form-select">
+        <option value="all" ${clientTypeFilter === 'all' ? 'selected' : ''}>Tutti (Aziende e Privati)</option>
+        <option value="company" ${clientTypeFilter === 'company' ? 'selected' : ''}>Solo Aziende</option>
+        <option value="person" ${clientTypeFilter === 'person' ? 'selected' : ''}>Solo Privati</option>
+      </select>
+      <div class="apple-menu-sep"></div>
+      <div class="apple-menu-section">Ordina per</div>
+      <select id="clients-sort-select" class="form-select">
+        <option value="name" ${clientSortBy === 'name' ? 'selected' : ''}>Nome (A → Z)</option>
+        <option value="recent" ${clientSortBy === 'recent' ? 'selected' : ''}>Più recenti</option>
+      </select>
+      ${activeFilters ? '<button type="button" class="apple-menu-item" id="clients-reset-filters">Ripristina filtri</button>' : ''}
+    `,
+  });
+
+  const actionsMenu = renderAppleMenu({
+    label: 'Azioni',
+    bodyHtml: `
+      <button type="button" class="apple-menu-item" id="clients-toggle-select">
+        <span>${clientSelectMode ? 'Esci da selezione multipla' : 'Selezione multipla'}</span>
+      </button>
+    `,
   });
 
   container.innerHTML = `
@@ -58,12 +105,29 @@ export function renderClients(container, router) {
           />
           <span class="text-xs text-tertiary mono">${filtered.length} ${filtered.length === 1 ? 'cliente' : 'clienti'}</span>
         </div>
-        <button type="button" id="new-client-btn" class="btn btn-primary">
-          ${icon('plus', 14)}
-          <span>Nuovo Cliente</span>
-        </button>
+        <div class="filter-toolbar-right cluster-sm">
+          ${filterMenu}
+          ${actionsMenu}
+          <button type="button" id="new-client-btn" class="btn btn-primary">
+            ${icon('plus', 14)}
+            <span>Nuovo Cliente</span>
+          </button>
+        </div>
       </div>
     </div>
+
+    ${clientSelectMode ? `
+      <div class="card card-compact row-between mb-3" style="background:var(--surface-subtle, #f5f5f7);">
+        <div class="cluster-sm">
+          <button type="button" class="btn btn-sm btn-secondary" id="clients-sel-all">
+            ${selectedClientIds.size === filtered.length && filtered.length > 0 ? 'Deseleziona tutti' : `Seleziona tutti (${filtered.length})`}
+          </button>
+          <span class="text-sm font-semibold">${selectedClientIds.size} selezionati</span>
+        </div>
+        ${selectedClientIds.size > 0 ? `
+          <button type="button" class="btn btn-sm btn-danger" id="clients-bulk-trash">${icon('trash', 13)} <span>Sposta nel cestino (${selectedClientIds.size})</span></button>
+        ` : ''}
+      </div>` : ''}
 
     ${filtered.length === 0 ? `
       <div class="card empty-state">
@@ -84,10 +148,13 @@ export function renderClients(container, router) {
             <div class="card client-card" data-id="${esc(c.id)}">
               <div>
                 <div class="row-between-start mb-2">
-                  <span class="badge ${isCompany ? 'badge-blue' : 'badge-gray'}">
-                    ${isCompany ? icon('building', 12) : icon('user', 12)}
-                    <span>${isCompany ? 'Azienda' : 'Persona'}</span>
-                  </span>
+                  <div class="cluster-xs">
+                    ${clientSelectMode ? `<input type="checkbox" class="client-sel-check" data-id="${esc(c.id)}" ${selectedClientIds.has(c.id) ? 'checked' : ''} />` : ''}
+                    <span class="badge ${isCompany ? 'badge-blue' : 'badge-gray'}">
+                      ${isCompany ? icon('building', 12) : icon('user', 12)}
+                      <span>${isCompany ? 'Azienda' : 'Persona'}</span>
+                    </span>
+                  </div>
                   <div class="row-actions">
                     <button type="button" class="btn btn-sm btn-secondary btn-icon client-quick-edit-btn" data-id="${esc(c.id)}" title="Modifica cliente" aria-label="Modifica cliente">
                       ${icon('edit', 13)}
@@ -135,10 +202,62 @@ export function renderClients(container, router) {
     renderClients(container, router);
   });
 
+  container.querySelector('#clients-type-filter')?.addEventListener('change', (e) => {
+    clientTypeFilter = e.target.value;
+    renderClients(container, router);
+  });
+  container.querySelector('#clients-sort-select')?.addEventListener('change', (e) => {
+    clientSortBy = e.target.value;
+    renderClients(container, router);
+  });
+  container.querySelector('#clients-reset-filters')?.addEventListener('click', () => {
+    clientTypeFilter = 'all';
+    clientSortBy = 'name';
+    closeAppleMenus();
+    renderClients(container, router);
+  });
+  container.querySelector('#clients-toggle-select')?.addEventListener('click', () => {
+    clientSelectMode = !clientSelectMode;
+    if (!clientSelectMode) selectedClientIds.clear();
+    closeAppleMenus();
+    renderClients(container, router);
+  });
+  container.querySelector('#clients-sel-all')?.addEventListener('click', () => {
+    if (selectedClientIds.size === filtered.length) selectedClientIds.clear();
+    else filtered.forEach(c => selectedClientIds.add(c.id));
+    renderClients(container, router);
+  });
+  container.querySelector('#clients-bulk-trash')?.addEventListener('click', () => {
+    const ids = [...selectedClientIds];
+    if (!ids.length) return;
+    store.runBatch(() => { for (const id of ids) store.moveToTrash('clients', id); });
+    selectedClientIds.clear();
+    clientSelectMode = false;
+    showToastWithAction(`${ids.length} clienti spostati nel cestino.`, 'Annulla', () => {
+      store.runBatch(() => { for (const id of ids) store.restoreFromTrash('clients', id); });
+      renderClients(container, router);
+    }, { durationMs: 6000 });
+    renderClients(container, router);
+  });
+
   // Apri scheda cliente
   container.querySelectorAll('.client-card').forEach(card => {
     card.addEventListener('click', (e) => {
       if (e.target.closest('.client-quick-edit-btn, .client-quick-trash-btn')) return;
+      if (e.target.closest('.client-sel-check')) {
+        const chk = e.target.closest('.client-sel-check');
+        if (chk.checked) selectedClientIds.add(chk.dataset.id);
+        else selectedClientIds.delete(chk.dataset.id);
+        renderClients(container, router);
+        return;
+      }
+      if (clientSelectMode) {
+        const id = card.getAttribute('data-id');
+        if (selectedClientIds.has(id)) selectedClientIds.delete(id);
+        else selectedClientIds.add(id);
+        renderClients(container, router);
+        return;
+      }
       activeClientId = card.getAttribute('data-id');
       renderClients(container, router);
     });

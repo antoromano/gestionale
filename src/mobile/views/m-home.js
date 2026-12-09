@@ -232,6 +232,14 @@ export function render(container, ctx) {
             </span>
             <span class="m-row-end">${queuedCount > 0 ? `<span class="m-tag amber">${queuedCount}</span>` : ''}${mi('chevron', 18)}</span>
           </button>
+          <button type="button" class="m-row" data-m-nav="projects">
+            <span class="m-icon-badge">${mi('folder', 19)}</span>
+            <span class="m-row-main">
+              <span class="m-row-title">Progetti</span>
+              <span class="m-row-sub">${store.getAll('projects').filter(p => p.status === 'active').length} attivi · ${store.getAll('projects').length} totali</span>
+            </span>
+            <span class="m-row-end">${mi('chevron', 18)}</span>
+          </button>
           <button type="button" class="m-row" data-m-nav="clients">
             <span class="m-icon-badge amber">${mi('briefcase', 19)}</span>
             <span class="m-row-main">

@@ -12,6 +12,7 @@ export const NAV = [
   { route: 'dashboard', label: 'Oggi', icon: 'dashboard' },
   { group: 'Lavoro' },
   { route: 'clients', label: 'Clienti', icon: 'clients' },
+  { route: 'projects', label: 'Progetti', icon: 'folder' },
   { route: 'quotes', label: 'Preventivi', icon: 'quotes' },
   { route: 'todos', label: 'Cose da fare', icon: 'todos', badge: 'nav-todos-badge' },
   { route: 'calendar', label: 'Calendario', icon: 'calendar' },
@@ -28,6 +29,7 @@ export const NAV = [
 export const PAGE_TITLES = {
   dashboard: 'Oggi',
   clients: 'Clienti',
+  projects: 'Progetti',
   quotes: 'Preventivi',
   todos: 'Cose da fare',
   calendar: 'Calendario',

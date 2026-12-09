@@ -3,10 +3,11 @@
 // con KPI, stato preventivi/pagamenti in bottom-sheet nativo e nota per PDF completo su Desktop.
 
 import { store } from '../../services/store.js';
+import { showToastWithAction } from '../../utils/toast.js';
 import { header, mi, esc, eur, dueLabel, isOverdue, clientName, prioBadge, checkButton } from '../ui.js';
 import { openTodoSheet, toggleTodo, openClientQuickSheet, openQuotePaymentSheet } from '../forms.js';
 
-const state = { query: '' };
+const state = { query: '', selectMode: false, selected: new Set() };
 const QUOTE_TONE = { accettato: 'green', inviato: 'blue', bozza: '', rifiutato: 'red', scaduto: 'amber' };
 
 export function clientMoney(profile) {
@@ -37,6 +38,17 @@ function paintClientRows(container) {
   listEl.innerHTML = clients.length ? clients.map(c => {
     const p = store.getClientFullProfile(c.id);
     const money = clientMoney(p);
+    const picked = state.selected.has(c.id);
+    if (state.selectMode) {
+      return `
+        <button type="button" class="m-row" data-cl-pick="${esc(c.id)}">
+          <span class="m-icon-badge ${picked ? 'green' : 'subtle'}">${picked ? mi('check', 18) : ''}</span>
+          <span class="m-row-main">
+            <span class="m-row-title">${esc(clientName(c))}</span>
+            <span class="m-row-sub">${esc(c.email || c.city || (c.type === 'company' ? 'Azienda' : 'Privato'))}</span>
+          </span>
+        </button>`;
+    }
     return `
       <button type="button" class="m-row" data-m-nav="client" data-m-params='${esc(JSON.stringify({ id: c.id }))}'>
         <span class="m-avatar m-avatar-sm" aria-hidden="true">${esc(clientName(c).charAt(0).toUpperCase())}</span>
@@ -60,9 +72,16 @@ function renderList(container, ctx) {
       subtitle: `${store.getAll('clients').length} in archivio`,
       back: true,
       initial: ctx.initial,
-      right: `<button type="button" class="m-icon-btn" id="cl-new" aria-label="Nuovo cliente">${mi('plus', 20)}</button>`,
+      right: `
+        <button type="button" class="m-link" id="cl-sel-toggle">${state.selectMode ? 'Fine' : 'Seleziona'}</button>
+        <button type="button" class="m-icon-btn" id="cl-new" aria-label="Nuovo cliente">${mi('plus', 20)}</button>`,
     })}
     <div class="m-page">
+      ${state.selectMode ? `
+        <div class="m-card m-card-compact m-mb-3" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <span class="m-small"><strong>${state.selected.size}</strong> selezionati</span>
+          <button type="button" class="m-btn m-btn-danger m-btn-auto" id="cl-bulk-del" ${state.selected.size === 0 ? 'disabled' : ''}>Elimina (${state.selected.size})</button>
+        </div>` : ''}
       <label class="m-search">
         ${mi('search', 18)}
         <input type="search" id="cl-q" placeholder="Cerca per nome, email o città…" value="${esc(state.query)}" aria-label="Cerca clienti" />
@@ -71,6 +90,32 @@ function renderList(container, ctx) {
     </div>`;
 
   paintClientRows(container);
+
+  container.querySelector('#cl-sel-toggle').addEventListener('click', () => {
+    state.selectMode = !state.selectMode;
+    if (!state.selectMode) state.selected.clear();
+    ctx.refresh();
+  });
+  container.querySelector('#cl-bulk-del')?.addEventListener('click', () => {
+    const ids = [...state.selected];
+    if (!ids.length) return;
+    store.runBatch(() => { for (const id of ids) store.moveToTrash('clients', id); });
+    state.selected.clear();
+    state.selectMode = false;
+    showToastWithAction(`${ids.length} clienti spostati nel cestino.`, 'Annulla', () => {
+      store.runBatch(() => { for (const id of ids) store.restoreFromTrash('clients', id); });
+      ctx.refresh();
+    }, { durationMs: 6000 });
+    ctx.refresh();
+  });
+  container.querySelector('#cl-list').addEventListener('click', (e) => {
+    const pk = e.target.closest('[data-cl-pick]');
+    if (!pk) return;
+    const id = pk.dataset.clPick;
+    if (state.selected.has(id)) state.selected.delete(id);
+    else state.selected.add(id);
+    ctx.refresh();
+  });
 
   container.querySelector('#cl-q').addEventListener('input', (e) => {
     state.query = e.target.value;

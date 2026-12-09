@@ -245,6 +245,19 @@ export function mountImportPanel(host, { onImported = null } = {}) {
               <select class="form-select wizard-select" data-field="${f.key}">${opt(wizard[f.key])}</select>
             </div>`).join('')}
         </div>
+        ${state.wizardOptions.destination === 'trading' ? `
+          <div class="grid-4 mt-3">
+            ${[
+              { key: 'sale_price', label: 'Prezzo vendita (opz.)' },
+              { key: 'sale_date', label: 'Data vendita (opz.)' },
+              { key: 'platform', label: 'Piattaforma (opz.)' },
+              { key: 'status', label: 'Stato (opz.)' },
+            ].map(f => `
+              <div class="form-group form-group-last">
+                <label class="form-label">${escapeHtml(f.label)}</label>
+                <select class="form-select wizard-select" data-field="${f.key}">${opt(wizard[f.key])}</select>
+              </div>`).join('')}
+          </div>` : ''}
         <div class="grid-2 mt-3">
           <div class="form-group form-group-last">
             <label class="form-label" for="wizard-destination">Destinazione</label>

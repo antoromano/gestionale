@@ -11,12 +11,14 @@ import {
   openNoteSheet,
   openAppointmentSheet,
   openClientQuickSheet,
+  openProjectSheet,
 } from '../forms.js';
 
 let draft = '';
 
 const ACTIONS = [
-  { id: 'todo', label: 'Nuovo To-do', sub: 'Attività con scadenza, cliente e priorità', icon: 'tasks', tone: '' },
+  { id: 'todo', label: 'Nuovo To-do', sub: 'Attività con scadenza, cliente o progetto', icon: 'tasks', tone: '' },
+  { id: 'project', label: 'Nuovo Progetto', sub: 'Progetto personale o interno (Niolab, app, ecc.)', icon: 'folder', tone: '' },
   { id: 'client', label: 'Nuovo Cliente', sub: 'Privato o azienda sincronizzato sul cloud', icon: 'briefcase', tone: 'amber' },
   { id: 'money', label: 'Nuova Spesa / Entrata', sub: 'Registra subito un movimento finanziario', icon: 'wallet', tone: 'green' },
   { id: 'workout', label: 'Allenamento & Biometria', sub: 'Serie/carico di oggi o peso, sonno e macro', icon: 'flame', tone: 'amber' },
@@ -57,6 +59,7 @@ export function render(container, ctx) {
   container.querySelectorAll('[data-action]').forEach(b => b.addEventListener('click', () => {
     const a = b.dataset.action;
     if (a === 'todo') openTodoSheet(null, { onChange: done });
+    else if (a === 'project') openProjectSheet(null, { onChange: done });
     else if (a === 'client') openClientQuickSheet({ onChange: done });
     else if (a === 'money') openTransactionSheet(null, { onChange: done });
     else if (a === 'workout') openQuickBodyPickerSheet({ onChange: done });

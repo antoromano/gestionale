@@ -8,6 +8,7 @@ import { store } from '../services/store.js';
 import { cloud } from '../services/cloud.js';
 import { showToastWithAction } from '../utils/toast.js';
 import { mi, esc, isSheetOpen } from './ui.js';
+import { initNativeIos } from './native-ios.js';
 import * as home from './views/m-home.js';
 import * as add from './views/m-add.js';
 import * as calendar from './views/m-calendar.js';
@@ -16,6 +17,7 @@ import * as body from './views/m-body.js';
 import * as finances from './views/m-finances.js';
 import * as notes from './views/m-notes.js';
 import * as clients from './views/m-clients.js';
+import * as projects from './views/m-projects.js';
 import * as search from './views/m-search.js';
 import * as profile from './views/m-profile.js';
 import * as collections from './views/m-collections.js';
@@ -38,6 +40,7 @@ const VIEWS = {
   notes,
   clients,
   client: clients,
+  projects,
   search,
   profile,
   collections,
@@ -281,6 +284,7 @@ export function startMobileApp({ session } = {}) {
     document.body.insertBefore(root, document.body.firstChild);
   }
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', '#F2F2F7');
+  initNativeIos();
   const app = new MobileApp(root, { session });
   window.mobileApp = app;
   return app;

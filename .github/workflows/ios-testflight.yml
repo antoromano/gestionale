@@ -24,7 +24,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: '22'
           cache: 'npm'
 
       - name: Install dependencies & build web bundle
@@ -128,6 +128,43 @@ jobs:
           </plist>
           EOF
 
+          # Applica la firma manuale SOLO al target Release dell'app (504EC3181FED79650016851F)
+          # così i target Swift Package Manager (Capacitor_Capacitor, ecc.) non ricevono il provisioning profile.
+          python3 - <<'PY'
+import os, re
+pbx_path = "ios/App/App.xcodeproj/project.pbxproj"
+with open(pbx_path, "r", encoding="utf-8") as f:
+    txt = f.read()
+
+team_id = os.environ["TEAM_ID"]
+profile_name = os.environ["PROFILE_NAME"]
+
+pattern = re.compile(
+    r"(504EC3181FED79650016851F /\* Release \*/ = \{[\s\S]*?buildSettings = \{)([\s\S]*?)(\};)"
+)
+def repl(m):
+    head, body, tail = m.group(1), m.group(2), m.group(3)
+    body = re.sub(r"\n\s*CODE_SIGN_STYLE = .*?;", "", body)
+    body = re.sub(r"\n\s*DEVELOPMENT_TEAM = .*?;", "", body)
+    body = re.sub(r"\n\s*PROVISIONING_PROFILE_SPECIFIER = .*?;", "", body)
+    body = re.sub(r'\n\s*"?CODE_SIGN_IDENTITY(?:\[sdk=iphoneos\*\])?"? = .*?;', "", body)
+    inject = (
+        f'\n\t\t\t\tCODE_SIGN_STYLE = Manual;'
+        f'\n\t\t\t\tDEVELOPMENT_TEAM = "{team_id}";'
+        f'\n\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "{profile_name}";'
+        f'\n\t\t\t\t"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Distribution";'
+        f'\n\t\t\t\tCODE_SIGN_IDENTITY = "Apple Distribution";'
+    )
+    return head + inject + body + tail
+
+new_txt, count = pattern.subn(repl, txt, count=1)
+if count != 1:
+    raise RuntimeError(f"Impossibile aggiornare Release config in project.pbxproj (count={count})")
+with open(pbx_path, "w", encoding="utf-8") as f:
+    f.write(new_txt)
+print("Updated Release signing settings for App target only.")
+PY
+
           # Supporta sia Swift Package Manager (App.xcodeproj) che CocoaPods (App.xcworkspace)
           if [ -d "ios/App/App.xcworkspace" ]; then
             BUILD_TARGET=(-workspace ios/App/App.xcworkspace)
@@ -140,10 +177,6 @@ jobs:
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath "$ARCHIVE_PATH" \
-            CODE_SIGN_STYLE=Manual \
-            DEVELOPMENT_TEAM="$TEAM_ID" \
-            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
-            CODE_SIGN_IDENTITY="Apple Distribution" \
             CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             MARKETING_VERSION="${{ github.event.inputs.marketing_version || '1.0.0' }}" \
             archive

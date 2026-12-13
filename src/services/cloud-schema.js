@@ -2,7 +2,7 @@
 // GENERATO da scripts/gen-cloud-schema.mjs a partire dallo schema reale di Supabase. Non modificare a mano.
 // t = tipo Postgres, n = nullable, d = ha un valore di default, g = colonna generata/non scrivibile.
 
-export const SYNCED_TABLES = ["settings","clients","projects","services_catalog","quotes","quote_items","quote_item_images","quote_extra_services","payments","todos","appointments","finance_transactions","trading_items","brain_documents","brain_memories","brain_nodes","brain_facts","brain_edges","body_exercise_columns","body_daily_logs","body_workout_entries","ai_note_queue","brain_assistant_profiles","brain_collection_folders","brain_collections","brain_waiting_items"];
+export const SYNCED_TABLES = ["settings","user_profiles","clients","projects","services_catalog","quotes","quote_items","quote_item_images","quote_extra_services","payments","todos","appointments","finance_transactions","trading_items","brain_documents","brain_memories","brain_nodes","brain_facts","brain_edges","body_exercise_columns","body_daily_logs","body_workout_entries","ai_note_queue","brain_assistant_profiles","brain_collection_folders","brain_collections","brain_waiting_items"];
 
 export const CLOUD_SCHEMA = {
  "settings": {
@@ -236,6 +236,44 @@ export const CLOUD_SCHEMA = {
   },
   "extra": {
    "t": "jsonb",
+   "n": false,
+   "d": true,
+   "g": false
+  }
+ },
+ "user_profiles": {
+  "user_id": {
+   "t": "uuid",
+   "n": false,
+   "d": false,
+   "g": false
+  },
+  "display_name": {
+   "t": "text",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "nutrition_targets": {
+   "t": "jsonb",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "extra": {
+   "t": "jsonb",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "created_at": {
+   "t": "timestamptz",
+   "n": false,
+   "d": true,
+   "g": false
+  },
+  "updated_at": {
+   "t": "timestamptz",
    "n": false,
    "d": true,
    "g": false

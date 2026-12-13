@@ -615,6 +615,7 @@ describe('BLOCCO C — Ingresso Unico, Router 3-Livelli, Second Brain Opzione 1 
       const fake = createFakeCloud();
       const { data: authData } = await fake.browser().auth.signUp({ email: 'owner@test.local', password: 'password123' });
       const ownerId = authData.user.id;
+      await fake.service().from('telegram_bot_subscribers').insert({ chat_id: 12345, user_id: ownerId, is_authorized: true });
       fake.tables.brain_memories.push({
         id: 'm-recipe-1',
         user_id: ownerId,

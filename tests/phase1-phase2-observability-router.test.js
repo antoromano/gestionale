@@ -383,6 +383,7 @@ describe('FASE 1 & FASE 2 — Osservabilità, Versioning System Prompt & Router 
 
       // Verifica anche il tracciamento su `telegram-webhook` (sia estrazione messaggio sia /ask)
       const { fake: fakeTg } = await makeSignedInFake();
+      await fakeTg.service().from('telegram_bot_subscribers').insert({ chat_id: 777, user_id: fakeTg.currentUid, is_authorized: true });
       const baseAiFetch = makeMultiProviderFetch({
         answerJson: {
           summary: '1 → spesa benzina',

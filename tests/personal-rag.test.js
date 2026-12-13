@@ -693,6 +693,7 @@ describe('25. Telegram /ask (STEP 5)', () => {
     fake = createFakeCloud();
     const { data } = await fake.browser().auth.signUp({ email: 'io@example.com', password: 'segreta123' });
     owner = data.user.id;
+    await fake.service().from('telegram_bot_subscribers').insert({ chat_id: OWNER_TG, user_id: owner, is_authorized: true });
   });
   afterEach(() => { cloud.stop(); vi.unstubAllGlobals(); });
 

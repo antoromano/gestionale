@@ -5,6 +5,7 @@
 import { generateId } from '../utils/id.js';
 import { DEFAULT_BODY_COLUMNS, parseWorkoutNotation } from '../utils/body-parser.js';
 import { DEFAULT_AI_ROUTING } from './ai-router.js';
+import { localCache, LOCAL_ONLY_SETTINGS } from './local-cache.js';
 import {
   getRecurrenceDates,
   getRecurrenceStart,
@@ -18,8 +19,44 @@ import {
   summarizeTrading,
 } from './finances.js';
 
-const STORAGE_KEY = 'gestionale_store_v1';
-const SETTINGS_KEY = 'gestionale_settings_v1';
+export const DEFAULT_NUTRITION_TARGETS = {
+  calories: 2200,
+  protein: 150,
+  carbs: 220,
+  fat: 70,
+};
+
+export const defaultUserProfile = {
+  display_name: '',
+  nutrition_targets: { ...DEFAULT_NUTRITION_TARGETS },
+};
+
+export function normalizeUserProfile(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const rawTargets = src.nutrition_targets && typeof src.nutrition_targets === 'object' ? src.nutrition_targets : {};
+  const num = (v, fallback) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : fallback;
+  };
+  return {
+    display_name: typeof src.display_name === 'string' ? src.display_name : '',
+    nutrition_targets: {
+      calories: num(rawTargets.calories, DEFAULT_NUTRITION_TARGETS.calories),
+      protein: num(rawTargets.protein, DEFAULT_NUTRITION_TARGETS.protein),
+      carbs: num(rawTargets.carbs, DEFAULT_NUTRITION_TARGETS.carbs),
+      fat: num(rawTargets.fat, DEFAULT_NUTRITION_TARGETS.fat),
+    },
+    ...(src.updated_at ? { updated_at: src.updated_at } : {}),
+  };
+}
+
+function stripDeviceSecrets(settings = {}) {
+  const clean = { ...settings };
+  for (const key of LOCAL_ONLY_SETTINGS) {
+    delete clean[key];
+  }
+  return clean;
+}
 
 export const defaultSettings = {
   app_name: 'Gestionale',
@@ -104,6 +141,7 @@ const TRASHABLE_COLLECTIONS = [
 function createEmptyData() {
   return {
     settings: { ...defaultSettings },
+    user_profile: normalizeUserProfile(defaultUserProfile),
     clients: [],
     projects: [],
     quotes: [],
@@ -140,6 +178,7 @@ function createEmptyData() {
 class Store {
   constructor() {
     this.data = createEmptyData();
+    this.currentUserId = null;
     this.listeners = new Set();
     this.entityHooks = new Set();
     this._batchDepth = 0;
@@ -151,29 +190,66 @@ class Store {
 
   init() {
     try {
-      if (typeof localStorage === 'undefined') return;
-      const savedSettings = localStorage.getItem(SETTINGS_KEY);
-      if (savedSettings) {
-        this.data.settings = { ...defaultSettings, ...JSON.parse(savedSettings) };
-      }
-
-      const savedData = localStorage.getItem(STORAGE_KEY);
-      if (savedData) {
-        const parsed = JSON.parse(savedData);
-        this.data = {
-          ...this.data,
-          ...parsed,
-          settings: { ...defaultSettings, ...(parsed.settings || this.data.settings) },
-        };
-      }
-
-      // Retrocompatibilità: le vecchie `expenses` confluiscono in finance_transactions (type = 'expense')
-      if (this.migrateLegacyExpenses() > 0) {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.data));
+      // Pulizia una tantum delle vecchie chiavi localStorage (5 MB): preserva prima le chiavi API locali
+      localCache.purgeLegacyLocalStorage();
+      const secrets = localCache.readDeviceSecrets();
+      if (Object.keys(secrets).length > 0) {
+        this.data.settings = { ...this.data.settings, ...secrets };
       }
     } catch (err) {
-      console.warn('Errore nel caricamento dei dati locali:', err);
+      console.warn('Errore inizializzazione store locale:', err);
     }
+  }
+
+  /**
+   * Carica la cache IndexedDB isolata per `userId` prima dell'avvio di `cloud.start()`.
+   * Non invoca `save()` né i `saveHooks` (nessun push cloud spurio).
+   */
+  async loadForUser(userId) {
+    this.currentUserId = userId || null;
+    localCache.setActiveUserId(this.currentUserId);
+
+    const secrets = localCache.readDeviceSecrets();
+    const fresh = createEmptyData();
+
+    if (userId) {
+      const cached = await localCache.readUserData(userId);
+      if (cached && typeof cached === 'object') {
+        Object.assign(fresh, cached);
+        fresh.settings = {
+          ...defaultSettings,
+          ...(cached.settings && typeof cached.settings === 'object' ? cached.settings : {}),
+          ...secrets,
+        };
+        fresh.user_profile = normalizeUserProfile(cached.user_profile);
+      } else {
+        fresh.settings = { ...defaultSettings, ...secrets };
+      }
+    } else {
+      fresh.settings = { ...defaultSettings, ...secrets };
+    }
+
+    this.data = fresh;
+    this.migrateLegacyExpenses();
+    this.notify();
+    return this.data;
+  }
+
+  /**
+   * Svuota lo store in memoria al logout SENZA invocare `save()` né `allowBulkDelete()`.
+   * Preserva solo le chiavi segrete per-dispositivo (`LOCAL_ONLY_SETTINGS`) necessarie per il client Supabase.
+   */
+  resetInMemory() {
+    this.currentUserId = null;
+    localCache.setActiveUserId(null);
+    const secrets = localCache.readDeviceSecrets();
+    const empty = createEmptyData();
+    empty.settings = { ...defaultSettings, ...secrets };
+    this.data = empty;
+    this._dirty = false;
+    this._batchDepth = 0;
+    this.emitEntityChange('*', 'clear', null);
+    this.notify();
   }
 
   /**
@@ -238,15 +314,20 @@ class Store {
       return;
     }
     try {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.data));
-        localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.data.settings));
-        this.notify();
+      // Chiavi API/segrete locali: restano solo su questo dispositivo (separazione netta dal cloud)
+      localCache.writeDeviceSecrets(this.data.settings);
+      // Cache dati utente: scrittura asincrona coalesced su IndexedDB isolato per `user_id`
+      if (this.currentUserId) {
+        localCache.writeUserData(this.currentUserId, {
+          ...this.data,
+          settings: stripDeviceSecrets(this.data.settings),
+        });
       }
+      this.notify();
     } catch (err) {
       console.error('Errore nel salvataggio del database locale:', err);
     }
-    // Hook di sincronizzazione (cloud): indipendente dalla disponibilità di localStorage
+    // Hook di sincronizzazione (cloud): indipendente dalla disponibilità di localStorage/IndexedDB
     for (const hook of this.saveHooks) {
       try {
         hook();
@@ -306,6 +387,32 @@ class Store {
     this.data.settings = { ...this.data.settings, ...partial, updated_at: new Date().toISOString() };
     this.save();
     return this.data.settings;
+  }
+
+  // --- USER PROFILE & NUTRITION TARGETS ---
+  getUserProfile() {
+    const p = normalizeUserProfile(this.data.user_profile);
+    return {
+      ...p,
+      nutrition_targets: { ...p.nutrition_targets },
+    };
+  }
+
+  updateUserProfile(partial = {}) {
+    const current = normalizeUserProfile(this.data.user_profile);
+    const nextTargets = partial.nutrition_targets && typeof partial.nutrition_targets === 'object'
+      ? { ...current.nutrition_targets, ...partial.nutrition_targets }
+      : current.nutrition_targets;
+    this.data.user_profile = {
+      ...normalizeUserProfile({
+        ...current,
+        ...partial,
+        nutrition_targets: nextTargets,
+      }),
+      updated_at: new Date().toISOString(),
+    };
+    this.save();
+    return this.getUserProfile();
   }
 
   // --- GENERIC CRUD CON SOFT-DELETE (CESTINO) ---
@@ -491,10 +598,13 @@ class Store {
   // --- HELPER MODULO BODY (MATRICE DIARIO, BIOMETRIA, NUTRIZIONE & ALLENAMENTO) ---
   getBodyColumns() {
     if (!Array.isArray(this.data.body_exercise_columns) || this.data.body_exercise_columns.length === 0) {
+      const nowIso = new Date().toISOString();
       this.data.body_exercise_columns = DEFAULT_BODY_COLUMNS.map(col => ({
         ...col,
+        id: generateId(), // UUID unico per utente: nessuna collisione multi-utente sulla PK
         is_deleted: false,
-        created_at: new Date().toISOString(),
+        created_at: nowIso,
+        updated_at: nowIso,
       }));
       this.save();
     }
@@ -588,12 +698,20 @@ class Store {
 
   upsertBodyWorkoutEntry(entryData = {}) {
     const dateStr = String(entryData.date || new Date().toISOString().split('T')[0]).split('T')[0];
-    const columnId = entryData.column_id;
-    if (!columnId) return null;
+    const requestedColId = entryData.column_id;
+    if (!requestedColId) return null;
 
     if (!this.data.body_workout_entries) this.data.body_workout_entries = [];
     const columns = this.getBodyColumns();
-    const colObj = columns.find(c => c.id === columnId);
+    let colObj = columns.find(c => c.id === requestedColId);
+    // Retrocompatibilità: risolve ID legacy (es. 'col-pull-up') o slug verso l'ID UUID della colonna dell'utente
+    if (!colObj) {
+      const legacyDef = DEFAULT_BODY_COLUMNS.find(c => c.id === requestedColId || c.slug === requestedColId);
+      if (legacyDef) {
+        colObj = columns.find(c => c.slug === legacyDef.slug) || null;
+      }
+    }
+    const columnId = colObj ? colObj.id : requestedColId;
 
     // Assicura che esista il daily log corrispondente per quella data
     let dailyLog = (this.data.body_daily_logs || []).find(l => !l.is_deleted && l.date === dateStr);

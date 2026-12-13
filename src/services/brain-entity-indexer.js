@@ -519,6 +519,9 @@ export function handleEntityChangeForIndexing(collection, action, item) {
 // ---------------------------------------------------------------------------
 
 export async function reindexAllGestionaleEntities({ onProgress = null, force = false } = {}) {
+  if (cloud.started && !cloud.fullBodyHistoryLoaded) {
+    await cloud.loadAllBodyHistory();
+  }
   const clients = store.getAll('clients');
   const quotes = store.getAll('quotes');
   const appointments = store.getAll('appointments');

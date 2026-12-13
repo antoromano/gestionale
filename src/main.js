@@ -21,10 +21,16 @@ import { buildShell, wireInbox, PAGE_TITLES } from './modules/shell.js';
 import { showAuthScreen, hideAuthScreen } from './modules/auth-screen.js';
 import { mountSyncStatus } from './modules/sync-status.js';
 import { getSupabase } from './services/supabase.js';
-import { getSession, signOut, onAuthChange } from './services/auth.js';
+import {
+  getSession,
+  onAuthChange,
+  performCleanSignOut,
+  handleAuthCallbackUrl,
+} from './services/auth.js';
 import { cloud } from './services/cloud.js';
+import { localCache } from './services/local-cache.js';
 import { exportFullBackup, openImportModal } from './modules/backup.js';
-import { shouldUseMobileUi } from './utils/device.js';
+import { shouldUseMobileUi, isNativeApp } from './utils/device.js';
 
 // Espone i moduli globalmente per interazioni rapide
 window._appModules = {
@@ -202,18 +208,32 @@ export class Router {
   }
 }
 
+let appStarted = false;
+let signingOut = false;
+
+async function handleSignOut() {
+  if (signingOut) return;
+  signingOut = true;
+  try {
+    await performCleanSignOut();
+  } finally {
+    location.reload();
+  }
+}
+
 async function startApp(session) {
+  if (!session?.user?.id) return;
+  if (appStarted && store.currentUserId === session.user.id) return;
+  appStarted = true;
+
   hideAuthScreen();
   document.body.classList.remove('is-locked');
   document.body.classList.add('is-loading');
 
   const client = getSupabase();
-  await cloud.start(client, session.user.id, {
-    confirmUploadLocal: async (count) => window.confirm(
-      `Ho trovato ${count} dati salvati solo in questo browser (versione precedente dell'app).\n\n` +
-      'OK = caricali nel cloud\nAnnulla = scartali e parti da zero (il cloud è la fonte unica dei dati)'
-    ),
-  });
+  // Carica la cache IndexedDB isolata per `user_id` prima dell'avvio della sincronizzazione cloud
+  await store.loadForUser(session.user.id);
+  await cloud.start(client, session.user.id);
 
   document.body.classList.remove('is-loading');
 
@@ -227,9 +247,6 @@ async function startApp(session) {
     }
     const { startMobileApp } = await import('./mobile/mobile-app.js');
     startMobileApp({ session });
-    onAuthChange((event) => {
-      if (event === 'SIGNED_OUT') location.reload();
-    });
     return;
   }
 
@@ -238,18 +255,97 @@ async function startApp(session) {
   wireInbox(window.appRouter);
   mountSyncStatus(document.querySelector('.top-actions'));
 
-  document.getElementById('logout-btn')?.addEventListener('click', async () => {
-    cloud.stop();
-    await signOut();
-    location.reload();
+  document.getElementById('logout-btn')?.addEventListener('click', () => {
+    handleSignOut();
   });
-  onAuthChange((event) => {
-    if (event === 'SIGNED_OUT') location.reload();
+}
+
+function showRecoveryScreen() {
+  cloud.stop();
+  appStarted = false;
+  document.body.classList.remove('is-loading');
+  document.body.classList.add('is-locked');
+  showAuthScreen({
+    initialMode: 'reset_password',
+    onSuccess: async (session) => {
+      const active = session || (await getSession());
+      if (active) await startApp(active);
+      else location.reload();
+    },
   });
+}
+
+async function wireNativeAuthDeepLinks() {
+  if (!isNativeApp()) return;
+  try {
+    const { App } = await import('@capacitor/app');
+    App.addListener('appUrlOpen', async ({ url }) => {
+      if (!url) return;
+      try {
+        const res = await handleAuthCallbackUrl(url);
+        if (!res.handled) return;
+        if (res.isRecovery) {
+          showRecoveryScreen();
+        } else if (res.session) {
+          await startApp(res.session);
+        }
+      } catch (err) {
+        console.warn('Errore callback Auth deep-link:', err?.message || err);
+      }
+    });
+  } catch {
+    /* Plugin @capacitor/app non disponibile */
+  }
 }
 
 async function boot() {
   document.body.classList.add('is-locked');
+
+  // Ascoltatore globale singolo per eventi Auth (PASSWORD_RECOVERY, SIGNED_OUT)
+  onAuthChange((event) => {
+    if (event === 'PASSWORD_RECOVERY') {
+      showRecoveryScreen();
+      return;
+    }
+    if (event === 'SIGNED_OUT' && !signingOut && appStarted) {
+      signingOut = true;
+      const uid = store.currentUserId || cloud.userId;
+      cloud.stop();
+      if (uid) localCache.cancelPending(uid);
+      store.resetInMemory();
+      location.reload();
+    }
+  });
+
+  await wireNativeAuthDeepLinks();
+
+  // Gestione link di recupero/conferma Web (PKCE `?code=` o hash `#type=recovery`)
+  const href = typeof window !== 'undefined' ? window.location.href : '';
+  const hasRecoveryHint = /type=recovery/i.test(href);
+  if (/[?&]code=/.test(href) || /access_token=/.test(href)) {
+    try {
+      const res = await handleAuthCallbackUrl(href);
+      if (res.handled && window.history?.replaceState) {
+        window.history.replaceState({}, document.title, window.location.pathname || '/');
+      }
+      if (res.isRecovery || hasRecoveryHint) {
+        showRecoveryScreen();
+        return;
+      }
+      if (res.session) {
+        await startApp(res.session);
+        return;
+      }
+    } catch (err) {
+      console.warn('Callback Auth Web non riuscito:', err?.message || err);
+    }
+  }
+
+  if (hasRecoveryHint) {
+    showRecoveryScreen();
+    return;
+  }
+
   const session = await getSession();
   if (!session) {
     showAuthScreen({ onSuccess: (s) => startApp(s) });

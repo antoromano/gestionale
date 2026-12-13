@@ -10,6 +10,7 @@ import {
   buildWizardPlan,
   suggestWizardMapping,
   commitImportPlan,
+  ensureBodyHistoryForImport,
   rollbackImportBatch,
   describeImportResult,
   estimateDuplicates,
@@ -316,7 +317,8 @@ export function mountImportPanel(host, { onImported = null } = {}) {
     }
   }
 
-  function finishImport() {
+  async function finishImport() {
+    await ensureBodyHistoryForImport(state.plan);
     const result = commitImportPlan(state.plan, store);
     const message = describeImportResult(result);
     const canRollback = Boolean(result.batchId && result.imported > 0 && (result.target === 'finance_transactions' || result.target === 'trading_items'));

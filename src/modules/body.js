@@ -5,6 +5,7 @@
 import { showToast } from '../utils/toast.js';
 import { openBodyMealPickerModal } from './body-meal-picker.js';
 import { store } from '../services/store.js';
+import { cloud } from '../services/cloud.js';
 import {
   parseWorkoutNotation,
   calculateColumnRecoveryStatus,
@@ -44,6 +45,7 @@ export function renderBody(container, router) {
   const columns = store.getBodyColumns();
   const dailyLogs = store.getAll('body_daily_logs');
   const workoutEntries = store.getAll('body_workout_entries');
+  const nutritionTargets = store.getUserProfile().nutrition_targets;
 
   if (!selectedProgressionColumnId && columns.length > 0) {
     selectedProgressionColumnId = columns[0].id;
@@ -106,11 +108,12 @@ export function renderBody(container, router) {
         <div class="kpi-label">${icon('flame', 13)} <span>Media Kcal & Macro (7gg)</span></div>
         <div class="kpi-value positive">
           ${trends.avgCalories7d !== null ? `${trends.avgCalories7d} kcal` : '—'}
+          <span class="text-xs text-tertiary mono" style="font-weight:500;">/ ${nutritionTargets.calories}</span>
         </div>
         <div class="cluster-xs mt-1 mono">
-          <span class="badge badge-blue badge-sm">P: ${trends.avgProtein7d ?? '—'}g</span>
-          <span class="badge badge-yellow badge-sm">C: ${trends.avgCarbs7d ?? '—'}g</span>
-          <span class="badge badge-gray badge-sm">G: ${trends.avgFat7d ?? '—'}g</span>
+          <span class="badge badge-blue badge-sm" title="Target proteine: ${nutritionTargets.protein}g">P: ${trends.avgProtein7d ?? '—'}/${nutritionTargets.protein}g</span>
+          <span class="badge badge-yellow badge-sm" title="Target carboidrati: ${nutritionTargets.carbs}g">C: ${trends.avgCarbs7d ?? '—'}/${nutritionTargets.carbs}g</span>
+          <span class="badge badge-gray badge-sm" title="Target grassi: ${nutritionTargets.fat}g">G: ${trends.avgFat7d ?? '—'}/${nutritionTargets.fat}g</span>
         </div>
       </div>
 
@@ -248,6 +251,8 @@ function renderMatrixDiaryView(matrixDates, columns, dailyLogs, workoutEntries, 
             <option value="7" ${daysWindowLimit === 7 ? 'selected' : ''}>Ultimi 7 giorni</option>
             <option value="14" ${daysWindowLimit === 14 ? 'selected' : ''}>Ultimi 14 giorni</option>
             <option value="30" ${daysWindowLimit === 30 ? 'selected' : ''}>Ultimi 30 giorni</option>
+            <option value="90" ${daysWindowLimit === 90 ? 'selected' : ''}>Ultimi 90 giorni</option>
+            <option value="3650" ${daysWindowLimit === 3650 ? 'selected' : ''}>Tutto lo storico</option>
           </select>
         </div>
       </div>
@@ -1167,12 +1172,22 @@ function bindBodyEvents(container, router, columns) {
     btn.addEventListener('click', () => {
       activeSubView = btn.getAttribute('data-view');
       renderBody(container, router);
+      if (activeSubView === 'progressions' && cloud.started && !cloud.fullBodyHistoryLoaded) {
+        cloud.loadAllBodyHistory().then(loaded => {
+          if (loaded && activeSubView === 'progressions') renderBody(container, router);
+        });
+      }
     });
   });
 
   container.querySelector('#body-days-window-select')?.addEventListener('change', (e) => {
     daysWindowLimit = parseInt(e.target.value, 10) || 14;
     renderBody(container, router);
+    if (daysWindowLimit > 90 && cloud.started && !cloud.fullBodyHistoryLoaded) {
+      cloud.loadAllBodyHistory().then(loaded => {
+        if (loaded) renderBody(container, router);
+      });
+    }
   });
 
   container.querySelectorAll('.matrix-bio-cell').forEach(cell => {
@@ -1200,6 +1215,11 @@ function bindBodyEvents(container, router, columns) {
       selectedProgressionColumnId = el.getAttribute('data-col');
       activeSubView = 'progressions';
       renderBody(container, router);
+      if (cloud.started && !cloud.fullBodyHistoryLoaded) {
+        cloud.loadAllBodyHistory().then(loaded => {
+          if (loaded && activeSubView === 'progressions') renderBody(container, router);
+        });
+      }
     });
   });
 
@@ -1319,6 +1339,9 @@ function seedNotebookSampleData() {
     return d.toISOString().split('T')[0];
   };
 
+  const cols = store.getBodyColumns();
+  const colIdBySlug = (slug) => cols.find(c => c.slug === slug)?.id || slug;
+
   const d4 = getOffsetDate(4);
   const d3 = getOffsetDate(3);
   const d2 = getOffsetDate(2);
@@ -1326,22 +1349,22 @@ function seedNotebookSampleData() {
   const d0 = getOffsetDate(0);
 
   store.upsertBodyDailyLog({ date: d4, sleep_hours: 7.5, body_weight_kg: 75.6, calories_kcal: 2450, protein_g: 165, carbs_g: 280, fat_g: 75 });
-  store.upsertBodyWorkoutEntry({ date: d4, column_id: 'col-pull-up', raw_notation: '20(10,10,10,10)', rpe: 8, rest_seconds: 120, feeling: 'buono' });
-  store.upsertBodyWorkoutEntry({ date: d4, column_id: 'col-dips', raw_notation: '20(10,10,12,12)', rpe: 8, rest_seconds: 120, feeling: 'ottimo' });
-  store.upsertBodyWorkoutEntry({ date: d4, column_id: 'col-affondi', raw_notation: '20(12,12,12,15)', rpe: 7.5, rest_seconds: 90 });
+  store.upsertBodyWorkoutEntry({ date: d4, column_id: colIdBySlug('pull_up'), raw_notation: '20(10,10,10,10)', rpe: 8, rest_seconds: 120, feeling: 'buono' });
+  store.upsertBodyWorkoutEntry({ date: d4, column_id: colIdBySlug('dips'), raw_notation: '20(10,10,12,12)', rpe: 8, rest_seconds: 120, feeling: 'ottimo' });
+  store.upsertBodyWorkoutEntry({ date: d4, column_id: colIdBySlug('affondi'), raw_notation: '20(12,12,12,15)', rpe: 7.5, rest_seconds: 90 });
 
   store.upsertBodyDailyLog({ date: d3, sleep_hours: 7.0, body_weight_kg: 75.4, calories_kcal: 2600, protein_g: 170, carbs_g: 310, fat_g: 72 });
-  store.upsertBodyWorkoutEntry({ date: d3, column_id: 'col-push-up', raw_notation: 'Pseudo Planche (10,10,10)', rpe: 8, rest_seconds: 90 });
-  store.upsertBodyWorkoutEntry({ date: d3, column_id: 'col-femo', raw_notation: 'Singolo Arto (15,20,20)', rpe: 8 });
-  store.upsertBodyWorkoutEntry({ date: d3, column_id: 'col-stacchi', raw_notation: 'Singolo Arto 10(10,10,10)', rpe: 7.5 });
-  store.upsertBodyWorkoutEntry({ date: d3, column_id: 'col-cardio-sport', raw_notation: '1.5h Basket', feeling: 'ottimo' });
+  store.upsertBodyWorkoutEntry({ date: d3, column_id: colIdBySlug('push_up'), raw_notation: 'Pseudo Planche (10,10,10)', rpe: 8, rest_seconds: 90 });
+  store.upsertBodyWorkoutEntry({ date: d3, column_id: colIdBySlug('femo'), raw_notation: 'Singolo Arto (15,20,20)', rpe: 8 });
+  store.upsertBodyWorkoutEntry({ date: d3, column_id: colIdBySlug('stacchi'), raw_notation: 'Singolo Arto 10(10,10,10)', rpe: 7.5 });
+  store.upsertBodyWorkoutEntry({ date: d3, column_id: colIdBySlug('cardio_sport'), raw_notation: '1.5h Basket', feeling: 'ottimo' });
 
   store.upsertBodyDailyLog({ date: d2, sleep_hours: 8.0, body_weight_kg: 75.3, calories_kcal: 2400, protein_g: 160, carbs_g: 265, fat_g: 75, is_rest_day: true });
 
   store.upsertBodyDailyLog({ date: d1, sleep_hours: 7.5, body_weight_kg: 75.2, calories_kcal: 2520, protein_g: 168, carbs_g: 290, fat_g: 74 });
-  store.upsertBodyWorkoutEntry({ date: d1, column_id: 'col-pull-up', raw_notation: '20(11,11,11,11) + Presa Larga (15,15)', rpe: 8.5, rest_seconds: 120, feeling: 'ottimo', detailed_notes: 'Progressione +1 rep su tutte le 4 serie con 20kg!' });
-  store.upsertBodyWorkoutEntry({ date: d1, column_id: 'col-dips', raw_notation: '20(12,12,12,12)', rpe: 8, rest_seconds: 120, feeling: 'ottimo' });
-  store.upsertBodyWorkoutEntry({ date: d1, column_id: 'col-squat-sissy', raw_notation: 'Sissy Squat (10,10,10)', rpe: 8 });
+  store.upsertBodyWorkoutEntry({ date: d1, column_id: colIdBySlug('pull_up'), raw_notation: '20(11,11,11,11) + Presa Larga (15,15)', rpe: 8.5, rest_seconds: 120, feeling: 'ottimo', detailed_notes: 'Progressione +1 rep su tutte le 4 serie con 20kg!' });
+  store.upsertBodyWorkoutEntry({ date: d1, column_id: colIdBySlug('dips'), raw_notation: '20(12,12,12,12)', rpe: 8, rest_seconds: 120, feeling: 'ottimo' });
+  store.upsertBodyWorkoutEntry({ date: d1, column_id: colIdBySlug('squat_sissy'), raw_notation: 'Sissy Squat (10,10,10)', rpe: 8 });
 
   store.upsertBodyDailyLog({ date: d0, sleep_hours: 7.5, body_weight_kg: 75.1, calories_kcal: 2500, protein_g: 165, carbs_g: 285, fat_g: 75 });
 }

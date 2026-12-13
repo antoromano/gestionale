@@ -1,28 +1,40 @@
 // tests/cloud.test.js
-// Sincronizzazione cloud-first: l'app e il bot Telegram devono vedere gli stessi dati.
-// Usa un Supabase finto ma severo (schema reale, RLS, vincoli) invece di mock che dicono sempre "ok".
+// Sincronizzazione cloud-first multi-utente: Supabase è l'unica fonte di verità, cache locale IndexedDB isolata per user_id.
+// Usa un Supabase finto ma severo (schema reale, RLS multi-utente, vincoli univoci per utente) invece di mock che dicono sempre "ok".
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { store } from '../src/services/store.js';
-import { cloud, toRow, fromRow } from '../src/services/cloud.js';
+import { cloud, toRow, fromRow, hashOf } from '../src/services/cloud.js';
+import { localCache, LEGACY_LOCAL_STORAGE_KEYS, DEVICE_SECRETS_KEY } from '../src/services/local-cache.js';
+import { saveQuoteDraft, getQuoteDraft } from '../src/utils/indexed-db.js';
+import { setSupabaseForTests } from '../src/services/supabase.js';
+import { signUp, deleteAccount, performCleanSignOut } from '../src/services/auth.js';
 import { createFakeCloud } from './helpers/fake-supabase.js';
 
-async function signedInClient(fake) {
-  const { data } = await fake.browser().auth.signUp({ email: 'io@example.com', password: 'segreta123' });
-  return { client: fake.browser(), userId: data.user.id };
+async function registerUser(fake, email = 'io@example.com', password = 'segreta123') {
+  const { data, error } = await fake.browser().auth.signUp({ email, password });
+  if (error) throw new Error(error.message);
+  return { client: fake.browserFor(data.user.id), userId: data.user.id };
 }
 
-describe('17. Cloud-first: sincronizzazione app ↔ Supabase', () => {
+describe('17. Cloud-first multi-utente: sincronizzazione app ↔ Supabase & cache IndexedDB per user_id', () => {
   let fake;
   beforeEach(() => {
-    store.clearAll();
+    cloud.stop();
+    localCache._resetMemoryForTests();
+    store.resetInMemory();
+    setSupabaseForTests(null);
     fake = createFakeCloud();
   });
   afterEach(() => {
     cloud.stop();
+    setSupabaseForTests(null);
+    localCache._resetMemoryForTests();
+    store.resetInMemory();
   });
 
   it('1. una modifica locale arriva nel cloud col tuo user_id; i campi senza colonna finiscono in `extra`', async () => {
-    const { client, userId } = await signedInClient(fake);
+    const { client, userId } = await registerUser(fake);
+    await store.loadForUser(userId);
     await cloud.start(client, userId);
 
     const c = store.create('clients', { type: 'company', company_name: 'TechCorp', stack: 'Next.js', staging_url: 'https://stage.techcorp.it', maintenance_contracts: [{ amount: 300 }] });
@@ -39,7 +51,8 @@ describe('17. Cloud-first: sincronizzazione app ↔ Supabase', () => {
   });
 
   it('2. aggiornamenti, cestino ed eliminazioni definitive si propagano; le colonne generate non vengono mai inviate', async () => {
-    const { client, userId } = await signedInClient(fake);
+    const { client, userId } = await registerUser(fake);
+    await store.loadForUser(userId);
     await cloud.start(client, userId);
 
     const item = store.create('trading_items', { title: 'GoPro', purchase_price: 100, extra_costs: 20 });
@@ -59,37 +72,220 @@ describe('17. Cloud-first: sincronizzazione app ↔ Supabase', () => {
     expect(fake.tables.trading_items).toHaveLength(0);
   });
 
-  it('3. IL BUG ORIGINALE: righe scritte dal bot senza proprietario sono invisibili finché non esiste il tuo account, poi vengono adottate e compaiono nell\'app', async () => {
-    // Il bot (service role) scrive prima che esista un utente → user_id vuoto
-    const botDb = fake.service();
-    await botDb.from('body_exercise_columns').insert({ id: 'col-pull-up', name: 'Pull Up', slug: 'pull_up', category: 'pull' });
-    const { error } = await botDb.from('body_daily_logs').insert({ date: '2026-11-11', body_weight_kg: 75.1, calories_kcal: 2450 });
-    expect(error).toBeNull();
-    expect(fake.tables.body_daily_logs[0].user_id).toBeUndefined();
+  it('3. multi-utente: Utente A e Utente B possono registrarsi e usare le stesse colonne Body e nodi Brain senza collisioni né leak', async () => {
+    const userA = await registerUser(fake, 'alice@example.com', 'passAlice123');
+    const userB = await registerUser(fake, 'bob@example.com', 'passBob123');
+    expect(fake.users).toHaveLength(2);
+    expect(fake.tables.user_profiles).toHaveLength(2);
 
-    // Un client senza login non vede nulla (RLS)
-    const anon = await fake.browser().from('body_daily_logs').select('*');
-    expect(anon.error).toBeTruthy();
+    // Utente A: inizializza colonne Body di default (UUID unici) + nodo Brain "React" + cliente + profilo
+    await store.loadForUser(userA.userId);
+    await cloud.start(userA.client, userA.userId);
+    const colsA = store.getBodyColumns();
+    expect(colsA.length).toBeGreaterThan(0);
+    expect(colsA.every(c => c.id !== 'col-pull-up')).toBe(true);
+    store.create('brain_nodes', { label: 'React', node_type: 'technology', properties: { owner: 'A' } });
+    store.create('clients', { type: 'company', company_name: 'Cliente di Alice' });
+    store.updateUserProfile({ display_name: 'Alice', nutrition_targets: { calories: 2100, protein: 140, carbs: 200, fat: 65 } });
+    await cloud.flush();
+    await localCache.flush(userA.userId);
+    expect(cloud.getStatus().state).toBe('idle');
+    expect(cloud.getStatus().failedRows).toBe(0);
 
-    // Registrazione: la migration adotta le righe orfane
-    const { client, userId } = await signedInClient(fake);
-    expect(fake.tables.body_daily_logs[0].user_id).toBe(userId);
-    await cloud.start(client, userId);
+    // Logout pulito di Utente A (resetInMemory senza save() né allowBulkDelete())
+    setSupabaseForTests(userA.client);
+    await performCleanSignOut();
+    expect(store.getAll('clients')).toHaveLength(0);
+    // I dati cloud di Alice restano intatti dopo il logout
+    expect(fake.tables.clients.filter(c => c.user_id === userA.userId)).toHaveLength(1);
 
-    const log = store.getAll('body_daily_logs').find(l => l.date === '2026-11-11');
-    expect(log).toBeDefined();
-    expect(log.body_weight_kg).toBe(75.1);
+    // Utente B: inizializza le proprie colonne Body di default + stesso nodo Brain "React"
+    await store.loadForUser(userB.userId);
+    await cloud.start(userB.client, userB.userId);
+    expect(store.getAll('clients')).toHaveLength(0); // nessuna contaminazione dalla cache di Alice
+    const colsB = store.getBodyColumns();
+    expect(colsB.length).toBe(colsA.length);
+    expect(colsB[0].id).not.toBe(colsA[0].id); // nessuna collisione su PK `body_exercise_columns.id`
+    store.create('brain_nodes', { label: 'React', node_type: 'technology', properties: { owner: 'B' } });
+    store.create('clients', { type: 'company', company_name: 'Cliente di Bob' });
+    await cloud.flush();
+    expect(cloud.getStatus().state).toBe('idle');
+    expect(cloud.getStatus().failedRows).toBe(0);
+
+    // Nel cloud convivono entrambi i nodi "React" e le colonne Body dei due utenti
+    expect(fake.tables.brain_nodes.filter(n => n.label === 'React')).toHaveLength(2);
+    expect(fake.tables.body_exercise_columns.filter(c => c.slug === 'pull_up')).toHaveLength(2);
+    // RLS isola i clienti
+    const bobClients = await userB.client.from('clients').select('*');
+    expect(bobClients.data.map(c => c.company_name)).toEqual(['Cliente di Bob']);
   });
 
-  it('4. un solo utente: dopo il primo account le registrazioni sono chiuse', async () => {
-    await signedInClient(fake);
-    const second = await fake.browser().auth.signUp({ email: 'altro@example.com', password: 'xxxxxxxx' });
-    expect(second.error.message).toMatch(/Registrazioni chiuse/);
-    expect(fake.users).toHaveLength(1);
+  it('4. isolamento cache IndexedDB per user_id, bozze preventivi isolate, assenza di confirmUploadLocal e pulizia localStorage legacy', async () => {
+    // Simula vecchie chiavi localStorage (5 MB legacy) + chiave API locale da preservare
+    const memLS = new Map([
+      ['gestionale_store_v1', JSON.stringify({ clients: [{ id: 'old', company_name: 'Vecchio' }] })],
+      ['gestionale_settings_v1', JSON.stringify({ business_name: 'Old', gemini_api_key: 'MY_LOCAL_KEY' })],
+      ['gestionale_cloud_snapshot_v1', '{}'],
+      ['gestionale_cloud_lastpull_v1', '{}'],
+    ]);
+    globalThis.localStorage = {
+      getItem: k => (memLS.has(k) ? memLS.get(k) : null),
+      setItem: (k, v) => memLS.set(k, String(v)),
+      removeItem: k => memLS.delete(k),
+    };
+    try {
+      const removed = localCache.purgeLegacyLocalStorage({ force: true });
+      expect(removed).toBe(true);
+      for (const legacyKey of LEGACY_LOCAL_STORAGE_KEYS) {
+        expect(memLS.has(legacyKey)).toBe(false);
+      }
+      expect(JSON.parse(memLS.get(DEVICE_SECRETS_KEY))).toEqual({ gemini_api_key: 'MY_LOCAL_KEY' });
+
+      const userA = await registerUser(fake, 'a@example.com', 'password123');
+      const userB = await registerUser(fake, 'b@example.com', 'password123');
+
+      // Utente A salva dati e una bozza preventivo
+      await store.loadForUser(userA.userId);
+      await cloud.start(userA.client, userA.userId);
+      store.create('todos', { title: 'Todo di A', priority: 'media', compensation_mode: 'none', source: 'manual', is_completed: false });
+      await saveQuoteDraft('draft-1', { title: 'Preventivo segreto A' });
+      await cloud.flush();
+      await localCache.flush(userA.userId);
+
+      // Nessun popup confirmUploadLocal viene mai invocato e nessun dato utente finisce nelle chiavi legacy localStorage
+      expect(memLS.has('gestionale_store_v1')).toBe(false);
+      expect(memLS.has('gestionale_cloud_snapshot_v1')).toBe(false);
+
+      // Switch a Utente B: bozza e store di A non visibili
+      setSupabaseForTests(userA.client);
+      await performCleanSignOut();
+      await store.loadForUser(userB.userId);
+      await cloud.start(userB.client, userB.userId);
+      expect(store.getAll('todos')).toHaveLength(0);
+      expect(await getQuoteDraft('draft-1')).toBeNull();
+
+      // Ritorno a Utente A: ritrova la sua cache e la sua bozza
+      setSupabaseForTests(userB.client);
+      await performCleanSignOut();
+      await store.loadForUser(userA.userId);
+      expect(store.getAll('todos').map(t => t.title)).toEqual(['Todo di A']);
+      expect(await getQuoteDraft('draft-1')).toEqual({ title: 'Preventivo segreto A' });
+    } finally {
+      delete globalThis.localStorage;
+    }
+  });
+
+  it('4b. hash compatto canonico (indipendente dall\'ordine delle chiavi) e migrazione pulita da snapshot JSON legacy v1', async () => {
+    const h1 = hashOf({ b: 2, a: 1, nested: { z: true, y: null }, updated_at: '2026-01-01T00:00:00Z' });
+    const h2 = hashOf({ a: 1, nested: { y: undefined, z: true }, b: 2, updated_at: '2026-12-31T23:59:59Z' });
+    expect(h1).toBe(h2);
+    expect(h1).toMatch(/^v2:[0-9a-f]{16}$/);
+    expect(h1.length).toBe(19);
+
+    // Simula uno snapshot v1 (JSON completo) salvato in IndexedDB per l'utente: alla partenza viene migrato in v2 senza spurie
+    const { client, userId } = await registerUser(fake, 'migrate@example.com', 'password123');
+    const todo = { id: '00000000-0000-4000-8000-000000000777', user_id: userId, title: 'Migrato', priority: 'media', compensation_mode: 'none', source: 'manual', is_completed: false, is_deleted: false };
+    await fake.service().from('todos').insert(todo);
+    localCache.writeMeta(userId, {
+      snapshot: { todos: { [todo.id]: JSON.stringify({ id: todo.id, title: 'Migrato' }) } },
+      lastPull: {},
+    });
+    await localCache.flush(userId);
+
+    await store.loadForUser(userId);
+    await cloud.start(client, userId);
+    expect(cloud.snapshot.todos[todo.id]).toMatch(/^v2:[0-9a-f]{16}$/);
+    expect(store.getById('todos', todo.id)?.title).toBe('Migrato');
+  });
+
+  it('4c. hydrate a finestra 90gg su body_daily_logs e body_workout_entries: nessuna perdita dello storico e caricamento on-demand', async () => {
+    const { client, userId } = await registerUser(fake, 'body@example.com', 'password123');
+    const today = new Date().toISOString().slice(0, 10);
+    const oldDate = '2024-01-15';
+
+    // Inserisce nel cloud 1 log recente e 1 log storico (oltre 90 giorni)
+    const { data: colRow } = await fake.service().from('body_exercise_columns').insert({
+      user_id: userId, name: 'Pull Up', slug: 'pull_up', category: 'pull', position: 0, is_active: true,
+    }).select('id').single();
+    const { data: recentLog } = await fake.service().from('body_daily_logs').insert({
+      user_id: userId, date: today, body_weight_kg: 75.0, calories_kcal: 2400,
+    }).select('id').single();
+    const { data: oldLog } = await fake.service().from('body_daily_logs').insert({
+      user_id: userId, date: oldDate, body_weight_kg: 78.5, calories_kcal: 2700,
+    }).select('id').single();
+    await fake.service().from('body_workout_entries').insert([
+      { user_id: userId, daily_log_id: recentLog.id, date: today, column_id: colRow.id, raw_notation: '20(10,10,10)', feeling: 'buono' },
+      { user_id: userId, daily_log_id: oldLog.id, date: oldDate, column_id: colRow.id, raw_notation: '15(8,8,8)', feeling: 'buono' },
+    ]);
+
+    // 1. Primo hydrate: carica solo la finestra 90gg (il log del 2024 resta nel cloud ma non appesantisce il boot)
+    await store.loadForUser(userId);
+    await cloud.start(client, userId);
+    expect(store.getAll('body_daily_logs').map(l => l.date)).toEqual([today]);
+    expect(store.getAll('body_workout_entries').map(e => e.date)).toEqual([today]);
+    expect(fake.tables.body_daily_logs).toHaveLength(2); // storico intatto nel cloud (nessun DELETE!)
+
+    // 2. Caricamento on-demand dello storico completo
+    const loaded = await cloud.loadAllBodyHistory();
+    expect(loaded).toBe(true);
+    expect(store.getAll('body_daily_logs').map(l => l.date).sort()).toEqual([oldDate, today]);
+    expect(store.getAll('body_workout_entries').map(e => e.date).sort()).toEqual([oldDate, today]);
+    await localCache.flush(userId);
+
+    // 3. Riavvio con cache calda (che contiene già la riga del 2024): il nuovo hydrate a finestra 90gg
+    //    NON deve cancellare la riga vecchia dalla cache né inviare DELETE al cloud!
+    cloud.stop();
+    await store.loadForUser(userId);
+    await cloud.start(client, userId);
+    await cloud.flush();
+    expect(store.getAll('body_daily_logs').map(l => l.date).sort()).toEqual([oldDate, today]);
+    expect(fake.tables.body_daily_logs).toHaveLength(2);
+    expect(fake.tables.body_workout_entries).toHaveLength(2);
+  });
+
+  it('4d. eliminazione account (App Store 5.1.1(v)) e signUp con email confirmation attiva', async () => {
+    // Email confirmation attiva: signUp NON chiama signIn e restituisce needsEmailConfirmation: true
+    fake.state.requireEmailConfirmation = true;
+    setSupabaseForTests(fake.browser());
+    const pending = await signUp('nuovo@example.com', 'segreta123');
+    expect(pending.session).toBeNull();
+    expect(pending.needsEmailConfirmation).toBe(true);
+    fake.state.requireEmailConfirmation = false;
+
+    // Utente A e Utente B attivi
+    const userA = await registerUser(fake, 'del-a@example.com', 'password123');
+    const userB = await registerUser(fake, 'keep-b@example.com', 'password123');
+
+    await store.loadForUser(userA.userId);
+    await cloud.start(userA.client, userA.userId);
+    store.create('clients', { type: 'company', company_name: 'A Srl' });
+    store.create('projects', { name: 'Progetto A', status: 'active' });
+    await saveQuoteDraft('draft-a', { title: 'Bozza A' });
+    await cloud.flush();
+    await localCache.flush(userA.userId);
+
+    await fake.service().from('clients').insert({ user_id: userB.userId, type: 'company', company_name: 'B Srl' });
+
+    // Eliminazione account di Utente A: rimuove utente, tutti i suoi record cloud e la sua cache IndexedDB
+    setSupabaseForTests(userA.client);
+    await deleteAccount();
+    await performCleanSignOut({ clearUserCache: true });
+
+    expect(fake.users.some(u => u.id === userA.userId)).toBe(false);
+    expect(fake.tables.clients.filter(c => c.user_id === userA.userId)).toHaveLength(0);
+    expect(fake.tables.projects.filter(p => p.user_id === userA.userId)).toHaveLength(0);
+    expect(fake.tables.user_profiles.filter(p => p.user_id === userA.userId)).toHaveLength(0);
+    expect(await localCache.readUserData(userA.userId)).toBeNull();
+    expect(await getQuoteDraft('draft-a', userA.userId)).toBeNull();
+
+    // Utente B e i suoi dati restano completamente intatti
+    expect(fake.users.some(u => u.id === userB.userId)).toBe(true);
+    expect(fake.tables.clients.filter(c => c.user_id === userB.userId)).toHaveLength(1);
   });
 
   it('5. dal bot all\'app: un dato scritto dal bot dopo il login arriva in tempo reale e con l\'aggiornamento periodico', async () => {
-    const { client, userId } = await signedInClient(fake);
+    const { client, userId } = await registerUser(fake);
+    await store.loadForUser(userId);
     await cloud.start(client, userId);
     expect(store.getAll('finance_transactions')).toHaveLength(0);
 
@@ -107,7 +303,8 @@ describe('17. Cloud-first: sincronizzazione app ↔ Supabase', () => {
   });
 
   it('6. conflitti: la modifica locale non ancora inviata batte quella del cloud; l\'eliminazione fatta altrove rimuove la riga locale', async () => {
-    const { client, userId } = await signedInClient(fake);
+    const { client, userId } = await registerUser(fake);
+    await store.loadForUser(userId);
     await cloud.start(client, userId);
 
     const a = store.create('todos', { title: 'Da tenere', priority: 'media', compensation_mode: 'none', source: 'manual', is_completed: false });
@@ -127,33 +324,34 @@ describe('17. Cloud-first: sincronizzazione app ↔ Supabase', () => {
     expect(fake.tables.todos.find(r => r.id === a.id).title).toBe('Titolo locale non inviato');
   });
 
-  it('6b. dopo un riavvio lo stato sincronizzato è ricordato: le modifiche offline non vengono perse e le eliminazioni altrove sì applicate', async () => {
-    const memory = new Map();
-    globalThis.localStorage = { getItem: k => (memory.has(k) ? memory.get(k) : null), setItem: (k, v) => memory.set(k, String(v)), removeItem: k => memory.delete(k) };
-    try {
-      const { client, userId } = await signedInClient(fake);
-      await cloud.start(client, userId);
-      const keep = store.create('todos', { title: 'Originale', priority: 'media', compensation_mode: 'none', source: 'manual', is_completed: false });
-      const gone = store.create('todos', { title: 'Sparirà', priority: 'media', compensation_mode: 'none', source: 'manual', is_completed: false });
-      await cloud.flush();
-      cloud.stop();
+  it('6b. dopo un riavvio lo stato sincronizzato è ricordato in IndexedDB: le modifiche offline non vengono perse e le eliminazioni altrove sì applicate', async () => {
+    const { client, userId } = await registerUser(fake);
+    await store.loadForUser(userId);
+    await cloud.start(client, userId);
+    const keep = store.create('todos', { title: 'Originale', priority: 'media', compensation_mode: 'none', source: 'manual', is_completed: false });
+    const gone = store.create('todos', { title: 'Sparirà', priority: 'media', compensation_mode: 'none', source: 'manual', is_completed: false });
+    await cloud.flush();
+    await localCache.flush(userId);
+    cloud.stop();
 
-      // offline: modifica locale; nel frattempo il cloud cambia e un altro dispositivo elimina "gone"
-      store.update('todos', keep.id, { title: 'Modificato offline' });
-      await fake.service().from('todos').update({ title: 'Cambiato nel cloud' }).eq('id', keep.id);
-      await fake.service().from('todos').delete().eq('id', gone.id);
+    // offline: modifica locale; nel frattempo il cloud cambia e un altro dispositivo elimina "gone"
+    store.update('todos', keep.id, { title: 'Modificato offline' });
+    await localCache.flush(userId);
+    await fake.service().from('todos').update({ title: 'Cambiato nel cloud' }).eq('id', keep.id);
+    await fake.service().from('todos').delete().eq('id', gone.id);
 
-      await cloud.start(client, userId); // riavvio con snapshot persistente
-      await cloud.flush();
-      expect(fake.tables.todos.find(r => r.id === keep.id).title).toBe('Modificato offline');
-      expect(store.getById('todos', gone.id)).toBeNull();
-    } finally {
-      delete globalThis.localStorage;
-    }
+    // Simula un vero riavvio: svuota la RAM e ricarica da IndexedDB per userId
+    store.resetInMemory();
+    await store.loadForUser(userId);
+    await cloud.start(client, userId);
+    await cloud.flush();
+    expect(fake.tables.todos.find(r => r.id === keep.id).title).toBe('Modificato offline');
+    expect(store.getById('todos', gone.id)).toBeNull();
   });
 
   it('7. una riga rifiutata dal database non blocca le altre e l\'errore è VISIBILE (mai silenzioso)', async () => {
-    const { client, userId } = await signedInClient(fake);
+    const { client, userId } = await registerUser(fake);
+    await store.loadForUser(userId);
     await cloud.start(client, userId);
 
     store.create('clients', { type: 'company', company_name: 'Valido' });
@@ -168,7 +366,8 @@ describe('17. Cloud-first: sincronizzazione app ↔ Supabase', () => {
   });
 
   it('8. offline: l\'errore di rete è segnalato come "offline" e le modifiche partono appena torna la rete', async () => {
-    const { client, userId } = await signedInClient(fake);
+    const { client, userId } = await registerUser(fake);
+    await store.loadForUser(userId);
     await cloud.start(client, userId);
 
     fake.failNext('clients', { message: 'Failed to fetch' });
@@ -183,13 +382,14 @@ describe('17. Cloud-first: sincronizzazione app ↔ Supabase', () => {
   });
 
   it('9. protezione: una cancellazione di massa accidentale viene bloccata, quella voluta (reset) passa', async () => {
-    const { client, userId } = await signedInClient(fake);
+    const { client, userId } = await registerUser(fake);
+    await store.loadForUser(userId);
     await cloud.start(client, userId);
     for (let i = 0; i < 15; i++) store.create('todos', { title: `T${i}`, priority: 'media', compensation_mode: 'none', source: 'manual', is_completed: false });
     await cloud.flush();
     expect(fake.tables.todos).toHaveLength(15);
 
-    store.bulkDeleteAllowedUntil = 0; // (il reset del test precedente aveva aperto il permesso)
+    store.bulkDeleteAllowedUntil = 0;
     store.data.todos = []; // bug o cache svuotata per errore: nessun permesso esplicito
     store.save();
     await cloud.flush();
@@ -205,7 +405,8 @@ describe('17. Cloud-first: sincronizzazione app ↔ Supabase', () => {
   });
 
   it('10. le chiavi segrete restano sul dispositivo; le impostazioni normali viaggiano nel cloud', async () => {
-    const { client, userId } = await signedInClient(fake);
+    const { client, userId } = await registerUser(fake);
+    await store.loadForUser(userId);
     await cloud.start(client, userId);
     store.updateSettings({ business_name: 'Studio Rossi', gemini_api_key: 'SEGRETA', telegram_bot_token: '123:ABC', dev_hourly_rate: 65 });
     await cloud.flush();

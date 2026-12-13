@@ -52,6 +52,13 @@ export function render(container, ctx) {
   const logs = store.getAll('body_daily_logs');
   const entries = store.getAll('body_workout_entries');
   const columns = store.getBodyColumns();
+  const targets = store.getUserProfile().nutrition_targets;
+  const targetByMetric = {
+    calories_kcal: targets.calories,
+    protein_g: targets.protein,
+    carbs_g: targets.carbs,
+    fat_g: targets.fat,
+  };
   const log = logs.find(l => l.date === selectedDate) || {};
   const trends = calculateBodyTrends(logs, entries, columns);
 
@@ -123,10 +130,11 @@ export function render(container, ctx) {
           ${Object.entries(BODY_METRICS).map(([key, m]) => {
             const v = log[key];
             const has = v !== null && v !== undefined && v !== '';
+            const target = targetByMetric[key];
             return `
               <button type="button" class="m-stat" data-metric="${key}" aria-label="${esc(m.label)}: ${has ? esc(num(v, m.decimals)) : 'non registrato'}">
                 <span class="m-stat-label">${esc(m.label)}</span>
-                <span class="m-stat-value">${has ? `${esc(num(v, m.decimals))}${m.unit && m.unit !== 'kcal' ? `<small>${esc(m.unit)}</small>` : ''}` : '<span class="m-stat-empty">+ Registra</span>'}</span>
+                <span class="m-stat-value">${has ? `${esc(num(v, m.decimals))}${m.unit && m.unit !== 'kcal' ? `<small>${esc(m.unit)}</small>` : ''}` : '<span class="m-stat-empty">+ Registra</span>'}${target ? `<small style="display:block;font-size:11px;font-weight:500;color:var(--m-text-sec,#6b7280);">/ ${target}${m.unit && m.unit !== 'kcal' ? esc(m.unit) : ''}</small>` : ''}</span>
               </button>`;
           }).join('')}
         </div>

@@ -53,10 +53,17 @@ describe('18. Telegram → cloud → app (percorso reale, con RLS)', () => {
 
   beforeEach(async () => {
     clearModelCache();
-    store.clearAll();
+    store.resetInMemory();
     fake = createFakeCloud();
     const { data } = await fake.browser().auth.signUp({ email: 'io@example.com', password: 'segreta123' });
     owner = data.user.id;
+    // Collegamento esplicito chat_id -> user_id in telegram_bot_subscribers (multi-utente sicuro)
+    await fake.service().from('telegram_bot_subscribers').insert({
+      chat_id: OWNER_TG,
+      user_id: owner,
+      username: 'antonio',
+      is_authorized: true,
+    });
   });
   afterEach(() => cloud.stop());
 
@@ -65,20 +72,22 @@ describe('18. Telegram → cloud → app (percorso reale, con RLS)', () => {
     const res = await handleUpdate(textMsg('Pull Up 20(10,10,10,10), peso 75.1kg'), { env: withAi(baseEnv), supabase: fake.service(), fetch: fn });
     expect(res.body.ok).toBe(true);
 
-    // il database ha davvero le righe, col proprietario giusto
+    // il database ha davvero le righe, col proprietario giusto (colonna Body con ID UUID per utente, non 'col-pull-up' globale)
     const logRow = fake.tables.body_daily_logs[0];
     expect(logRow.user_id).toBe(owner);
     expect(logRow.body_weight_kg).toBe(75.1);
-    expect(fake.tables.body_workout_entries[0].column_id).toBe('col-pull-up');
-    expect(fake.tables.body_exercise_columns[0].id).toBe('col-pull-up');
+    expect(fake.tables.body_exercise_columns[0].slug).toBe('pull_up');
+    expect(fake.tables.body_exercise_columns[0].id).not.toBe('col-pull-up');
+    expect(fake.tables.body_workout_entries[0].column_id).toBe(fake.tables.body_exercise_columns[0].id);
 
     // la risposta è onesta e ha il pulsante Annulla
     const sent = log.telegram.filter(t => t.method === 'sendMessage').pop();
     expect(sent.text).toContain('Salvato');
     expect(sent.reply_markup.inline_keyboard[0][0].callback_data).toMatch(/^undo:/);
 
-    // e l'APP lo vede (prima era impossibile)
+    // e l'APP lo vede (loadAllBodyHistory opzionale se la data del test è fuori finestra 90gg)
     await cloud.start(fake.browser(), owner);
+    await cloud.loadAllBodyHistory();
     const appLog = store.getAll('body_daily_logs').find(l => l.date === '2026-11-11');
     expect(appLog.body_weight_kg).toBe(75.1);
     expect(store.getAll('body_workout_entries')).toHaveLength(1);
@@ -91,14 +100,38 @@ describe('18. Telegram → cloud → app (percorso reale, con RLS)', () => {
     expect(store.getAll('body_daily_logs')[0]).toMatchObject({ body_weight_kg: 74.8, sleep_hours: 8 });
   });
 
-  it('3. senza account il bot NON finge di salvare e non lascia righe orfane', async () => {
-    const empty = createFakeCloud(); // nessun utente registrato
+  it('3. senza collegamento subscriber (o senza account) il bot NON finge di salvare e non lascia righe orfane', async () => {
+    const empty = createFakeCloud(); // nessun utente / nessun subscriber
     const { fn, log } = makeFetch();
     const res = await handleUpdate(textMsg('peso 75 kg, 2400 kcal'), { env: baseEnv, supabase: empty.service(), fetch: fn });
     expect(res.body.ok).toBe(false);
     expect(lastText(log)).toContain('Non ho salvato nulla');
     expect(lastText(log)).not.toContain('Registrato');
     expect(empty.tables.body_daily_logs).toHaveLength(0);
+  });
+
+  it('3b. isolamento multi-utente Telegram: due chat collegate a due utenti diversi scrivono solo nei rispettivi account', async () => {
+    const { data: u2 } = await fake.browser().auth.signUp({ email: 'utente2@example.com', password: 'password123' });
+    const otherTg = 77665544;
+    await fake.service().from('telegram_bot_subscribers').insert({
+      chat_id: otherTg,
+      user_id: u2.user.id,
+      username: 'bob',
+      is_authorized: true,
+    });
+    const envMulti = { TELEGRAM_BOT_TOKEN: 'TKN', TELEGRAM_ALLOWED_USER_ID: `${OWNER_TG},${otherTg}` };
+    const { fn } = makeFetch({ generateResponse: { body_log: { date: '2026-11-11', body_weight_kg: 82.0, workouts: [{ exercise_name: 'Pull Up', raw_notation: '10(8,8,8)' }] } } });
+    const otherMsg = {
+      update_id: ++updateSeq,
+      message: { message_id: 11, date: Math.floor(Date.parse('2026-11-11T09:00:00Z') / 1000), chat: { id: otherTg }, from: { id: otherTg, username: 'bob' }, text: 'Pull Up 10(8,8,8), peso 82 kg' },
+    };
+
+    await handleUpdate(textMsg('Pull Up 10(8,8,8), peso 82 kg'), { env: withAi(envMulti), supabase: fake.service(), fetch: fn });
+    await handleUpdate(otherMsg, { env: withAi(envMulti), supabase: fake.service(), fetch: fn });
+
+    expect(fake.tables.body_daily_logs.filter(r => r.user_id === owner)).toHaveLength(1);
+    expect(fake.tables.body_daily_logs.filter(r => r.user_id === u2.user.id)).toHaveLength(1);
+    expect(fake.tables.body_exercise_columns.filter(c => c.slug === 'pull_up')).toHaveLength(2);
   });
 
   it('4. se il database rifiuta la scrittura il bot lo dice e NON scrive "✅ Registrato"', async () => {

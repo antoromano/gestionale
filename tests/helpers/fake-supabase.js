@@ -1,7 +1,7 @@
 // tests/helpers/fake-supabase.js
 // Supabase "finto ma severo": rispetta lo schema reale (colonne inesistenti, NOT NULL, colonne generate, tipi),
-// alcuni CHECK, le policy RLS (auth.uid() = user_id), il blocco a un solo utente e l'adozione delle righe orfane.
-// Serve a provare il percorso COMPLETO Telegram → cloud → app, cosa che i test originali non facevano.
+// CHECK, policy RLS multi-utente (auth.uid() = user_id), vincoli univoci per utente e delete_my_account().
+// Serve a provare il percorso COMPLETO multi-utente + Telegram → cloud → app.
 
 import { CLOUD_SCHEMA } from '../../src/services/cloud-schema.js';
 import { hybridScore, cosine } from '../../src/services/rag-core.js';
@@ -101,7 +101,21 @@ export function createFakeCloud() {
   }
 
   function makeClient(uid, { service = false } = {}) {
-    const visible = (table, row) => service || (uid && row.user_id === uid);
+    const visible = (table, row) => {
+      if (service) return true;
+      if (!uid) return false;
+      if (table === 'telegram_processed_updates') return false;
+      if (table === 'quote_items' || table === 'quote_extra_services') {
+        const q = tables.quotes.find(x => x.id === row.quote_id);
+        return Boolean(q && q.user_id === uid);
+      }
+      if (table === 'quote_item_images') {
+        const qi = tables.quote_items.find(x => x.id === row.quote_item_id);
+        const q = qi ? tables.quotes.find(x => x.id === qi.quote_id) : null;
+        return Boolean(q && q.user_id === uid);
+      }
+      return row.user_id === uid;
+    };
 
     function from(table) {
       if (!tables[table]) {
@@ -155,6 +169,38 @@ export function createFakeCloud() {
             if (q.op === 'insert' && table === 'telegram_processed_updates'
                 && rows.some(r => r.update_id === row.update_id)) {
               return { data: null, error: { code: '23505', message: `duplicate key value violates unique constraint "telegram_processed_updates_pkey"` } };
+            }
+            // PK globale su body_exercise_columns.id + unicità per (user_id, slug)
+            if (table === 'body_exercise_columns') {
+              const otherSameId = rows.find(r => r !== existing && row.id !== undefined && r.id === row.id);
+              if (otherSameId) {
+                return { data: null, error: { code: '23505', message: `duplicate key value violates unique constraint "body_exercise_columns_pkey"` } };
+              }
+              if (row.slug) {
+                const otherSameSlug = rows.find(r => r !== existing && r.user_id === row.user_id && r.slug === row.slug);
+                if (otherSameSlug) {
+                  return { data: null, error: { code: '23505', message: `duplicate key value violates unique constraint "idx_body_exercise_columns_user_slug"` } };
+                }
+              }
+            }
+            // Unicità multi-utente su brain_nodes: (user_id, lower(label), node_type)
+            if (table === 'brain_nodes' && row.label && row.node_type) {
+              const dupNode = rows.find(
+                r => r !== existing
+                  && r.user_id === row.user_id
+                  && String(r.label || '').toLowerCase() === String(row.label).toLowerCase()
+                  && r.node_type === row.node_type,
+              );
+              if (dupNode) {
+                return { data: null, error: { code: '23505', message: `duplicate key value violates unique constraint "idx_brain_nodes_unique_user_label_type"` } };
+              }
+            }
+            // Unicità su user_profiles.user_id (PK)
+            if (table === 'user_profiles' && !existing) {
+              const dupProf = rows.find(r => r.user_id === row.user_id);
+              if (dupProf) {
+                return { data: null, error: { code: '23505', message: `duplicate key value violates unique constraint "user_profiles_pkey"` } };
+              }
             }
             prepared.push({ row, existing });
           }
@@ -232,6 +278,14 @@ export function createFakeCloud() {
         gte(col, v) { q.filters.push(r => r[col] !== null && r[col] !== undefined && String(r[col]) >= String(v)); return builder; },
         lt(col, v) { q.filters.push(r => r[col] !== null && r[col] !== undefined && String(r[col]) < String(v)); return builder; },
         lte(col, v) { q.filters.push(r => r[col] !== null && r[col] !== undefined && String(r[col]) <= String(v)); return builder; },
+        not(col, op, val) {
+          if (op === 'is' && val === null) {
+            q.filters.push(r => r[col] !== null && r[col] !== undefined);
+          } else if (op === 'eq') {
+            q.filters.push(r => r[col] !== val);
+          }
+          return builder;
+        },
         is(col, v) { q.filters.push(r => (v === null ? r[col] === null || r[col] === undefined : r[col] === v)); return builder; },
         in(col, list) { q.filters.push(r => list.includes(r[col])); return builder; },
         contains(col, vals) {
@@ -254,10 +308,32 @@ export function createFakeCloud() {
       return builder;
     }
 
-    // Funzioni SQL richiamabili: replica fedele delle RPC di migration 010 e migration 013
+    function cascadeDeleteUser(targetUid) {
+      const ownedQuoteIds = new Set(tables.quotes.filter(q => q.user_id === targetUid).map(q => q.id));
+      const ownedQuoteItemIds = new Set(tables.quote_items.filter(qi => ownedQuoteIds.has(qi.quote_id)).map(qi => qi.id));
+      tables.quote_item_images = tables.quote_item_images.filter(img => !ownedQuoteItemIds.has(img.quote_item_id));
+      tables.quote_items = tables.quote_items.filter(qi => !ownedQuoteIds.has(qi.quote_id));
+      tables.quote_extra_services = tables.quote_extra_services.filter(es => !ownedQuoteIds.has(es.quote_id));
+
+      for (const [tName, list] of Object.entries(tables)) {
+        if (['quote_items', 'quote_item_images', 'quote_extra_services', 'telegram_processed_updates'].includes(tName)) continue;
+        tables[tName] = list.filter(r => r.user_id !== targetUid);
+      }
+      const uIdx = users.findIndex(u => u.id === targetUid);
+      if (uIdx >= 0) users.splice(uIdx, 1);
+      if (currentUid === targetUid) currentUid = null;
+    }
+
+    // Funzioni SQL richiamabili: replica fedele delle RPC di migration 010, 013 e 017
     async function rpc(name, params = {}) {
       state.calls.push({ table: name, op: 'rpc', as: service ? 'service' : uid ? 'user' : 'anon' });
       if (!service && !uid) return { data: null, error: { code: '42501', message: 'permission denied (not authenticated)' } };
+
+      if (name === 'delete_my_account') {
+        if (!uid) return { data: null, error: { code: '42501', message: 'Autenticazione richiesta per eliminare l\'account.' } };
+        cascadeDeleteUser(uid);
+        return { data: null, error: null };
+      }
 
       if (name === 'get_brain_kb_version') {
         const filterUser = params.filter_user || null;
@@ -415,7 +491,17 @@ export function createFakeCloud() {
       },
       removeChannel(api) { const i = channels.indexOf(api?._ch); if (i >= 0) channels.splice(i, 1); },
       auth: authApi(uid),
-      functions: { invoke: async (name, opts) => cloud.functionHandlers[name] ? cloud.functionHandlers[name](opts) : { data: null, error: { message: `Function ${name} not found` } } },
+      functions: {
+        invoke: async (name, opts) => {
+          if (cloud.functionHandlers[name]) return cloud.functionHandlers[name](opts, { uid, cascadeDeleteUser });
+          if (name === 'delete-account') {
+            if (!uid) return { data: null, error: { message: 'Token di autenticazione mancante.' } };
+            cascadeDeleteUser(uid);
+            return { data: { ok: true, deleted_user_id: uid, removed_files: 0 }, error: null };
+          }
+          return { data: null, error: { message: `Function ${name} not found` } };
+        },
+      },
     };
   }
 
@@ -423,32 +509,61 @@ export function createFakeCloud() {
   function authApi() {
     return {
       async getSession() {
-        return { data: { session: currentUid ? { user: users.find(u => u.id === currentUid), access_token: 't' } : null } };
+        return { data: { session: currentUid ? { user: users.find(u => u.id === currentUid), access_token: 't' } : null }, error: null };
       },
-      async signUp({ email, password }) {
-        // trigger single_user_lock
-        if (users.length > 0) return { data: { user: null }, error: { message: 'Registrazioni chiuse: questa app ha un solo utente.' } };
-        const user = { id: uuid(), email, password };
+      async signUp({ email, password, options } = {}) {
+        const normEmail = String(email || '').trim().toLowerCase();
+        if (users.some(u => u.email.toLowerCase() === normEmail)) {
+          return { data: { user: null, session: null }, error: { message: 'User already registered' } };
+        }
+        const user = { id: uuid(), email: normEmail, password, email_confirmed: !state.requireEmailConfirmation };
         users.push(user);
-        // trigger adopt_orphan_rows
-        for (const [name, rows] of Object.entries(tables)) {
-          const spec = CLOUD_SCHEMA[name]?.user_id;
-          const adoptable = CLOUD_SCHEMA[name] ? Boolean(spec && spec.n) : true; // le tabelle del bot hanno user_id nullable
-          if (adoptable) for (const r of rows) if (r.user_id === null || r.user_id === undefined) r.user_id = user.id;
+        // Trigger `trg_create_user_profile` su auth.users
+        tables.user_profiles.push({
+          user_id: user.id,
+          display_name: options?.data?.display_name || '',
+          nutrition_targets: { calories: 2200, protein: 150, carbs: 220, fat: 70 },
+          extra: {},
+          created_at: tick(),
+          updated_at: tick(),
+        });
+        if (state.requireEmailConfirmation) {
+          return { data: { user, session: null }, error: null };
         }
         currentUid = user.id;
         return { data: { user, session: { user, access_token: 't' } }, error: null };
       },
       async signInWithPassword({ email, password }) {
-        const user = users.find(u => u.email === email && u.password === password);
-        if (!user) return { data: null, error: { message: 'Invalid login credentials' } };
+        const normEmail = String(email || '').trim().toLowerCase();
+        const user = users.find(u => u.email.toLowerCase() === normEmail && u.password === password);
+        if (!user) return { data: { user: null, session: null }, error: { message: 'Invalid login credentials' } };
+        if (user.email_confirmed === false) return { data: { user: null, session: null }, error: { message: 'Email not confirmed' } };
         currentUid = user.id;
         return { data: { user, session: { user, access_token: 't' } }, error: null };
+      },
+      async resend({ email }) {
+        state.calls.push({ table: 'auth.resend', op: 'resend', email });
+        return { data: {}, error: null };
+      },
+      async resetPasswordForEmail(email, opts) {
+        state.calls.push({ table: 'auth.resetPasswordForEmail', op: 'reset', email, opts });
+        return { data: {}, error: null };
+      },
+      async updateUser({ password }) {
+        const user = users.find(u => u.id === currentUid);
+        if (!user) return { data: { user: null }, error: { message: 'Not authenticated' } };
+        if (password) user.password = password;
+        return { data: { user }, error: null };
       },
       async signOut() { currentUid = null; return { error: null }; },
       onAuthStateChange() { return { data: { subscription: { unsubscribe() {} } } }; },
       admin: {
         listUsers: async () => ({ data: { users: users.map(u => ({ id: u.id, email: u.email })) }, error: null }),
+        deleteUser: async (targetUid) => {
+          const uIdx = users.findIndex(u => u.id === targetUid);
+          if (uIdx >= 0) users.splice(uIdx, 1);
+          return { data: {}, error: null };
+        },
       },
     };
   }
@@ -460,6 +575,8 @@ export function createFakeCloud() {
     functionHandlers: {},
     /** Client del browser (anon key + login): soggetto a RLS */
     browser: () => makeClient(currentUid),
+    /** Client autenticato esplicito per un dato userId (test multi-utente paralleli) */
+    browserFor: (targetUid) => makeClient(targetUid),
     /** Client dell'Edge Function (service role): bypassa RLS */
     service: () => makeClient(null, { service: true }),
     get currentUid() { return currentUid; },

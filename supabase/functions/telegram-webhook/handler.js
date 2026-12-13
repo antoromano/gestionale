@@ -3,8 +3,8 @@
 //
 // REGOLE
 //  1. Ogni scrittura nel database è verificata: il bot scrive "salvato" SOLO se il database ha confermato.
-//  2. Ogni riga ha il user_id dell'unico utente: l'app la vede subito (RLS) e in tempo reale.
-//  3. Senza TELEGRAM_ALLOWED_USER_ID il bot non accetta nessuno (fallisce in modo chiuso).
+//  2. Ogni riga ha il user_id dell'utente associato alla chat (lookup su telegram_bot_subscribers): l'app la vede subito (RLS) e in tempo reale.
+//  3. Senza TELEGRAM_ALLOWED_USER_ID (o modalità multi-utente esplicita con subscriber autorizzato) il bot non accetta nessuno (fallisce in modo chiuso).
 //  4. Se l'IA non è disponibile lo dice, con il motivo; non inventa dati in silenzio.
 //  5. Le scritture dirette hanno un pulsante "Annulla".
 //
@@ -65,10 +65,30 @@ export function isAuthorized(env, fromId, chatId) {
   return allowed.includes(String(fromId)) || allowed.includes(String(chatId));
 }
 
-async function getOwnerId(supabase) {
-  const { data, error } = await supabase.auth.admin.listUsers({ page: 1, perPage: 1 });
-  if (error) throw new Error(`Impossibile leggere l'account: ${error.message}`);
-  return data?.users?.[0]?.id || null;
+/**
+ * Risolve il `user_id` proprietario per la chat Telegram in modo sicuro per il multi-utente:
+ *  1. Lookup esplicito in `telegram_bot_subscribers` per `chat_id` (con `is_authorized = true` e `user_id` valorizzato).
+ *  2. Fallback opzionale alla configurazione esplicita `env.TELEGRAM_OWNER_USER_ID` (solo per chat già autorizzate).
+ * Non usa MAI `listUsers({ page: 1, perPage: 1 })` per evitare di associare dati al primo utente arbitrario.
+ */
+async function resolveOwnerForChat(supabase, env, chatId, { allowUnlinkedFallback = true } = {}) {
+  if (chatId !== undefined && chatId !== null) {
+    const { data, error } = await supabase
+      .from('telegram_bot_subscribers')
+      .select('user_id, is_authorized')
+      .eq('chat_id', chatId)
+      .limit(1);
+    if (error) throw new Error(`Impossibile leggere il collegamento Telegram: ${error.message}`);
+    const row = data?.[0];
+    if (row?.user_id && row.is_authorized !== false) {
+      return { userId: row.user_id, fromSubscriber: true };
+    }
+  }
+  const configuredOwner = String(env?.TELEGRAM_OWNER_USER_ID || '').trim();
+  if (allowUnlinkedFallback && configuredOwner) {
+    return { userId: configuredOwner, fromSubscriber: false };
+  }
+  return { userId: null, fromSubscriber: false };
 }
 
 function must(res, what) {
@@ -104,20 +124,36 @@ async function ensureColumn(deps, owner, exerciseName) {
   const { supabase } = deps;
   const def = findDefaultColumn(exerciseName);
   const slug = def ? def.slug : exerciseName.toLowerCase().replace(/[^a-z0-9]+/g, '_');
-  const id = def ? def.id : `col-${slug}`;
 
-  const existing = must(await supabase.from('body_exercise_columns').select('id').eq('id', id).eq('user_id', owner).limit(1), 'Lettura colonne Body');
-  if (existing && existing.length > 0) return id;
+  const existing = must(
+    await supabase
+      .from('body_exercise_columns')
+      .select('id')
+      .eq('user_id', owner)
+      .eq('slug', slug)
+      .limit(1),
+    'Lettura colonne Body',
+  );
+  if (existing && existing.length > 0) return existing[0].id;
 
-  must(
-    await supabase.from('body_exercise_columns').insert({
-      id, user_id: owner, name: def ? def.name : exerciseName, slug, category: def ? def.category : 'pull',
-      target_frequency_days: def ? def.target_frequency_days : 3, available_variants: def ? def.available_variants : [],
-      position: def ? def.position : 99, is_active: true,
-    }).select('id').single(),
+  const inserted = must(
+    await supabase
+      .from('body_exercise_columns')
+      .insert({
+        user_id: owner,
+        name: def ? def.name : exerciseName,
+        slug,
+        category: def ? def.category : 'pull',
+        target_frequency_days: def ? def.target_frequency_days : 3,
+        available_variants: def ? def.available_variants : [],
+        position: def ? def.position : 99,
+        is_active: true,
+      })
+      .select('id')
+      .single(),
     'Creazione colonna Body',
   );
-  return id;
+  return inserted.id;
 }
 
 /** Scrive il log Body del giorno. @returns {{lines:string[], created:Array}} */
@@ -134,7 +170,7 @@ async function saveBody(deps, owner, bd, date) {
   let logId;
   if (existing && existing.length > 0) {
     logId = existing[0].id;
-    if (Object.keys(daily).length) must(await supabase.from('body_daily_logs').update(daily).eq('id', logId), 'Aggiornamento log Body');
+    if (Object.keys(daily).length) must(await supabase.from('body_daily_logs').update(daily).eq('id', logId).eq('user_id', owner), 'Aggiornamento log Body');
   } else {
     const row = must(await supabase.from('body_daily_logs').insert({ ...daily, date, user_id: owner }).select('id').single(), 'Creazione log Body');
     logId = row.id;
@@ -149,7 +185,7 @@ async function saveBody(deps, owner, bd, date) {
     const prev = must(await supabase.from('body_workout_entries').select('id').eq('date', date).eq('column_id', columnId).eq('user_id', owner).limit(1), 'Lettura allenamenti');
     const entry = { daily_log_id: logId, date, column_id: columnId, raw_notation: parsed.normalized_notation || w.raw_notation, parsed_blocks: parsed.blocks, feeling: 'buono', user_id: owner };
     if (prev && prev.length > 0) {
-      must(await supabase.from('body_workout_entries').update(entry).eq('id', prev[0].id), 'Aggiornamento allenamento');
+      must(await supabase.from('body_workout_entries').update(entry).eq('id', prev[0].id).eq('user_id', owner), 'Aggiornamento allenamento');
     } else {
       const row = must(await supabase.from('body_workout_entries').insert(entry).select('id').single(), 'Creazione allenamento');
       created.push({ table: 'body_workout_entries', id: row.id });
@@ -505,7 +541,7 @@ async function handleCommand(deps, tg, owner, chatId, cmd, date) {
     return tg.send(chatId, `❌ Digest non eseguito: ${esc(why)}\nLe ${notes.length} note restano in coda.`);
   }
   const result = await applyExtraction(deps, owner, extraction, date);
-  const mark = await supabase.from('ai_note_queue').update({ status: 'processed', processed_at: new Date().toISOString() }).in('id', notes.map(n => n.id));
+  const mark = await supabase.from('ai_note_queue').update({ status: 'processed', processed_at: new Date().toISOString() }).in('id', notes.map(n => n.id)).eq('user_id', owner);
   if (mark.error) result.failed.push(`Coda: note salvate ma non segnate come elaborate (${mark.error.message})`);
 
   const header = `✅ <b>Digest completato</b>: ${notes.length} ${notes.length === 1 ? 'nota' : 'note'} in 1 chiamata.`;
@@ -522,15 +558,23 @@ async function handleMessage(deps, tg, msg) {
   const chatId = msg.chat?.id;
   const fromId = msg.from?.id;
 
-  if (!isAuthorized(deps.env, fromId, chatId)) {
+  const envAllowed = isAuthorized(deps.env, fromId, chatId);
+  const multiUserMode = String(deps.env.TELEGRAM_MULTIUSER_MODE || '').toLowerCase() === 'true';
+
+  if (!envAllowed && !multiUserMode) {
     const hint = String(deps.env.TELEGRAM_ALLOWED_USER_ID || '').trim() ? '' : ' (TELEGRAM_ALLOWED_USER_ID non è configurato sul server)';
     await tg.send(chatId, `⛔ Non sei autorizzato ad accedere a questo Gestionale.${hint}`);
     return ok({ ok: false, unauthorized: true });
   }
 
-  const owner = await getOwnerId(supabase);
+  const resolved = await resolveOwnerForChat(supabase, deps.env, chatId, { allowUnlinkedFallback: envAllowed });
+  const owner = resolved.userId;
   if (!owner) {
-    await tg.send(chatId, '⚠️ Non c\'è ancora un account: apri l\'app, crea il tuo account e poi riscrivimi. <b>Non ho salvato nulla.</b>');
+    if (!envAllowed) {
+      await tg.send(chatId, '⛔ Non sei autorizzato ad accedere a questo Gestionale.');
+      return ok({ ok: false, unauthorized: true });
+    }
+    await tg.send(chatId, '⚠️ Chat Telegram non ancora collegata a un account: apri l\'app, collega il tuo ID Telegram in Impostazioni → Telegram e riprova. <b>Non ho salvato nulla.</b>');
     return ok({ ok: false, error: 'no_owner' });
   }
 
@@ -645,11 +689,13 @@ async function handleCallback(deps, tg, cb) {
   const { supabase } = deps;
   const chatId = cb.message?.chat?.id;
   const messageId = cb.message?.message_id;
-  if (!isAuthorized(deps.env, cb.from?.id, chatId)) {
+  const envAllowed = isAuthorized(deps.env, cb.from?.id, chatId);
+  const multiUserMode = String(deps.env.TELEGRAM_MULTIUSER_MODE || '').toLowerCase() === 'true';
+  if (!envAllowed && !multiUserMode) {
     await tg.answer(cb.id, 'Non autorizzato.');
     return ok({ ok: false, unauthorized: true });
   }
-  const owner = await getOwnerId(supabase);
+  const { userId: owner } = await resolveOwnerForChat(supabase, deps.env, chatId, { allowUnlinkedFallback: envAllowed });
   const [verb, id] = String(cb.data || '').split(':');
   if (!owner || !id) { await tg.answer(cb.id, 'Richiesta non valida.'); return ok({ ok: false }); }
 
@@ -662,14 +708,14 @@ async function handleCallback(deps, tg, cb) {
 
   try {
     if (verb === 'reject') {
-      must(await supabase.from('telegram_pending_actions').update({ status: 'rejected' }).eq('id', id), 'Aggiornamento richiesta');
+      must(await supabase.from('telegram_pending_actions').update({ status: 'rejected' }).eq('id', id).eq('user_id', owner), 'Aggiornamento richiesta');
       await tg.answer(cb.id, 'Ignorato');
       if (messageId) await tg.edit(chatId, messageId, '❌ <b>Ignorato.</b> Nulla è stato salvato.');
       return ok({ ok: true, status: 'rejected' });
     }
     if (verb === 'confirm') {
       await confirmBrain(deps, owner, pending);
-      must(await supabase.from('telegram_pending_actions').update({ status: 'confirmed' }).eq('id', id), 'Aggiornamento richiesta');
+      must(await supabase.from('telegram_pending_actions').update({ status: 'confirmed' }).eq('id', id).eq('user_id', owner), 'Aggiornamento richiesta');
       await tg.answer(cb.id, 'Salvato nel Second Brain!');
       if (messageId) await tg.edit(chatId, messageId, `✅ <b>Salvato nel Second Brain!</b>\n• ${esc(pending.proposed_payload?.node_label || '')}`);
       return ok({ ok: true, status: 'confirmed' });
@@ -677,7 +723,7 @@ async function handleCallback(deps, tg, cb) {
     if (verb === 'undo') {
       const refs = pending.proposed_payload?.refs || [];
       for (const r of refs) must(await supabase.from(r.table).delete().eq('id', r.id).eq('user_id', owner), `Annullamento ${r.table}`);
-      must(await supabase.from('telegram_pending_actions').update({ status: 'rejected' }).eq('id', id), 'Aggiornamento richiesta');
+      must(await supabase.from('telegram_pending_actions').update({ status: 'rejected' }).eq('id', id).eq('user_id', owner), 'Aggiornamento richiesta');
       await tg.answer(cb.id, 'Annullato');
       if (messageId) await tg.edit(chatId, messageId, `↩️ <b>Annullato</b>: ${refs.length} inserimenti rimossi. (Le modifiche a dati già esistenti non vengono ripristinate.)`);
       return ok({ ok: true, status: 'undone', removed: refs.length });

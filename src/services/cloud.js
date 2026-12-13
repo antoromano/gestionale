@@ -1,30 +1,32 @@
 // src/services/cloud.js
-// Sincronizzazione cloud-first: Supabase è l'UNICA fonte di verità, lo store del browser è una cache.
+// Sincronizzazione cloud-first multi-utente: Supabase è l'UNICA fonte di verità, lo store del browser è una cache IndexedDB isolata per user_id.
 //
-//  • hydrate(): all'avvio scarica tutte le tabelle e le fonde con la cache (merge a 3 vie con l'ultimo stato sincronizzato)
-//  • push:      ogni store.save() confronta lo stato con l'ultimo sincronizzato e invia SOLO le differenze (upsert/delete)
+//  • hydrate(): all'avvio scarica tutte le tabelle (finestra 90gg per body_daily_logs / body_workout_entries) e le fonde con la cache
+//  • loadAllBodyHistory(): carica on-demand lo storico completo Body senza perdere dati fuori finestra
+//  • push:      ogni store.save() confronta lo stato con l'ultimo sincronizzato (hash compatto canonico) e invia SOLO le differenze
 //  • pull:      realtime (se disponibile) + aggiornamento incrementale periodico e al ritorno sulla scheda
 //  • errori:    mai silenziosi. Lo stato (ok / sincronizzando / offline / errore) è sempre consultabile e mostrato in UI
 //
 // Ogni campo dell'app senza colonna dedicata viaggia in `extra jsonb`: nessun dato si perde per differenze di schema.
 
-import { store } from './store.js';
+import { store, normalizeUserProfile } from './store.js';
 import { CLOUD_SCHEMA, SYNCED_TABLES } from './cloud-schema.js';
+import { localCache, LOCAL_ONLY_SETTINGS } from './local-cache.js';
 
-const SNAPSHOT_KEY = 'gestionale_cloud_snapshot_v1';
-const LASTPULL_KEY = 'gestionale_cloud_lastpull_v1';
+export { LOCAL_ONLY_SETTINGS };
+
 const PAGE_SIZE = 1000;
 const PUSH_DEBOUNCE_MS = 400;
 const RETRY_MS = 15000;
 const POLL_MS = 60000;
 const PULL_MARGIN_MS = 3000;
 
-// Impostazioni che NON devono mai finire nel cloud (restano su questo dispositivo)
-export const LOCAL_ONLY_SETTINGS = ['gemini_api_key', 'openai_api_key', 'anthropic_api_key', 'telegram_bot_token', 'github_token', 'supabase_url', 'supabase_anon_key'];
+export const BODY_HYDRATE_WINDOW_DAYS = 90;
+const BODY_WINDOWED_TABLES = new Set(['body_daily_logs', 'body_workout_entries']);
 
 // Archivio personale: i "pezzi" dei documenti importati (brain_memories con document_id) e il testo originale dei
 // documenti (brain_documents.raw_content) vivono SOLO nel cloud. Sono migliaia di righe con un vettore ciascuna:
-// nel browser non entrerebbero (limite di pochi MB) e rallenterebbero ogni avvio. Si leggono e si scrivono
+// nel browser non entrerebbero e rallenterebbero ogni avvio. Si leggono e si scrivono
 // direttamente (src/services/brain-docs.js) e si cercano sul server.
 const CLOUD_ONLY_COLUMNS = { brain_documents: ['raw_content'] };
 export const isCloudOnlyRow = (table, item) => table === 'brain_memories' && Boolean(item?.document_id);
@@ -36,6 +38,96 @@ const WALL_CLOCK = { todos: ['due_date'], appointments: ['start_time', 'end_time
 const SKIP_KEYS = { quote_items: ['images'] };
 
 const nowIso = () => new Date().toISOString();
+
+export function getBodyWindowCutoffIso(days = BODY_HYDRATE_WINDOW_DAYS, referenceDate = new Date()) {
+  const d = new Date(referenceDate.getTime());
+  d.setUTCDate(d.getUTCDate() - Math.max(1, Number(days) || BODY_HYDRATE_WINDOW_DAYS));
+  return d.toISOString().slice(0, 10);
+}
+
+// ---------------------------------------------------------------------------
+// Serializzazione canonica (chiavi ordinate) + hash compatto deterministico 64-bit
+// ---------------------------------------------------------------------------
+
+function canonicalize(value) {
+  if (value === undefined || value === null) return null;
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (typeof value === 'object') {
+    const out = {};
+    const keys = Object.keys(value).sort();
+    for (const k of keys) {
+      const v = value[k];
+      if (typeof v === 'function') continue;
+      out[k] = canonicalize(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+export function canonicalStringify(value) {
+  return JSON.stringify(canonicalize(value));
+}
+
+/**
+ * Hash compatto deterministico a 64 bit (due lane 32-bit indipendenti stile FNV-1a + finalizzazione Murmur3).
+ * Prefisso `v2:` per distinguere i nuovi hash compatti dai vecchi snapshot JSON completi.
+ */
+function compactHash64(str) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193 ^ 0xdeadbeef;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + ((i & 0xff) << 8);
+    h2 = Math.imul(h2, 0x85ebca6b);
+    h2 = (h2 << 13) | (h2 >>> 19);
+  }
+  h1 ^= h1 >>> 16;
+  h1 = Math.imul(h1, 0x85ebca6b);
+  h1 ^= h1 >>> 13;
+  h1 = Math.imul(h1, 0xc2b2ae35);
+  h1 ^= h1 >>> 16;
+
+  h2 ^= h2 >>> 16;
+  h2 = Math.imul(h2, 0xc2b2ae35);
+  h2 ^= h2 >>> 13;
+  h2 = Math.imul(h2, 0x85ebca6b);
+  h2 ^= h2 >>> 16;
+
+  return `v2:${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+export function hashOf(item) {
+  if (!item || typeof item !== 'object') return compactHash64(String(item ?? ''));
+  const { updated_at: _u, ...rest } = item;
+  return compactHash64(canonicalStringify(rest));
+}
+
+/** Migra in modo pulito vecchi snapshot v1 (JSON completo) nel formato compatto v2. */
+function migrateSnapshot(rawSnapshot) {
+  if (!rawSnapshot || typeof rawSnapshot !== 'object') return {};
+  const migrated = {};
+  for (const [table, entries] of Object.entries(rawSnapshot)) {
+    if (!entries || typeof entries !== 'object') continue;
+    const clean = {};
+    for (const [id, val] of Object.entries(entries)) {
+      if (typeof val !== 'string') continue;
+      if (val.startsWith('v2:')) {
+        clean[id] = val;
+      } else if (val.startsWith('{')) {
+        try {
+          clean[id] = hashOf(JSON.parse(val));
+        } catch {
+          /* entry corrotta: verrà riallineata al prossimo hydrate */
+        }
+      }
+    }
+    if (Object.keys(clean).length > 0) migrated[table] = clean;
+  }
+  return migrated;
+}
 
 // ---------------------------------------------------------------------------
 // Mapping oggetto app <-> riga database
@@ -169,31 +261,28 @@ function settingsFromRow(row) {
   return { ...extra, ...out };
 }
 
+function profileToRow(profile, userId) {
+  const norm = normalizeUserProfile(profile);
+  return {
+    user_id: userId,
+    display_name: norm.display_name,
+    nutrition_targets: norm.nutrition_targets,
+    extra: {},
+  };
+}
+
+function profileFromRow(row) {
+  const extra = row?.extra && typeof row.extra === 'object' ? row.extra : {};
+  return normalizeUserProfile({
+    ...extra,
+    display_name: row?.display_name ?? '',
+    nutrition_targets: row?.nutrition_targets,
+    updated_at: row?.updated_at,
+  });
+}
+
 function isNetworkError(error) {
   return /failed to fetch|fetch failed|network|load failed|timeout/i.test(error?.message || '');
-}
-
-function hashOf(item) {
-  const { updated_at: _u, ...rest } = item;
-  return JSON.stringify(rest, (k, v) => (v === undefined ? null : v));
-}
-
-function readJson(key, fallback) {
-  try {
-    if (typeof localStorage === 'undefined') return fallback;
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeJson(key, value) {
-  try {
-    if (typeof localStorage !== 'undefined') localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    /* quota/storage non disponibile: lo snapshot resta solo in memoria */
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -204,7 +293,7 @@ class CloudSync {
   constructor() {
     this.client = null;
     this.userId = null;
-    this.snapshot = {}; // tabella -> { id -> hash } = ultimo stato noto del cloud
+    this.snapshot = {}; // tabella -> { id -> hash v2 } = ultimo stato noto del cloud
     this.lastPull = {};
     this.state = 'stopped'; // stopped | syncing | idle | offline | error
     this.lastError = null;
@@ -220,6 +309,9 @@ class CloudSync {
     this.channel = null;
     this.started = false;
     this._unhook = null;
+    this.fullBodyHistoryLoaded = false;
+    this._bodyHistoryPromise = null;
+    this.bodyWindowDays = BODY_HYDRATE_WINDOW_DAYS;
   }
 
   // --- stato osservabile ---------------------------------------------------
@@ -235,6 +327,7 @@ class CloudSync {
       failedRows: Object.values(this.failed).reduce((n, t) => n + Object.keys(t).length, 0),
       lastError: this.lastError,
       lastSyncAt: this.lastSyncAt,
+      fullBodyHistoryLoaded: this.fullBodyHistoryLoaded,
     };
   }
 
@@ -257,7 +350,14 @@ class CloudSync {
   // --- differenze locali vs cloud -------------------------------------------
   _collect(table) {
     if (table === 'settings') return [{ id: '__settings__', item: store.data.settings }];
+    if (table === 'user_profiles') return [{ id: '__profile__', item: store.getUserProfile() }];
     return (store.data[table] || []).filter(it => it && it.id && !isCloudOnlyRow(table, it)).map(it => ({ id: it.id, item: it }));
+  }
+
+  _hashFor(table, item) {
+    if (table === 'settings') return hashOf(settingsToRow(item, this.userId));
+    if (table === 'user_profiles') return hashOf(profileToRow(item, this.userId));
+    return hashOf(item);
   }
 
   _diff() {
@@ -269,10 +369,11 @@ class CloudSync {
       const seen = new Set();
       for (const { id, item } of this._collect(table)) {
         seen.add(id);
-        const h = table === 'settings' ? hashOf(settingsToRow(item, this.userId)) : hashOf(item);
+        const h = this._hashFor(table, item);
         if (snap[id] !== h && failed[id] !== h) upserts.push({ id, item, hash: h });
       }
-      const deletes = table === 'settings' ? [] : Object.keys(snap).filter(id => !seen.has(id));
+      const isSingleton = table === 'settings' || table === 'user_profiles';
+      const deletes = isSingleton ? [] : Object.keys(snap).filter(id => !seen.has(id));
       if (upserts.length || deletes.length) changes.push({ table, upserts, deletes });
     }
     return changes;
@@ -285,34 +386,33 @@ class CloudSync {
 
   // --- avvio / arresto -------------------------------------------------------
   /**
+   * Avvia la sincronizzazione cloud per `userId`.
+   * Supabase è l'unica fonte di verità: la cache locale IndexedDB di `userId` viene fusa silenziosamente (nessun popup confirmUploadLocal).
    * @param {object} client client Supabase autenticato
    * @param {string} userId id dell'utente
-   * @param {{confirmUploadLocal?: (count:number)=>Promise<boolean>}} hooks
+   * @param {{bodyWindowDays?: number}} options
    */
-  async start(client, userId, hooks = {}) {
+  async start(client, userId, options = {}) {
     this.stop();
     this.client = client;
     this.userId = userId;
-    this.snapshot = readJson(SNAPSHOT_KEY, {});
-    this.lastPull = readJson(LASTPULL_KEY, {});
     this.failed = {};
-    this.started = true;
+    this.fullBodyHistoryLoaded = false;
+    this._bodyHistoryPromise = null;
+    this.bodyWindowDays = options.bodyWindowDays || BODY_HYDRATE_WINDOW_DAYS;
 
-    // Primo avvio con una cache locale mai sincronizzata: chiedi cosa farne (evita di caricare dati di prova o vecchi)
-    const neverSynced = Object.keys(this.snapshot).length === 0;
-    if (neverSynced) {
-      const localCount = SYNCED_TABLES.filter(t => t !== 'settings').reduce((n, t) => n + (store.data[t] || []).filter(i => !i.is_deleted).length, 0);
-      if (localCount > 0 && hooks.confirmUploadLocal) {
-        const upload = await hooks.confirmUploadLocal(localCount);
-        if (!upload) {
-          this.applyingRemote = true;
-          const keepSettings = store.data.settings;
-          store.clearAll();
-          store.data.settings = keepSettings;
-          this.applyingRemote = false;
-        }
-      }
+    // Isola lo store in memoria se si passa da un utente a un altro
+    if (store.currentUserId && store.currentUserId !== userId) {
+      await store.loadForUser(userId);
+    } else if (!store.currentUserId) {
+      store.currentUserId = userId;
+      localCache.setActiveUserId(userId);
     }
+
+    const meta = await localCache.readMeta(userId);
+    this.snapshot = migrateSnapshot(meta.snapshot);
+    this.lastPull = meta.lastPull && typeof meta.lastPull === 'object' ? { ...meta.lastPull } : {};
+    this.started = true;
 
     this._unhook = store.onSave(() => {
       if (!this.applyingRemote) this.schedulePush();
@@ -354,22 +454,29 @@ class CloudSync {
     if (typeof document !== 'undefined' && this._onVisible) document.removeEventListener('visibilitychange', this._onVisible);
     if (typeof window !== 'undefined' && this._onOnline) window.removeEventListener('online', this._onOnline);
     this.started = false;
+    this.fullBodyHistoryLoaded = false;
+    this._bodyHistoryPromise = null;
     this.state = 'stopped';
   }
 
+  /** Persistenza asincrona coalesced dei metadati (`snapshot_<uid>`, `lastPull_<uid>`) su IndexedDB. */
   _persistMeta() {
-    writeJson(SNAPSHOT_KEY, this.snapshot);
-    writeJson(LASTPULL_KEY, this.lastPull);
+    if (!this.userId) return;
+    localCache.writeMeta(this.userId, {
+      snapshot: this.snapshot,
+      lastPull: this.lastPull,
+    });
   }
 
   // --- download ---------------------------------------------------------------
-  async _fetchTable(table, since = null) {
+  async _fetchTable(table, since = null, { dateGte = null } = {}) {
     const rows = [];
     for (let from = 0; ; from += PAGE_SIZE) {
       const hidden = CLOUD_ONLY_COLUMNS[table] || [];
       const columns = hidden.length ? Object.keys(CLOUD_SCHEMA[table]).filter(c => !hidden.includes(c)).join(',') : '*';
       let q = this.client.from(table).select(columns);
       if (table === 'brain_memories') q = q.is('document_id', null);
+      if (dateGte) q = q.gte('date', dateGte);
       if (since) q = q.gt('updated_at', since);
       const { data, error } = await q.order('created_at', { ascending: true }).range(from, from + PAGE_SIZE - 1);
       if (error) throw Object.assign(new Error(error.message), { table, code: error.code });
@@ -382,9 +489,10 @@ class CloudSync {
   /**
    * Fonde le righe remote con lo store locale. Regola: se l'elemento locale ha modifiche non ancora inviate vince il locale
    * (verrà inviato al prossimo push); altrimenti vince il cloud.
-   * @param {boolean} full true = elenco completo (permette di rilevare le eliminazioni fatte altrove)
+   * @param {boolean} full true = elenco completo (o finestra completa se `windowCutoff` è valorizzato)
+   * @param {{windowCutoff?: string|null}} opts se `windowCutoff` (YYYY-MM-DD) è presente, le righe locali con `date < windowCutoff` non vengono mai rimosse né marcate come eliminate.
    */
-  _mergeRemote(table, remoteRows, full) {
+  _mergeRemote(table, remoteRows, full, { windowCutoff = null } = {}) {
     if (table === 'settings') {
       const row = remoteRows[0];
       if (!row) return;
@@ -394,6 +502,18 @@ class CloudSync {
       const merged = { ...store.data.settings, ...settingsFromRow(row) };
       store.data.settings = merged;
       this.snapshot.settings = { __settings__: hashOf(settingsToRow(merged, this.userId)) };
+      return;
+    }
+
+    if (table === 'user_profiles') {
+      const row = remoteRows[0];
+      if (!row) return;
+      const localHash = hashOf(profileToRow(store.getUserProfile(), this.userId));
+      const snapHash = (this.snapshot.user_profiles || {}).__profile__;
+      if (snapHash && localHash !== snapHash) return;
+      const merged = profileFromRow(row);
+      store.data.user_profile = merged;
+      this.snapshot.user_profiles = { __profile__: hashOf(profileToRow(merged, this.userId)) };
       return;
     }
 
@@ -412,7 +532,9 @@ class CloudSync {
         list[pos] = item;
       } else {
         list.unshift(item);
-        index.set(row.id, 0);
+        // Aggiorna gli indici nella mappa solo ricostruendo o usando unshift? Con unshift gli indici spostano: aggiorniamo l'indice in modo sicuro.
+        index.clear();
+        list.forEach((it, idx) => index.set(it.id, idx));
       }
       snap[row.id] = hashOf(item);
     }
@@ -422,6 +544,19 @@ class CloudSync {
       for (const id of Object.keys(snap)) {
         if (remoteIds.has(id)) continue;
         const pos = list.findIndex(it => it.id === id);
+
+        if (windowCutoff) {
+          if (pos !== -1) {
+            const rowDate = String(list[pos]?.date || '').slice(0, 10);
+            // Riga fuori finestra temporale (più vecchia di 90gg): MAI rimuoverla dalla cache né dallo snapshot!
+            if (rowDate && rowDate < windowCutoff) continue;
+          } else {
+            // Assente dalla memoria e fuori risultato finestra: rimuovi dallo snapshot così `_diff()` NON genera DELETE verso il cloud
+            delete snap[id];
+            continue;
+          }
+        }
+
         const localDirty = pos !== -1 && hashOf(list[pos]) !== snap[id];
         if (!localDirty) {
           if (pos !== -1) list.splice(pos, 1);
@@ -443,11 +578,16 @@ class CloudSync {
   async hydrate() {
     this._setState('syncing');
     try {
+      const bodyCutoff = this.fullBodyHistoryLoaded ? null : getBodyWindowCutoffIso(this.bodyWindowDays);
       const fetched = {};
-      for (const table of SYNCED_TABLES) fetched[table] = await this._fetchTable(table);
+      for (const table of SYNCED_TABLES) {
+        const dateGte = BODY_WINDOWED_TABLES.has(table) ? bodyCutoff : null;
+        fetched[table] = await this._fetchTable(table, null, { dateGte });
+      }
       this._applyRemote(() => {
         for (const table of SYNCED_TABLES) {
-          this._mergeRemote(table, fetched[table], true);
+          const windowCutoff = BODY_WINDOWED_TABLES.has(table) ? bodyCutoff : null;
+          this._mergeRemote(table, fetched[table], true, { windowCutoff });
           this.lastPull[table] = new Date(Date.now() - PULL_MARGIN_MS).toISOString();
         }
         store.save();
@@ -458,6 +598,43 @@ class CloudSync {
       this._handleError(err, 'hydrate');
       throw err;
     }
+  }
+
+  /**
+   * Scarica on-demand tutto lo storico completo di `body_daily_logs` e `body_workout_entries`
+   * (oltre la finestra iniziale di 90 giorni). Idempotente e deduplicato.
+   */
+  async loadAllBodyHistory({ force = false } = {}) {
+    if (!this.started || !this.client || !this.userId) return false;
+    if (this.fullBodyHistoryLoaded && !force) return true;
+    if (this._bodyHistoryPromise && !force) return this._bodyHistoryPromise;
+
+    this._bodyHistoryPromise = (async () => {
+      try {
+        const [logs, entries] = await Promise.all([
+          this._fetchTable('body_daily_logs'),
+          this._fetchTable('body_workout_entries'),
+        ]);
+        const stamp = new Date(Date.now() - PULL_MARGIN_MS).toISOString();
+        this._applyRemote(() => {
+          this._mergeRemote('body_daily_logs', logs, true, { windowCutoff: null });
+          this._mergeRemote('body_workout_entries', entries, true, { windowCutoff: null });
+          this.lastPull.body_daily_logs = stamp;
+          this.lastPull.body_workout_entries = stamp;
+          this.fullBodyHistoryLoaded = true;
+          store.save();
+        });
+        this._persistMeta();
+        return true;
+      } catch (err) {
+        this._handleError(err, 'loadAllBodyHistory');
+        return false;
+      } finally {
+        this._bodyHistoryPromise = null;
+      }
+    })();
+
+    return this._bodyHistoryPromise;
   }
 
   /** Aggiornamento incrementale: solo le righe cambiate dall'ultima lettura. */
@@ -492,7 +669,7 @@ class CloudSync {
   _startRealtime() {
     try {
       if (!this.client.channel) return;
-      const channel = this.client.channel('gestionale-sync');
+      const channel = this.client.channel(`gestionale-sync-${this.userId}`);
       for (const table of SYNCED_TABLES) {
         channel.on('postgres_changes', { event: '*', schema: 'public', table }, payload => this._onRealtime(table, payload));
       }
@@ -570,8 +747,12 @@ class CloudSync {
 
   async _pushTable({ table, upserts, deletes }) {
     const snap = (this.snapshot[table] = this.snapshot[table] || {});
-    const rowOf = u => (table === 'settings' ? settingsToRow(u.item, this.userId) : toRow(table, u.item, this.userId));
-    const onConflict = table === 'settings' ? 'user_id' : 'id';
+    const rowOf = u => {
+      if (table === 'settings') return settingsToRow(u.item, this.userId);
+      if (table === 'user_profiles') return profileToRow(u.item, this.userId);
+      return toRow(table, u.item, this.userId);
+    };
+    const onConflict = (table === 'settings' || table === 'user_profiles') ? 'user_id' : 'id';
 
     // Lo stato "sincronizzato" si registra PRIMA della richiesta: l'eco realtime della nostra stessa scrittura può
     // arrivare durante l'upsert e deve poter aggiornare lo snapshot; se la richiesta fallisce si ripristina.

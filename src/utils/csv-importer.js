@@ -11,6 +11,7 @@
 // Se nessun template combacia, il Wizard di Mapping (UI in modules/import-panel.js) usa buildWizardPlan().
 
 import { store as defaultStore } from '../services/store.js';
+import { cloud } from '../services/cloud.js';
 import { normalizeTradingItem, normalizeTransaction, round2, localTodayIso } from '../services/finances.js';
 import { readXlsx } from './xlsx-reader.js';
 
@@ -893,6 +894,16 @@ export function estimateDuplicates(plan, store = defaultStore) {
     return dropKnown(plan.records, store.getAll('trading_items'), tradingSignature).duplicates;
   }
   return 0;
+}
+
+/**
+ * Assicura che tutto lo storico Body sia stato caricato dal cloud prima di un import CSV/Excel su `body_daily_logs`,
+ * così gli upsert storici (oltre la finestra iniziale di 90gg) rilevano correttamente le date già presenti.
+ */
+export async function ensureBodyHistoryForImport(plan) {
+  if (plan?.target === 'body_daily_logs' && cloud.started && !cloud.fullBodyHistoryLoaded) {
+    await cloud.loadAllBodyHistory();
+  }
 }
 
 /**

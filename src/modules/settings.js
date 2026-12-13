@@ -2,6 +2,8 @@
 // Gestione Impostazioni stile macOS System Settings: Identità Brand, Dati Fiscali, Integrazioni Cloud/IA, Telegram e Manutenzione.
 
 import { store } from '../services/store.js';
+import { getSupabase } from '../services/supabase.js';
+import { deleteAccount, performCleanSignOut } from '../services/auth.js';
 import { aiDiagnose } from '../services/ai-client.js';
 import {
   NODE_TYPE_META,
@@ -89,6 +91,8 @@ function buildTierModelOptionsHtml(tier, prefProvider, savedModel) {
 
 export function renderSettings(container, router) {
   const settings = store.getSettings();
+  const profile = store.getUserProfile();
+  const targets = profile.nutrition_targets;
   const routing = normalizeRoutingConfig(settings.ai_routing);
   const tgStatus = getTelegramIntegrationStatus();
 
@@ -103,6 +107,39 @@ export function renderSettings(container, router) {
       </div>
 
       <form id="settings-form">
+        <!-- 0. Profilo Utente & Obiettivi Nutrizionali -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">${icon('body', 15)} <span>Profilo Utente & Obiettivi Nutrizionali</span></div>
+          </div>
+
+          <div class="form-row">
+            <div class="form-group flex-2">
+              <label class="form-label" for="set-profile-display-name">Nome visualizzato</label>
+              <input type="text" id="set-profile-display-name" class="form-input" value="${escapeHtml(profile.display_name || '')}" placeholder="es. Mario" />
+            </div>
+            <div class="form-group flex-1">
+              <label class="form-label" for="set-target-calories">Target Calorie (kcal)</label>
+              <input type="number" id="set-target-calories" class="form-input mono" min="800" max="8000" step="10" value="${targets.calories}" />
+            </div>
+          </div>
+
+          <div class="form-row">
+            <div class="form-group flex-1 form-group-last">
+              <label class="form-label" for="set-target-protein">Proteine (g)</label>
+              <input type="number" id="set-target-protein" class="form-input mono" min="20" max="500" step="1" value="${targets.protein}" />
+            </div>
+            <div class="form-group flex-1 form-group-last">
+              <label class="form-label" for="set-target-carbs">Carboidrati (g)</label>
+              <input type="number" id="set-target-carbs" class="form-input mono" min="0" max="1000" step="1" value="${targets.carbs}" />
+            </div>
+            <div class="form-group flex-1 form-group-last">
+              <label class="form-label" for="set-target-fat">Grassi (g)</label>
+              <input type="number" id="set-target-fat" class="form-input mono" min="10" max="300" step="1" value="${targets.fat}" />
+            </div>
+          </div>
+        </div>
+
         <!-- 1. Identità App & Branding -->
         <div class="card">
           <div class="card-header">
@@ -435,17 +472,20 @@ export function renderSettings(container, router) {
         </div>
       </div>
 
-      <!-- 5. Gestione Dati e Reset -->
+      <!-- 5. Gestione Dati, Reset ed Eliminazione Account -->
       <div class="card danger-zone-card card-mb-0">
         <div class="card-header">
-          <div class="card-title text-danger">${icon('trash', 15)} <span>Gestione Dati & Manutenzione Installazione</span></div>
+          <div class="card-title text-danger">${icon('trash', 15)} <span>Gestione Dati & Account</span></div>
         </div>
         <p class="muted mb-3">
-          I dati sono sincronizzati nel tuo cloud (Supabase) su tutti i dispositivi. L'azzeramento cancella permanentemente i dati anche dal cloud.
+          I dati sono sincronizzati nel tuo cloud (Supabase) su tutti i dispositivi. L'azzeramento cancella i dati operativi; l'eliminazione dell'account rimuove definitivamente il tuo profilo, tutti i dati e gli allegati archiviati.
         </p>
         <div class="cluster-sm">
-          <button type="button" id="reset-all-data-btn" class="btn btn-danger">
-            Azzera Completamente Tutti i Dati
+          <button type="button" id="reset-all-data-btn" class="btn btn-secondary">
+            Azzera Tutti i Dati
+          </button>
+          <button type="button" id="delete-account-btn" class="btn btn-danger">
+            Elimina Account Definitivamente
           </button>
         </div>
       </div>
@@ -530,7 +570,31 @@ export function renderSettings(container, router) {
       ),
     };
 
+    store.updateUserProfile({
+      display_name: container.querySelector('#set-profile-display-name')?.value.trim() || '',
+      nutrition_targets: {
+        calories: parseInt(container.querySelector('#set-target-calories')?.value, 10) || 2200,
+        protein: parseInt(container.querySelector('#set-target-protein')?.value, 10) || 150,
+        carbs: parseInt(container.querySelector('#set-target-carbs')?.value, 10) || 220,
+        fat: parseInt(container.querySelector('#set-target-fat')?.value, 10) || 70,
+      },
+    });
     store.updateSettings(updated);
+
+    // Associa il chat_id Telegram dell'utente in `telegram_bot_subscribers` per il routing multi-utente
+    const tgChatIdNum = parseInt(updated.telegram_allowed_user_id, 10);
+    if (Number.isFinite(tgChatIdNum) && tgChatIdNum > 0 && store.currentUserId) {
+      const sb = getSupabase();
+      sb?.from('telegram_bot_subscribers')
+        .upsert(
+          { chat_id: tgChatIdNum, user_id: store.currentUserId, is_authorized: true },
+          { onConflict: 'chat_id' },
+        )
+        .then(({ error }) => {
+          if (error) console.warn('Collegamento subscriber Telegram non riuscito:', error.message);
+        });
+    }
+
     router?.applyTheme?.();
     renderSettings(container, router);
     showToast('Impostazioni salvate con successo.', 'success');
@@ -694,6 +758,33 @@ export function renderSettings(container, router) {
       store.clearAll();
       setTimeout(() => location.reload(), 2500);
       alert('Installazione azzerata. La pagina si ricaricherà tra pochi secondi.');
+    }
+  });
+
+  container.querySelector('#delete-account-btn')?.addEventListener('click', async (ev) => {
+    const first = confirm(
+      'ATTENZIONE: Vuoi eliminare definitivamente il tuo account?\n\n' +
+      'Tutti i tuoi dati, documenti, preventivi, allegati e credenziali verranno rimossi in modo irreversibile.',
+    );
+    if (!first) return;
+    const typed = prompt('Seconda conferma obbligatoria: scrivi ELIMINA in maiuscolo per procedere.');
+    if (String(typed || '').trim() !== 'ELIMINA') {
+      showToast('Eliminazione account annullata.', 'info', 3000);
+      return;
+    }
+
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Eliminazione in corso…';
+    try {
+      await deleteAccount();
+      await performCleanSignOut({ clearUserCache: true });
+      showToast('Account eliminato definitivamente.', 'success', 2500);
+      location.reload();
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = 'Elimina Account Definitivamente';
+      showToast(err?.message || 'Impossibile eliminare l\'account.', 'error', 6000);
     }
   });
 

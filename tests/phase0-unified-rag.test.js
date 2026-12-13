@@ -252,6 +252,7 @@ describe('26. FASE 0 — Unificazione Domini, Knowledge Graph RAG, Cloud Chunks,
 
     // 4. Verifica che anche l'estrazione Telegram rispetti `brain_assistant_profiles`
     await cloud.flush();
+    await fake.service().from('telegram_bot_subscribers').insert({ chat_id: 777, user_id: fake.currentUid, is_authorized: true });
     const tgStub = stubOpenAI(() => ({ summary: '1 → To-do', todos: [{ title: 'Inviare contratto', priority: 'alta' }] }));
     const tgFetch = async (url, init) => {
       if (String(url).includes('api.telegram.org')) return { ok: true, json: async () => ({ ok: true, result: {} }) };

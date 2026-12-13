@@ -9,6 +9,7 @@
 // - ⚙ Impostazioni Nutrizione: Target ON/OFF + valori, Import CSV MFP, Chiave Vision BYOK + test chiave.
 
 import { store } from '../../services/store.js';
+import { cloud } from '../../services/cloud.js';
 import {
   scaleFoodMacros,
   computeRecipeTotals,
@@ -19,8 +20,8 @@ import {
   createFoodInCatalog,
   updateFoodInCatalog,
   deleteFoodInCatalog,
-  listDiaryEntriesForDate,
-  listDiaryEntriesInRange,
+  getEffectiveNutritionEntries,
+  getEffectiveNutritionForDate,
   addDiaryEntry,
   updateDiaryEntry,
   deleteDiaryEntry,
@@ -134,8 +135,8 @@ export function openNutritionSettingsSheet(onChange = null) {
       <div class="m-card m-card-compact m-mb-3">
         <div class="m-card-title m-mb-2">Importa CSV (MyFitnessPal / simili)</div>
         <p class="m-small m-mb-2">Importa il diario alimentare (privato) e aggiunge automaticamente i nuovi alimenti al catalogo comunitario.</p>
-        <input type="file" id="ns-csv-file" accept=".csv,text/csv,text/plain" class="m-sr" />
-        <button type="button" class="m-btn m-btn-sm m-btn-block" id="ns-csv-btn">${mi('doc', 17)} Seleziona file CSV</button>
+        <input type="file" id="ns-csv-file" accept=".csv,.tsv,.txt,text/csv,text/plain,application/csv,application/vnd.ms-excel" class="m-sr" />
+        <label for="ns-csv-file" class="m-btn m-btn-sm m-btn-block" id="ns-csv-btn" role="button" tabindex="0">${mi('doc', 17)} Seleziona file CSV</label>
         <div id="ns-csv-status" class="m-small m-mt-2" hidden></div>
       </div>
 
@@ -183,15 +184,22 @@ export function openNutritionSettingsSheet(onChange = null) {
       // Import CSV MFP
       const csvInput = el.querySelector('#ns-csv-file');
       const csvStatus = el.querySelector('#ns-csv-status');
-      el.querySelector('#ns-csv-btn').addEventListener('click', () => csvInput.click());
       csvInput.addEventListener('change', async () => {
         const file = csvInput.files?.[0];
         if (!file) return;
         csvStatus.hidden = false;
-        csvStatus.textContent = 'Importazione CSV in corso…';
+        csvStatus.textContent = 'Lettura file CSV in corso…';
         try {
           const text = await file.text();
-          const res = await importMfpCsvToNutrition(text);
+          const res = await importMfpCsvToNutrition(text, {
+            onProgress: ({ phase, done, total }) => {
+              if (phase === 'catalog') {
+                csvStatus.textContent = total ? `Allineamento catalogo alimenti (${done}/${total})…` : 'Allineamento catalogo alimenti…';
+              } else if (phase === 'diary') {
+                csvStatus.textContent = `Salvataggio ${total} voci nel diario…`;
+              }
+            },
+          });
           hapticSuccess();
           csvStatus.textContent = `Importate ${res.importedEntries} voci (${res.addedCatalogFoods} nuovi cibi aggiunti al catalogo).`;
           showToast(`Import CSV completato: ${res.importedEntries} voci.`, 'success', 3200);
@@ -199,6 +207,8 @@ export function openNutritionSettingsSheet(onChange = null) {
         } catch (err) {
           hapticWarning();
           csvStatus.textContent = `Errore importazione: ${err.message}`;
+        } finally {
+          csvInput.value = '';
         }
       });
 
@@ -1127,9 +1137,17 @@ export function render(container, ctx) {
   const visionCfg = getVisionByokConfig();
 
   const range = getPeriodRange(state.scope, state.anchorIso);
+  const eightyFiveDaysAgo = new Date(Date.now() - 85 * 86400000).toISOString().slice(0, 10);
+  if (range.startIso < eightyFiveDaysAgo && !state.fullHistoryLoaded && cloud.started) {
+    cloud.loadAllBodyHistory().then((loaded) => {
+      state.fullHistoryLoaded = true;
+      if (loaded) ctx.refresh();
+    }).catch(() => {});
+  }
+
   const periodEntries = state.scope === 'day'
-    ? listDiaryEntriesForDate(state.anchorIso)
-    : listDiaryEntriesInRange(range.startIso, range.endIso);
+    ? getEffectiveNutritionForDate(state.anchorIso)
+    : getEffectiveNutritionEntries(range.startIso, range.endIso);
   const summary = summarizeNutritionPeriod(periodEntries, range.startIso, range.endIso);
 
   let bodyHtml = '';
@@ -1165,7 +1183,7 @@ export function render(container, ctx) {
             <button type="button" class="m-row" data-nut-entry="${esc(e.id)}">
               <span class="m-icon-badge ${e.is_recipe ? 'purple' : 'green'}">${mi(e.is_recipe ? 'folder' : 'flame', 18)}</span>
               <span class="m-row-main">
-                <span class="m-row-title">${esc(e.food_name)} ${e.is_recipe ? '<span class="m-tag purple">Ricetta</span>' : ''}</span>
+                <span class="m-row-title">${esc(e.food_name)} ${e.is_recipe ? '<span class="m-tag purple">Ricetta</span>' : (e.is_historical_log ? '<span class="m-tag">Storico</span>' : '')}</span>
                 <span class="m-row-sub">${esc(`${e.quantity} ${e.unit || 'g'} · P ${e.protein_g}g · C ${e.carbs_g}g · G ${e.fat_g}g`)}</span>
               </span>
               <span class="m-row-end"><span class="m-amount">${Math.round(e.calories_kcal)} kcal</span></span>
@@ -1261,7 +1279,42 @@ export function render(container, ctx) {
 
   container.querySelectorAll('[data-nut-entry]').forEach(btn => {
     btn.addEventListener('click', () => {
-      const entry = store.getById('food_diary_entries', btn.dataset.nutEntry);
+      const id = btn.dataset.nutEntry;
+      if (id.startsWith('hist-')) {
+        const logDate = id.slice(5);
+        const existing = store.getAll('body_daily_logs').find(l => l.date === logDate) || { date: logDate };
+        openSheet({
+          title: `Storico · ${logDate}`,
+          body: `
+            <p class="m-small m-mb-3">Totali giornalieri importati in <strong>body_daily_logs</strong>. Puoi aggiornarli manualmente oppure usare "+ Aggiungi" per registrare i singoli alimenti.</p>
+            <div class="m-grid-2">
+              <div class="m-field"><label for="mhist-kcal">Calorie (kcal)</label><input id="mhist-kcal" class="m-input" type="number" inputmode="numeric" value="${Math.round(Number(existing.calories_kcal) || 0)}" /></div>
+              <div class="m-field"><label for="mhist-pro">Proteine (g)</label><input id="mhist-pro" class="m-input" type="number" inputmode="numeric" value="${Math.round(Number(existing.protein_g) || 0)}" /></div>
+              <div class="m-field"><label for="mhist-carbs">Carboidrati (g)</label><input id="mhist-carbs" class="m-input" type="number" inputmode="numeric" value="${Math.round(Number(existing.carbs_g) || 0)}" /></div>
+              <div class="m-field"><label for="mhist-fat">Grassi (g)</label><input id="mhist-fat" class="m-input" type="number" inputmode="numeric" value="${Math.round(Number(existing.fat_g) || 0)}" /></div>
+            </div>`,
+          footer: `
+            <button type="button" class="m-btn m-btn-auto" data-sheet-close>Chiudi</button>
+            <button type="button" class="m-btn m-btn-primary" id="mhist-save">Salva totali</button>`,
+          onMount(el, close) {
+            el.querySelector('#mhist-save').addEventListener('click', () => {
+              store.upsertBodyDailyLog({
+                date: logDate,
+                calories_kcal: Math.round(Number(el.querySelector('#mhist-kcal').value) || 0),
+                protein_g: Math.round(Number(el.querySelector('#mhist-pro').value) || 0),
+                carbs_g: Math.round(Number(el.querySelector('#mhist-carbs').value) || 0),
+                fat_g: Math.round(Number(el.querySelector('#mhist-fat').value) || 0),
+              });
+              hapticSuccess();
+              close();
+              showToast('Totali storici aggiornati.', 'success', 2400);
+              onChange?.();
+            });
+          },
+        });
+        return;
+      }
+      const entry = store.getById('food_diary_entries', id);
       if (entry) openEditDiaryEntrySheet(entry, onChange);
     });
   });

@@ -139,7 +139,8 @@ function sanitizeValue(spec, value) {
   if (value === null) return spec.n || spec.d === false ? null : undefined; // NOT NULL con default: il database applica il default
   if (spec.t === 'numeric' || spec.t.startsWith('int') || spec.t === 'float8') {
     const n = Number(value);
-    return Number.isFinite(n) ? n : null;
+    if (!Number.isFinite(n)) return null;
+    return spec.t.startsWith('int') ? Math.round(n) : n;
   }
   if (spec.t === 'bool') return Boolean(value);
   if (spec.t === 'date' && typeof value === 'string') return value.slice(0, 10);

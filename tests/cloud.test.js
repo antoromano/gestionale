@@ -473,4 +473,21 @@ describe('17. Cloud-first multi-utente: sincronizzazione app ↔ Supabase & cach
     expect(reloaded.extra.ui_preferences.compactMode).toBe(true);
     expect(reloaded.extra.onboarding_version).toBe(2);
   });
+
+  it('14. toRow arrotonda automaticamente le colonne integer (es. body_daily_logs) per evitare errori Postgres 22P02', () => {
+    const row = toRow('body_daily_logs', {
+      date: '2026-04-01',
+      calories_kcal: 2145.6,
+      protein_g: 126.4,
+      carbs_g: 210.8,
+      fat_g: 68.2,
+      steps: 8421.7,
+    }, 'user-1');
+
+    expect(row.calories_kcal).toBe(2146);
+    expect(row.protein_g).toBe(126);
+    expect(row.carbs_g).toBe(211);
+    expect(row.fat_g).toBe(68);
+    expect(row.steps).toBe(8422);
+  });
 });

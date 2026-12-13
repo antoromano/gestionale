@@ -15,6 +15,9 @@ import {
   deleteDiaryEntry,
   saveRecipeVariant,
   importMfpCsvToNutrition,
+  getEffectiveNutritionEntries,
+  getEffectiveNutritionForDate,
+  syncBodyDailyLogForDate,
 } from '../src/services/nutrition.js';
 import { lookupBarcode } from '../src/services/food-barcode.js';
 import {
@@ -216,10 +219,47 @@ describe('BLOCCO P3 — Import CSV MyFitnessPal, Barcode Open Food Facts & Visio
 
     const day1 = store.getAll('body_daily_logs').find(l => l.date === '2026-04-01');
     expect(day1.calories_kcal).toBe(518);
-    expect(day1.protein_g).toBe(56.8);
+    expect(day1.protein_g).toBe(57);
 
     const day2 = store.getAll('body_daily_logs').find(l => l.date === '2026-04-02');
     expect(day2.calories_kcal).toBe(373);
+  });
+
+  it('mostra lo storico di body_daily_logs se food_diary_entries è vuoto e importa Nutrition-Summary MFP senza sporcare il catalogo', async () => {
+    store.upsertBodyDailyLog({
+      date: '2024-11-10',
+      calories_kcal: 2350,
+      protein_g: 160,
+      carbs_g: 260,
+      fat_g: 72,
+    });
+
+    // syncBodyDailyLogForDate senza clearIfEmpty non cancella lo storico esistente
+    syncBodyDailyLogForDate('2024-11-10');
+    const dayHist = getEffectiveNutritionForDate('2024-11-10');
+    expect(dayHist).toHaveLength(1);
+    expect(dayHist[0].is_historical_log).toBe(true);
+    expect(dayHist[0].calories_kcal).toBe(2350);
+
+    const rangeHist = getEffectiveNutritionEntries('2024-11-01', '2024-11-30');
+    expect(summarizeNutritionPeriod(rangeHist, '2024-11-01', '2024-11-30').avgCalories).toBe(2350);
+
+    // Import Nutrition-Summary con sep=; e decimali italiani
+    const summaryCsv = [
+      'sep=;',
+      'Date;Meal;Calories;Fat (g);Carbohydrates (g);Protein (g)',
+      '2026-05-01;Breakfast;"540,5";"14,2";"62,8";"38,4"',
+      '2026-05-01;Lunch;"820";"22,5";"95";"56,6"',
+    ].join('\n');
+
+    const res = await importMfpCsvToNutrition(summaryCsv);
+    expect(res.importedEntries).toBe(2);
+    expect(res.addedCatalogFoods).toBe(0);
+    expect(store.data.food_catalog).toHaveLength(0);
+
+    const dayNew = store.getAll('body_daily_logs').find(l => l.date === '2026-05-01');
+    expect(dayNew.calories_kcal).toBe(1361);
+    expect(dayNew.protein_g).toBe(95);
   });
 
   it('lookupBarcode interroga Open Food Facts, salva nel catalogo comunitario e serve dalla cache alla seconda scansione', async () => {

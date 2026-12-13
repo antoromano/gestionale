@@ -11,13 +11,14 @@ import { store } from './store.js';
 import { cloud } from './cloud.js';
 import { generateId } from '../utils/id.js';
 import { localTodayIso, round2 } from './finances.js';
+import { parseCsv, parseNumber } from '../utils/csv-importer.js';
 
 const round1 = (n) => Math.round((Number(n) || 0) * 10) / 10;
 const round0 = (n) => Math.round(Number(n) || 0);
 
 const numOrZero = (v) => {
-  const n = Number(String(v ?? '').trim().replace(',', '.'));
-  return Number.isFinite(n) && n >= 0 ? n : 0;
+  const n = parseNumber(v);
+  return n !== null && Number.isFinite(n) && n >= 0 ? n : 0;
 };
 
 function isCloudNutritionMode(opts = {}) {
@@ -487,20 +488,79 @@ export function listDiaryEntriesInRange(startIso, endIso) {
     .sort((a, b) => String(b.log_date || '').localeCompare(String(a.log_date || '')) || String(b.created_at || '').localeCompare(String(a.created_at || '')));
 }
 
+/**
+ * Restituisce le voci effettive di nutrizione in un intervallo `[startIso, endIso]`,
+ * combinando `food_diary_entries` con i totali storici di `body_daily_logs`
+ * per i giorni in cui non esistono ancora voci di diario dettagliate.
+ */
+export function getEffectiveNutritionEntries(startIso, endIso) {
+  const start = startIso ? String(startIso).slice(0, 10) : '';
+  const end = endIso ? String(endIso).slice(0, 10) : '';
+  const diaryEntries = listDiaryEntriesInRange(start, end);
+  const datesWithDiary = new Set(diaryEntries.map(e => String(e.log_date || '').slice(0, 10)));
+
+  const dailyLogs = store.getAll('body_daily_logs') || [];
+  const historical = [];
+  for (const log of dailyLogs) {
+    const d = String(log?.date || '').slice(0, 10);
+    if (!d) continue;
+    if (start && d < start) continue;
+    if (end && d > end) continue;
+    if (datesWithDiary.has(d)) continue;
+
+    const kcal = numOrZero(log.calories_kcal);
+    const pro = numOrZero(log.protein_g);
+    const carb = numOrZero(log.carbs_g);
+    const fat = numOrZero(log.fat_g);
+    if (kcal <= 0 && pro <= 0 && carb <= 0 && fat <= 0) continue;
+
+    historical.push({
+      id: `hist-${d}`,
+      log_date: d,
+      food_id: null,
+      food_name: 'Storico importato (MyFitnessPal / Corpo)',
+      is_recipe: false,
+      recipe_ingredients: null,
+      quantity: 1,
+      unit: 'giorno',
+      calories_kcal: round0(kcal),
+      protein_g: round0(pro),
+      carbs_g: round0(carb),
+      fat_g: round0(fat),
+      is_historical_log: true,
+      body_daily_log_id: log.id || null,
+      created_at: log.updated_at || `${d}T12:00:00.000Z`,
+    });
+  }
+
+  return [...diaryEntries, ...historical].sort((a, b) => {
+    const dateCmp = String(b.log_date || '').localeCompare(String(a.log_date || ''));
+    if (dateCmp !== 0) return dateCmp;
+    return String(b.created_at || '').localeCompare(String(a.created_at || ''));
+  });
+}
+
+export function getEffectiveNutritionForDate(logDate = localTodayIso()) {
+  const d = String(logDate || localTodayIso()).slice(0, 10);
+  return getEffectiveNutritionEntries(d, d);
+}
+
 /** Ricalcola i totali del giorno su `body_daily_logs` a partire dalle voci attive di `food_diary_entries`. */
-export function syncBodyDailyLogForDate(logDate = localTodayIso()) {
+export function syncBodyDailyLogForDate(logDate = localTodayIso(), { clearIfEmpty = false } = {}) {
   const date = String(logDate || localTodayIso()).slice(0, 10);
   const entries = listDiaryEntriesForDate(date);
   if (!entries.length) {
-    const existing = store.getAll('body_daily_logs').find(l => l.date === date);
-    if (existing) {
-      store.upsertBodyDailyLog({
-        date,
-        calories_kcal: null,
-        protein_g: null,
-        carbs_g: null,
-        fat_g: null,
-      });
+    if (clearIfEmpty) {
+      const existing = store.getAll('body_daily_logs').find(l => l.date === date);
+      if (existing) {
+        store.upsertBodyDailyLog({
+          date,
+          calories_kcal: null,
+          protein_g: null,
+          carbs_g: null,
+          fat_g: null,
+        });
+      }
     }
     return { date, calories_kcal: 0, protein_g: 0, carbs_g: 0, fat_g: 0, count: 0 };
   }
@@ -515,12 +575,13 @@ export function syncBodyDailyLogForDate(logDate = localTodayIso()) {
     carbs_g += numOrZero(e.carbs_g);
     fat_g += numOrZero(e.fat_g);
   }
+  // `body_daily_logs` usa colonne Postgres integer per calorie e macro
   const totals = {
     date,
     calories_kcal: round0(calories_kcal),
-    protein_g: round1(protein_g),
-    carbs_g: round1(carbs_g),
-    fat_g: round1(fat_g),
+    protein_g: round0(protein_g),
+    carbs_g: round0(carbs_g),
+    fat_g: round0(fat_g),
   };
   store.upsertBodyDailyLog(totals);
   return { ...totals, count: entries.length };
@@ -672,7 +733,7 @@ export function deleteDiaryEntry(entryId) {
 
   store.runBatch(() => {
     store.moveToTrash('food_diary_entries', entryId);
-    syncBodyDailyLogForDate(date);
+    syncBodyDailyLogForDate(date, { clearIfEmpty: true });
   });
 
   return {
@@ -735,21 +796,19 @@ function normalizeDateString(raw) {
   return null;
 }
 
-/** Converte testo CSV (MyFitnessPal IT/EN o export tabellari simili) in righe strutturate. */
+/** Converte testo CSV (MyFitnessPal IT/EN, Nutrition-Summary o export tabellari simili) in righe strutturate. */
 export function parseMfpCsvText(csvText = '') {
-  const lines = String(csvText || '')
-    .replace(/^\uFEFF/, '')
-    .split(/\r?\n/)
-    .map(l => l.trim())
-    .filter(Boolean);
-  if (lines.length < 2) return [];
+  const table = parseCsv(String(csvText || ''))
+    .filter(row => Array.isArray(row) && row.some(cell => String(cell || '').trim() !== ''));
+  if (table.length < 2) return [];
 
-  const sep = (lines[0].split(';').length > lines[0].split(',').length) ? ';' : ',';
-  const headers = splitCsvLine(lines[0], sep).map(h => h.toLowerCase().trim());
-
+  const headers = table[0].map(h => String(h || '').toLowerCase().trim());
   const findCol = (patterns) => headers.findIndex(h => patterns.some(p => h === p || h.includes(p)));
   const idxDate = findCol(['date', 'data', 'giorno']);
-  const idxName = findCol(['food', 'alimento', 'item', 'nome', 'name', 'descrizione', 'pasto']);
+  const idxFood = findCol(['food', 'alimento', 'item', 'nome', 'name', 'descrizione']);
+  const idxMeal = findCol(['meal', 'pasto']);
+  const idxName = idxFood >= 0 ? idxFood : idxMeal;
+  const isSummaryMeal = idxFood < 0 && idxMeal >= 0;
   const idxBrand = findCol(['brand', 'marca']);
   const idxQty = findCol(['quantity', 'quantit', 'grammi', 'peso', 'serving']);
   const idxUnit = findCol(['unit', 'unità']);
@@ -759,9 +818,9 @@ export function parseMfpCsvText(csvText = '') {
   const idxFat = findCol(['fat', 'grassi', 'lipidi']);
 
   const rows = [];
-  for (let i = 1; i < lines.length; i++) {
-    const cols = splitCsvLine(lines[i], sep);
-    const name = idxName >= 0 ? cols[idxName] : '';
+  for (let i = 1; i < table.length; i++) {
+    const cols = table[i];
+    const name = idxName >= 0 ? String(cols[idxName] || '').trim() : '';
     const kcal = idxKcal >= 0 ? numOrZero(cols[idxKcal]) : 0;
     const protein = idxPro >= 0 ? numOrZero(cols[idxPro]) : 0;
     const carbs = idxCarbs >= 0 ? numOrZero(cols[idxCarbs]) : 0;
@@ -771,13 +830,13 @@ export function parseMfpCsvText(csvText = '') {
 
     const rawDate = idxDate >= 0 ? cols[idxDate] : '';
     const log_date = normalizeDateString(rawDate) || localTodayIso();
-    const rawUnit = idxUnit >= 0 ? String(cols[idxUnit] || '').toLowerCase() : 'g';
-    const unit = ['g', 'ml', 'pz'].includes(rawUnit) ? rawUnit : 'g';
+    const rawUnit = idxUnit >= 0 ? String(cols[idxUnit] || '').toLowerCase().trim() : (isSummaryMeal ? 'pz' : 'g');
+    const unit = ['g', 'ml', 'pz'].includes(rawUnit) ? rawUnit : (isSummaryMeal ? 'pz' : 'g');
     const quantity = idxQty >= 0 ? (numOrZero(cols[idxQty]) || (unit === 'pz' ? 1 : 100)) : (unit === 'pz' ? 1 : 100);
 
     rows.push({
       log_date,
-      name: (name || 'Alimento importato').trim(),
+      name: (name || 'Pasto importato').trim(),
       brand: idxBrand >= 0 ? String(cols[idxBrand] || '').trim() : '',
       quantity,
       unit,
@@ -785,14 +844,48 @@ export function parseMfpCsvText(csvText = '') {
       protein_g: round1(protein),
       carbs_g: round1(carbs),
       fat_g: round1(fat),
+      skipCatalog: isSummaryMeal,
     });
   }
   return rows;
 }
 
+async function loadExistingCatalogMap(opts = {}) {
+  const catalogByKey = new Map();
+  const addItem = (it) => {
+    if (!it) return;
+    const key = `${String(it.name || '').trim().toLowerCase()}|${String(it.brand || '').trim().toLowerCase()}`;
+    if (!catalogByKey.has(key)) catalogByKey.set(key, it);
+  };
+
+  if (isCloudNutritionMode(opts)) {
+    const client = opts.client || cloud.client;
+    const pageSize = 1000;
+    for (let page = 0; page < 5; page++) {
+      const from = page * pageSize;
+      const to = from + pageSize - 1;
+      const query = client
+        .from('food_catalog')
+        .select('id, name, brand, serving_unit, serving_size, kcal_per_100, protein_per_100, carbs_per_100, fat_per_100')
+        .eq('is_deleted', false);
+      const { data, error } = typeof query.range === 'function'
+        ? await query.range(from, to)
+        : await query.limit(pageSize);
+      if (error || !Array.isArray(data) || !data.length) break;
+      for (const it of data) addItem(it);
+      if (data.length < pageSize || typeof query.range !== 'function') break;
+    }
+    return catalogByKey;
+  }
+
+  const existingCatalog = await searchFoodCatalog({ query: '', limit: 1000 }, opts);
+  for (const it of existingCatalog) addItem(it);
+  return catalogByKey;
+}
+
 /**
  * Importa righe CSV MyFitnessPal:
- * - Aggiunge al catalogo comunitario (`is_public: true`, `source: 'mfp_import'`) gli alimenti nuovi deduplicati
+ * - Aggiunge al catalogo comunitario (`is_public: true`, `source: 'mfp_import'`) gli alimenti nuovi deduplicati in batch
  * - Inserisce ogni riga datata nel diario privato `food_diary_entries` dell'utente
  * - Ricalcola `body_daily_logs` per tutte le date toccate.
  */
@@ -802,97 +895,135 @@ export async function importMfpCsvToNutrition(rowsOrText, opts = {}) {
     return { importedEntries: 0, addedCatalogFoods: 0, updatedDates: [] };
   }
 
-  // Carica catalogo esistente per deduplicazione nome+marca
-  const existingCatalog = await searchFoodCatalog({ query: '', limit: 100 }, opts);
-  const catalogByKey = new Map(
-    existingCatalog.map(it => [`${String(it.name || '').trim().toLowerCase()}|${String(it.brand || '').trim().toLowerCase()}`, it]),
-  );
+  const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
+  onProgress?.({ phase: 'catalog', done: 0, total: rows.length });
 
-  let addedCatalogFoods = 0;
-  const touchedDates = new Set();
+  const catalogByKey = await loadExistingCatalogMap(opts);
+  const { userId } = resolveActor(opts);
+  const pendingCatalogRows = [];
+  const pendingKeys = new Set();
 
-  // Prima deduplica e aggiungi nuovi alimenti nel catalogo comunitario
   for (const r of rows) {
+    if (r.skipCatalog) continue;
     const cleanName = String(r.name || '').trim();
     if (!cleanName) continue;
     const cleanBrand = String(r.brand || '').trim();
     const key = `${cleanName.toLowerCase()}|${cleanBrand.toLowerCase()}`;
-    if (catalogByKey.has(key)) continue;
-
-    // Prova lookup mirato in cloud prima di inserire per evitare duplicati oltre i top 100
-    let match = null;
-    if (isCloudNutritionMode(opts)) {
-      const found = await searchFoodCatalog({ query: cleanName, limit: 10 }, opts);
-      match = found.find(it => `${String(it.name || '').trim().toLowerCase()}|${String(it.brand || '').trim().toLowerCase()}` === key) || null;
-    }
-
-    if (match) {
-      catalogByKey.set(key, match);
-      continue;
-    }
+    if (catalogByKey.has(key) || pendingKeys.has(key)) continue;
+    pendingKeys.add(key);
 
     const unit = ['g', 'ml', 'pz'].includes(r.unit) ? r.unit : 'g';
     const qty = numOrZero(r.quantity) || (unit === 'pz' ? 1 : 100);
     const scale = unit === 'pz' ? (1 / Math.max(0.01, qty)) : (100 / Math.max(0.01, qty));
 
-    try {
-      const created = await createFoodInCatalog({
+    pendingCatalogRows.push({
+      key,
+      payload: {
+        created_by: userId,
         kind: 'food',
         is_public: true,
         source: 'mfp_import',
         name: cleanName,
         brand: cleanBrand,
+        barcode: null,
         serving_unit: unit,
         serving_size: unit === 'pz' ? 1 : 100,
         kcal_per_100: round2(numOrZero(r.calories_kcal) * scale),
         protein_per_100: round2(numOrZero(r.protein_g) * scale),
         carbs_per_100: round2(numOrZero(r.carbs_g) * scale),
         fat_per_100: round2(numOrZero(r.fat_g) * scale),
-      }, opts);
-      catalogByKey.set(key, created);
-      addedCatalogFoods++;
-    } catch {
-      /* conflitto indice univoco concorrente: proseguiamo comunque col diario */
+        ingredients: [],
+        usage_count: 0,
+        is_deleted: false,
+      },
+    });
+  }
+
+  let addedCatalogFoods = 0;
+  if (pendingCatalogRows.length) {
+    if (isCloudNutritionMode(opts)) {
+      const client = opts.client || cloud.client;
+      const CHUNK = 100;
+      for (let i = 0; i < pendingCatalogRows.length; i += CHUNK) {
+        const slice = pendingCatalogRows.slice(i, i + CHUNK);
+        const { data, error } = await client
+          .from('food_catalog')
+          .insert(slice.map(s => s.payload))
+          .select();
+        if (!error && Array.isArray(data)) {
+          for (const created of data) {
+            const key = `${String(created.name || '').trim().toLowerCase()}|${String(created.brand || '').trim().toLowerCase()}`;
+            catalogByKey.set(key, created);
+            addedCatalogFoods++;
+          }
+        } else {
+          // Fallback singolo solo in caso di conflitto univoco dentro il chunk
+          for (const item of slice) {
+            try {
+              const created = await createFoodInCatalog(item.payload, opts);
+              catalogByKey.set(item.key, created);
+              addedCatalogFoods++;
+            } catch {
+              /* conflitto indice univoco concorrente: proseguiamo comunque col diario */
+            }
+          }
+        }
+        onProgress?.({ phase: 'catalog', done: Math.min(i + slice.length, pendingCatalogRows.length), total: pendingCatalogRows.length });
+      }
+    } else {
+      for (const item of pendingCatalogRows) {
+        try {
+          const created = await createFoodInCatalog(item.payload, opts);
+          catalogByKey.set(item.key, created);
+          addedCatalogFoods++;
+        } catch {
+          /* conflitto indice univoco concorrente: proseguiamo comunque col diario */
+        }
+      }
     }
   }
 
-  // Poi inserisce le voci nel diario privato e ricalcola body_daily_logs in un unico batch
-  let importedEntries = 0;
-  store.runBatch(() => {
-    for (const r of rows) {
-      const cleanName = String(r.name || '').trim();
-      if (!cleanName) continue;
-      const cleanBrand = String(r.brand || '').trim();
-      const key = `${cleanName.toLowerCase()}|${cleanBrand.toLowerCase()}`;
-      const food = catalogByKey.get(key) || null;
-      const date = normalizeDateString(r.log_date) || localTodayIso();
-      const unit = ['g', 'ml', 'pz'].includes(r.unit) ? r.unit : 'g';
-      const qty = numOrZero(r.quantity) || (unit === 'pz' ? 1 : 100);
+  onProgress?.({ phase: 'diary', done: 0, total: rows.length });
+  const touchedDates = new Set();
+  const diaryItems = [];
+  for (const r of rows) {
+    const cleanName = String(r.name || '').trim();
+    if (!cleanName) continue;
+    const cleanBrand = String(r.brand || '').trim();
+    const key = `${cleanName.toLowerCase()}|${cleanBrand.toLowerCase()}`;
+    const food = r.skipCatalog ? null : (catalogByKey.get(key) || null);
+    const date = normalizeDateString(r.log_date) || localTodayIso();
+    const unit = ['g', 'ml', 'pz'].includes(r.unit) ? r.unit : 'g';
+    const qty = numOrZero(r.quantity) || (unit === 'pz' ? 1 : 100);
 
-      store.create('food_diary_entries', {
-        log_date: date,
-        food_id: food?.id || null,
-        food_name: cleanName,
-        is_recipe: false,
-        recipe_ingredients: null,
-        quantity: round2(qty),
-        unit,
-        calories_kcal: round0(numOrZero(r.calories_kcal)),
-        protein_g: round1(numOrZero(r.protein_g)),
-        carbs_g: round1(numOrZero(r.carbs_g)),
-        fat_g: round1(numOrZero(r.fat_g)),
-      });
-      importedEntries++;
-      touchedDates.add(date);
-    }
+    diaryItems.push({
+      log_date: date,
+      food_id: food?.id || null,
+      food_name: cleanName,
+      is_recipe: false,
+      recipe_ingredients: null,
+      quantity: round2(qty),
+      unit,
+      calories_kcal: round0(numOrZero(r.calories_kcal)),
+      protein_g: round1(numOrZero(r.protein_g)),
+      carbs_g: round1(numOrZero(r.carbs_g)),
+      fat_g: round1(numOrZero(r.fat_g)),
+    });
+    touchedDates.add(date);
+  }
 
-    for (const d of touchedDates) {
-      syncBodyDailyLogForDate(d);
-    }
-  });
+  if (diaryItems.length) {
+    store.runBatch(() => {
+      store.createBatch('food_diary_entries', diaryItems);
+      for (const d of touchedDates) {
+        syncBodyDailyLogForDate(d);
+      }
+    });
+  }
 
+  onProgress?.({ phase: 'done', done: diaryItems.length, total: diaryItems.length });
   return {
-    importedEntries,
+    importedEntries: diaryItems.length,
     addedCatalogFoods,
     updatedDates: [...touchedDates].sort(),
   };

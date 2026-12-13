@@ -6,6 +6,7 @@
 // lookup barcode Open Food Facts, Foto IA Vision BYOK e ⚙ Impostazioni Nutrizione + Import CSV MFP.
 
 import { store } from '../services/store.js';
+import { cloud } from '../services/cloud.js';
 import {
   scaleFoodMacros,
   computeRecipeTotals,
@@ -16,8 +17,8 @@ import {
   createFoodInCatalog,
   updateFoodInCatalog,
   deleteFoodInCatalog,
-  listDiaryEntriesForDate,
-  listDiaryEntriesInRange,
+  getEffectiveNutritionEntries,
+  getEffectiveNutritionForDate,
   addDiaryEntry,
   updateDiaryEntry,
   deleteDiaryEntry,
@@ -84,9 +85,17 @@ export async function renderNutritionDesktop(container, onParentRefresh = null) 
   const visionCfg = getVisionByokConfig();
 
   const range = getPeriodRange(state.scope, state.anchorIso);
+  const eightyFiveDaysAgo = new Date(Date.now() - 85 * 86400000).toISOString().slice(0, 10);
+  if (range.startIso < eightyFiveDaysAgo && !state.fullHistoryLoaded && cloud.started) {
+    cloud.loadAllBodyHistory().then((loaded) => {
+      state.fullHistoryLoaded = true;
+      if (loaded) renderNutritionDesktop(container, onParentRefresh);
+    }).catch(() => {});
+  }
+
   const entries = state.scope === 'day'
-    ? listDiaryEntriesForDate(state.anchorIso)
-    : listDiaryEntriesInRange(range.startIso, range.endIso);
+    ? getEffectiveNutritionForDate(state.anchorIso)
+    : getEffectiveNutritionEntries(range.startIso, range.endIso);
   const summary = summarizeNutritionPeriod(entries, range.startIso, range.endIso);
 
   const rerender = async () => {
@@ -141,13 +150,15 @@ export async function renderNutritionDesktop(container, onParentRefresh = null) 
               ${summary.entries.length ? summary.entries.map(e => `
                 <div class="surface-box-white row-between" style="gap:10px;">
                   <div class="min-w-0 flex-1">
-                    <div class="font-semibold text-sm">${esc(e.food_name)} ${e.is_recipe ? '<span class="badge badge-purple badge-sm">Ricetta</span>' : ''}</div>
+                    <div class="font-semibold text-sm">${esc(e.food_name)} ${e.is_recipe ? '<span class="badge badge-purple badge-sm">Ricetta</span>' : (e.is_historical_log ? '<span class="badge badge-sm">Storico</span>' : '')}</div>
                     <div class="mono text-xs text-secondary">${e.quantity} ${esc(e.unit || 'g')} · P ${e.protein_g}g · C ${e.carbs_g}g · G ${e.fat_g}g</div>
                   </div>
                   <div class="cluster-xs">
                     <span class="mono font-bold text-sm">${Math.round(e.calories_kcal)} kcal</span>
-                    <button type="button" class="btn btn-sm btn-secondary dn-edit-entry" data-id="${esc(e.id)}">Modifica</button>
-                    <button type="button" class="btn btn-sm btn-danger dn-del-entry" data-id="${esc(e.id)}" aria-label="Elimina">${icon('trash', 13)}</button>
+                    ${e.is_historical_log ? '' : `
+                      <button type="button" class="btn btn-sm btn-secondary dn-edit-entry" data-id="${esc(e.id)}">Modifica</button>
+                      <button type="button" class="btn btn-sm btn-danger dn-del-entry" data-id="${esc(e.id)}" aria-label="Elimina">${icon('trash', 13)}</button>
+                    `}
                   </div>
                 </div>`).join('') : '<div class="empty-state empty-state-compact">Nessuna voce per questo giorno. Scegli un alimento dal catalogo a destra.</div>'}
             </div>
@@ -609,9 +620,17 @@ function openDesktopSettingsModal(host, onSaved) {
     const file = e.target.files?.[0];
     if (!file) return;
     const msg = host.querySelector('#dns-csv-msg');
-    msg.textContent = 'Importazione in corso…';
+    msg.textContent = 'Lettura file CSV in corso…';
     try {
-      const res = await importMfpCsvToNutrition(await file.text());
+      const res = await importMfpCsvToNutrition(await file.text(), {
+        onProgress: ({ phase, done, total }) => {
+          if (phase === 'catalog') {
+            msg.textContent = total ? `Allineamento catalogo alimenti (${done}/${total})…` : 'Allineamento catalogo alimenti…';
+          } else if (phase === 'diary') {
+            msg.textContent = `Salvataggio ${total} voci nel diario…`;
+          }
+        },
+      });
       msg.textContent = `Importate ${res.importedEntries} voci (${res.addedCatalogFoods} nuovi alimenti nel catalogo).`;
       onSaved?.();
     } catch (err) {

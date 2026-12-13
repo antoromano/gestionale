@@ -45,16 +45,60 @@ export function render(container, ctx) {
     .sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.created_at || '').localeCompare(String(a.created_at || '')));
 
   const selectedTotal = state.selectedTx.size + state.selectedTrade.size;
+  const tradingOnly = ctx?.params?.section === 'trading';
+
+  const tradingSectionHtml = `
+      <section class="m-section">
+        <div class="m-section-head">
+          <h2>Compravendita (${trading.totalItems})</h2>
+          <button type="button" class="m-link" id="fin-add-trading">+ Articolo</button>
+        </div>
+        <div class="m-stat-grid">
+          <div class="m-stat">
+            <span class="m-stat-label">In stock (${trading.inStockCount})</span>
+            <span class="m-stat-value m-stat-value-sm">${eur(trading.stockCapital)}</span>
+          </div>
+          <div class="m-stat">
+            <span class="m-stat-label">Utile netto</span>
+            <span class="m-stat-value m-stat-value-sm ${trading.realizedProfit < 0 ? 'm-tone-red' : 'm-tone-green'}">${eur(trading.realizedProfit, { sign: true })}</span>
+          </div>
+          <div class="m-stat">
+            <span class="m-stat-label">ROI medio</span>
+            <span class="m-stat-value m-stat-value-sm">${trading.avgRoiPercent}%</span>
+          </div>
+        </div>
+        ${tradingItems.length ? `
+          <div class="m-list">
+            ${tradingItems.map(item => {
+              const m = computeTradingMetrics(item);
+              const tagTone = item.status === 'sold' ? 'green' : item.status === 'reserved' ? 'amber' : 'blue';
+              const checked = state.selectedTrade.has(item.id);
+              return `
+                <button type="button" class="m-row" data-trading="${esc(item.id)}">
+                  ${state.selectMode
+                    ? `<span class="m-icon-badge ${checked ? 'green' : 'subtle'}">${checked ? mi('check', 18) : ''}</span>`
+                    : `<span class="m-icon-badge subtle">${mi('package', 18)}</span>`}
+                  <span class="m-row-main">
+                    <span class="m-row-title">${esc(item.title)}</span>
+                    <span class="m-row-sub">${esc(item.platform || 'Vinted')} · costo ${eur(m.total_cost)}${m.net_profit !== null ? ` · utile ${eur(m.net_profit, { sign: true })}` : ''}${item.sale_date ? ` · vend. ${esc(String(item.sale_date).slice(0, 10))}` : ''}</span>
+                  </span>
+                  <span class="m-row-end"><span class="m-tag ${tagTone}">${esc(TRADING_STATUS_LABELS[item.status] || item.status)}</span></span>
+                </button>`;
+            }).join('')}
+          </div>` : '<div class="m-list"><div class="m-empty">Nessun articolo registrato. Tocca "+ Articolo" per iniziare.</div></div>'}
+      </section>`;
 
   container.innerHTML = `
     ${header({
-      title: 'Finanze',
-      subtitle: state.allMonths ? 'Tutti i mesi' : `${MONTHS[month - 1]} ${year}`.replace(/^./, c => c.toUpperCase()),
-      back: false,
+      title: tradingOnly ? 'Compravendita' : 'Soldi',
+      subtitle: tradingOnly
+        ? `${trading.totalItems} articoli · utile ${eur(trading.realizedProfit, { sign: true })}`
+        : (state.allMonths ? 'Tutti i mesi' : `${MONTHS[month - 1]} ${year}`.replace(/^./, c => c.toUpperCase())),
+      back: ctx.canGoBack,
       initial: ctx.initial,
       right: `
         <button type="button" class="m-link" id="fin-select-toggle">${state.selectMode ? 'Fine' : 'Seleziona'}</button>
-        <button type="button" class="m-icon-btn" id="fin-add" aria-label="Nuovo movimento">${mi('plus', 20)}</button>`,
+        <button type="button" class="m-icon-btn" id="${tradingOnly ? 'fin-add-trading-top' : 'fin-add'}" aria-label="${tradingOnly ? 'Nuovo articolo' : 'Nuovo movimento'}">${mi('plus', 20)}</button>`,
     })}
     <div class="m-page">
       ${state.selectMode ? `
@@ -66,6 +110,7 @@ export function render(container, ctx) {
           </div>
         </div>` : ''}
 
+      ${tradingOnly ? tradingSectionHtml : `
       <div class="m-period-bar">
         <button type="button" class="m-icon-btn" data-month="-1" aria-label="Mese precedente" ${state.allMonths ? 'disabled' : ''}>${mi('back', 20)}</button>
         <button type="button" class="m-period-title" id="fin-toggle-all-months" style="background:none;border:0;font:inherit;color:inherit;cursor:pointer;">
@@ -132,45 +177,7 @@ export function render(container, ctx) {
         </div>
       </section>
 
-      <section class="m-section">
-        <div class="m-section-head">
-          <h2>Compravendita (${trading.totalItems})</h2>
-          <button type="button" class="m-link" id="fin-add-trading">+ Articolo</button>
-        </div>
-        <div class="m-stat-grid">
-          <div class="m-stat">
-            <span class="m-stat-label">In stock (${trading.inStockCount})</span>
-            <span class="m-stat-value m-stat-value-sm">${eur(trading.stockCapital)}</span>
-          </div>
-          <div class="m-stat">
-            <span class="m-stat-label">Utile netto</span>
-            <span class="m-stat-value m-stat-value-sm ${trading.realizedProfit < 0 ? 'm-tone-red' : 'm-tone-green'}">${eur(trading.realizedProfit, { sign: true })}</span>
-          </div>
-          <div class="m-stat">
-            <span class="m-stat-label">ROI medio</span>
-            <span class="m-stat-value m-stat-value-sm">${trading.avgRoiPercent}%</span>
-          </div>
-        </div>
-        ${tradingItems.length ? `
-          <div class="m-list">
-            ${tradingItems.map(item => {
-              const m = computeTradingMetrics(item);
-              const tagTone = item.status === 'sold' ? 'green' : item.status === 'reserved' ? 'amber' : 'blue';
-              const checked = state.selectedTrade.has(item.id);
-              return `
-                <button type="button" class="m-row" data-trading="${esc(item.id)}">
-                  ${state.selectMode
-                    ? `<span class="m-icon-badge ${checked ? 'green' : 'subtle'}">${checked ? mi('check', 18) : ''}</span>`
-                    : `<span class="m-icon-badge subtle">${mi('package', 18)}</span>`}
-                  <span class="m-row-main">
-                    <span class="m-row-title">${esc(item.title)}</span>
-                    <span class="m-row-sub">${esc(item.platform || 'Vinted')} · costo ${eur(m.total_cost)}${m.net_profit !== null ? ` · utile ${eur(m.net_profit, { sign: true })}` : ''}${item.sale_date ? ` · vend. ${esc(String(item.sale_date).slice(0, 10))}` : ''}</span>
-                  </span>
-                  <span class="m-row-end"><span class="m-tag ${tagTone}">${esc(TRADING_STATUS_LABELS[item.status] || item.status)}</span></span>
-                </button>`;
-            }).join('')}
-          </div>` : ''}
-      </section>
+      ${tradingSectionHtml}`}
     </div>`;
 
   const onChange = () => ctx.refresh();
@@ -228,7 +235,8 @@ export function render(container, ctx) {
     state.filter = b.dataset.filter;
     ctx.refresh();
   }));
-  container.querySelector('#fin-add').addEventListener('click', () => openTransactionSheet(null, { onChange }));
+  container.querySelector('#fin-add')?.addEventListener('click', () => openTransactionSheet(null, { onChange }));
+  container.querySelector('#fin-add-trading-top')?.addEventListener('click', () => openTradingItemSheet(null, { onChange }));
   container.querySelectorAll('[data-new]').forEach(b => b.addEventListener('click', () => openTransactionSheet(null, { onChange, type: b.dataset.new })));
   container.querySelectorAll('[data-tx]').forEach(b => b.addEventListener('click', () => {
     const id = b.dataset.tx;
@@ -240,7 +248,7 @@ export function render(container, ctx) {
     }
     openTransactionSheet(store.getById('finance_transactions', id), { onChange });
   }));
-  container.querySelector('#fin-add-trading').addEventListener('click', () => openTradingItemSheet(null, { onChange }));
+  container.querySelector('#fin-add-trading')?.addEventListener('click', () => openTradingItemSheet(null, { onChange }));
   container.querySelectorAll('[data-trading]').forEach(b => b.addEventListener('click', () => {
     const id = b.dataset.trading;
     if (state.selectMode) {

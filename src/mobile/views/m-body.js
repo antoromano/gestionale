@@ -1,24 +1,23 @@
 // src/mobile/views/m-body.js
-// Corpo Mobile-First: sostituisce integralmente la matrice desktop a 14 colonne!
-// Mostra Recovery/Sonno + Peso 7gg, griglia 3×2 biometria/macro editabile con 1 tap,
-// e lista esercizi (store.getBodyColumns()) ordinata per semaforo di recupero con
-// inserimento serie/carico in bottom-sheet (parseWorkoutNotation + upsertBodyWorkoutEntry).
+// Corpo Mobile-First con supporto diretto alle 3 sotto-tab del sottomenu "Corpo":
+// - workout (Allenamento: semaforo recupero & esercizi 1-tap)
+// - biometrics (Biometrie: sonno, peso 7gg, passi, riposo)
+// - nutrition (Nutrizione: calorie, macro vs target profilo, + Aggiungi pasto da forms.js)
 
 import { store } from '../../services/store.js';
 import { calculateBodyTrends, calculateColumnRecoveryStatus } from '../../utils/body-parser.js';
-import { header, mi, esc, todayIso, addDays, relativeDay, longDate, num, openSheet } from '../ui.js';
-import { BODY_METRICS, openMetricSheet, openDailyLogSheet, openWorkoutSheet } from '../forms.js';
-import { resolveItemBaseServing } from '../../services/collections-core.js';
+import { hapticLight } from '../haptics.js';
+import { header, mi, esc, todayIso, addDays, relativeDay, longDate, num } from '../ui.js';
 import {
-  listCollections,
-  getCollectionSummary,
-  listCollectionItems,
-  logCollectionUsage,
-  undoCollectionLogActions,
-} from '../../services/collections.js';
-import { showToast, showToastWithAction } from '../../utils/toast.js';
+  BODY_METRICS,
+  openMetricSheet,
+  openDailyLogSheet,
+  openWorkoutSheet,
+  openMobileMealSheet,
+} from '../forms.js';
 
 let selectedDate = null;
+let activeSubTab = 'workout';
 
 const STATUS_ORDER = { optimal: 0, overdue: 1, recovery: 2 };
 const STATUS_TAG = {
@@ -26,6 +25,15 @@ const STATUS_TAG = {
   overdue: { cls: 'red', text: 'Da allenare' },
   recovery: { cls: 'blue', text: 'Recupero' },
 };
+
+const SUBTAB_TITLES = {
+  workout: 'Allenamento',
+  biometrics: 'Biometrie',
+  nutrition: 'Nutrizione',
+};
+
+const BIO_KEYS = ['sleep_hours', 'body_weight_kg', 'steps'];
+const NUTRITION_KEYS = ['calories_kcal', 'protein_g', 'carbs_g', 'fat_g'];
 
 function bodyInsight(trends, ranked, log) {
   const ready = ranked.filter(x => x.rec.status === 'optimal').map(x => x.col.name);
@@ -45,9 +53,24 @@ function bodyInsight(trends, ranked, log) {
   return parts.slice(0, 2).join(' ') || 'Tocca una cella biometrica o un esercizio per registrare la giornata.';
 }
 
+function metricCell(key, log, targetByMetric) {
+  const m = BODY_METRICS[key];
+  const v = log[key];
+  const has = v !== null && v !== undefined && v !== '';
+  const target = targetByMetric[key];
+  return `
+    <button type="button" class="m-stat" data-metric="${key}" aria-label="${esc(m.label)}: ${has ? esc(num(v, m.decimals)) : 'non registrato'}">
+      <span class="m-stat-label">${esc(m.label)}</span>
+      <span class="m-stat-value">${has ? `${esc(num(v, m.decimals))}${m.unit && m.unit !== 'kcal' ? `<small>${esc(m.unit)}</small>` : ''}` : '<span class="m-stat-empty">+ Registra</span>'}${target ? `<small style="display:block;font-size:11px;font-weight:500;color:var(--m-text-sec,#6b7280);">/ ${target}${m.unit && m.unit !== 'kcal' ? esc(m.unit) : ''}</small>` : ''}</span>
+    </button>`;
+}
+
 export function render(container, ctx) {
   const today = todayIso();
   if (!selectedDate || selectedDate > today) selectedDate = today;
+  if (ctx?.params?.subTab && SUBTAB_TITLES[ctx.params.subTab]) {
+    activeSubTab = ctx.params.subTab;
+  }
 
   const logs = store.getAll('body_daily_logs');
   const entries = store.getAll('body_workout_entries');
@@ -77,32 +100,15 @@ export function render(container, ctx) {
   const readyCount = ranked.filter(x => x.rec.status !== 'recovery').length;
   const delta = trends.weightDelta7d;
   const deltaClass = delta > 0 ? 'm-tone-amber' : delta < 0 ? 'm-tone-green' : 'm-tone-sec';
+  const kcalPct = targets.calories > 0 ? Math.min(100, Math.round(((Number(log.calories_kcal) || 0) / targets.calories) * 100)) : 0;
 
-  container.innerHTML = `
-    ${header({
-      title: 'Corpo',
-      subtitle: `${longDate(selectedDate).replace(/^./, c => c.toUpperCase())}`,
-      initial: ctx.initial,
-      right: `<button type="button" class="m-icon-btn" id="body-log" aria-label="Modifica biometria giornata">${mi('edit', 19)}</button>`,
-    })}
-    <div class="m-page">
-      <div class="m-period-bar">
-        <button type="button" class="m-icon-btn" data-day-shift="-1" aria-label="Giorno precedente">${mi('back', 20)}</button>
-        <div class="m-period-title">
-          <span>${esc(relativeDay(selectedDate))}</span>
-          ${selectedDate !== today ? '<button type="button" class="m-link" id="body-today">Torna a oggi</button>' : ''}
-        </div>
-        <button type="button" class="m-icon-btn" data-day-shift="1" aria-label="Giorno successivo" ${selectedDate >= today ? 'disabled' : ''}>${mi('chevron', 20)}</button>
-      </div>
+  const headerRight = activeSubTab === 'nutrition'
+    ? `<button type="button" class="m-icon-btn" id="body-add-meal-top" aria-label="Aggiungi pasto">${mi('plus', 20)}</button>`
+    : `<button type="button" class="m-icon-btn" id="body-log" aria-label="Modifica biometria giornata">${mi('edit', 19)}</button>`;
 
-      <div class="m-insight">
-        <span class="m-icon-badge m-insight-icon">${mi('body', 20)}</span>
-        <div class="m-insight-body">
-          <div class="m-insight-title">Recovery & Stato</div>
-          <p>${esc(bodyInsight(trends, ranked, log))}</p>
-        </div>
-      </div>
-
+  let sectionHtml = '';
+  if (activeSubTab === 'biometrics') {
+    sectionHtml = `
       <div class="m-hero-grid">
         <button type="button" class="m-hero" data-metric="sleep_hours">
           <div>
@@ -123,23 +129,56 @@ export function render(container, ctx) {
 
       <section class="m-section">
         <div class="m-section-head">
-          <h2>Biometria & Macro</h2>
-          <button type="button" class="m-link" id="body-add-meal">+ Aggiungi pasto</button>
+          <h2>Parametri giornalieri</h2>
+          <button type="button" class="m-link" id="body-log-link">Modifica tutto</button>
         </div>
         <div class="m-stat-grid">
-          ${Object.entries(BODY_METRICS).map(([key, m]) => {
-            const v = log[key];
-            const has = v !== null && v !== undefined && v !== '';
-            const target = targetByMetric[key];
-            return `
-              <button type="button" class="m-stat" data-metric="${key}" aria-label="${esc(m.label)}: ${has ? esc(num(v, m.decimals)) : 'non registrato'}">
-                <span class="m-stat-label">${esc(m.label)}</span>
-                <span class="m-stat-value">${has ? `${esc(num(v, m.decimals))}${m.unit && m.unit !== 'kcal' ? `<small>${esc(m.unit)}</small>` : ''}` : '<span class="m-stat-empty">+ Registra</span>'}${target ? `<small style="display:block;font-size:11px;font-weight:500;color:var(--m-text-sec,#6b7280);">/ ${target}${m.unit && m.unit !== 'kcal' ? esc(m.unit) : ''}</small>` : ''}</span>
-              </button>`;
-          }).join('')}
+          ${BIO_KEYS.map(key => metricCell(key, log, targetByMetric)).join('')}
         </div>
         ${log.is_rest_day ? '<div class="m-ok">Giornata contrassegnata come riposo attivo.</div>' : ''}
-      </section>
+        ${log.general_notes ? `<div class="m-card m-card-compact"><div class="m-small">${esc(log.general_notes)}</div></div>` : ''}
+      </section>`;
+  } else if (activeSubTab === 'nutrition') {
+    sectionHtml = `
+      <div class="m-hero-grid">
+        <button type="button" class="m-hero" data-metric="calories_kcal">
+          <div>
+            <span class="m-hero-label">Calorie · ${relativeDay(selectedDate)}</span>
+            <span class="m-hero-value">${log.calories_kcal ? num(log.calories_kcal, 0) : '0'} <span class="m-hero-unit">kcal</span></span>
+          </div>
+          <div>
+            <span class="m-hero-foot">Target ${targets.calories} kcal (${kcalPct}%)</span>
+            <span class="m-progress"><span style="width:${kcalPct}%"></span></span>
+          </div>
+        </button>
+
+        <button type="button" class="m-hero m-light" id="body-add-meal-hero">
+          <div>
+            <span class="m-hero-label">Pasto veloce</span>
+            <span class="m-hero-value" style="font-size:21px;">+ Pasto</span>
+          </div>
+          <span class="m-hero-foot">Alimenti o kcal/macro</span>
+        </button>
+      </div>
+
+      <section class="m-section">
+        <div class="m-section-head">
+          <h2>Macro di giornata</h2>
+          <button type="button" class="m-link" id="body-add-meal">+ Aggiungi pasto</button>
+        </div>
+        <div class="m-stat-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));">
+          ${NUTRITION_KEYS.map(key => metricCell(key, log, targetByMetric)).join('')}
+        </div>
+      </section>`;
+  } else {
+    sectionHtml = `
+      <div class="m-insight">
+        <span class="m-icon-badge m-insight-icon">${mi('body', 20)}</span>
+        <div class="m-insight-body">
+          <div class="m-insight-title">Recovery & Stato</div>
+          <p>${esc(bodyInsight(trends, ranked, log))}</p>
+        </div>
+      </div>
 
       <section class="m-section">
         <div class="m-section-head">
@@ -168,21 +207,51 @@ export function render(container, ctx) {
               </button>`;
           }).join('')}
         </div>
-        <p class="m-small">Configurazione colonne e matrice multi-settimana disponibili nella Vista Desktop.</p>
-      </section>
+        <p class="m-small">Usa la pillola «Corpo» in basso per passare tra Allenamento, Biometrie e Nutrizione.</p>
+      </section>`;
+  }
+
+  container.innerHTML = `
+    ${header({
+      title: SUBTAB_TITLES[activeSubTab] || 'Corpo',
+      subtitle: `${longDate(selectedDate).replace(/^./, c => c.toUpperCase())}`,
+      back: ctx.canGoBack,
+      initial: ctx.initial,
+      right: headerRight,
+    })}
+    <div class="m-page">
+      <div class="m-period-bar">
+        <button type="button" class="m-icon-btn" data-day-shift="-1" aria-label="Giorno precedente">${mi('back', 20)}</button>
+        <div class="m-period-title">
+          <span>${esc(relativeDay(selectedDate))}</span>
+          ${selectedDate !== today ? '<button type="button" class="m-link" id="body-today">Torna a oggi</button>' : ''}
+        </div>
+        <button type="button" class="m-icon-btn" data-day-shift="1" aria-label="Giorno successivo" ${selectedDate >= today ? 'disabled' : ''}>${mi('chevron', 20)}</button>
+      </div>
+
+      ${sectionHtml}
     </div>`;
 
   const onChange = () => ctx.refresh();
-  container.querySelector('#body-log').addEventListener('click', () => openDailyLogSheet({ date: selectedDate, onChange }));
-  container.querySelector('#body-add-meal')?.addEventListener('click', () => openMobileMealSheet(selectedDate, onChange));
+  const openLog = () => openDailyLogSheet({ date: selectedDate, onChange });
+  const openMeal = () => openMobileMealSheet({ date: selectedDate, onChange });
+
+  container.querySelector('#body-log')?.addEventListener('click', openLog);
+  container.querySelector('#body-log-link')?.addEventListener('click', openLog);
+  container.querySelector('#body-add-meal')?.addEventListener('click', openMeal);
+  container.querySelector('#body-add-meal-top')?.addEventListener('click', openMeal);
+  container.querySelector('#body-add-meal-hero')?.addEventListener('click', openMeal);
+
   container.querySelectorAll('[data-day-shift]').forEach(b => b.addEventListener('click', () => {
     const next = addDays(selectedDate, Number(b.dataset.dayShift));
     if (next <= today) {
+      hapticLight();
       selectedDate = next;
       ctx.refresh();
     }
   }));
   container.querySelector('#body-today')?.addEventListener('click', () => {
+    hapticLight();
     selectedDate = today;
     ctx.refresh();
   });
@@ -191,107 +260,4 @@ export function render(container, ctx) {
     const col = columns.find(c => c.id === b.dataset.col);
     if (col) openWorkoutSheet(col, { date: selectedDate, onChange });
   }));
-}
-
-async function openMobileMealSheet(logDate, onChange) {
-  const col = listCollections().find(c => c.bridge_config?.type === 'scale_and_sum_to_body');
-  if (!col) {
-    showToast('Nessuna raccolta Alimenti collegata a Corpo.', 'info', 3500);
-    return;
-  }
-  const summary = await getCollectionSummary(col.id, { topN: 6 });
-  let items = (await listCollectionItems(col.id, { search: '', page: 1, pageSize: 20 })).items || [];
-  let picked = null;
-
-  openSheet({
-    title: 'Aggiungi Pasto',
-    body: `
-      <input type="search" id="mm-search" class="m-input m-mb-2" placeholder="Cerca alimento (es. riso, pollo)…" autocomplete="off" />
-      <div id="mm-pick-box"></div>
-      <div id="mm-top" class="m-choice-row m-mb-2" style="flex-wrap:wrap;">
-        ${summary.topUsed.map(it => `<button type="button" class="m-pill" data-mm-id="${esc(it.id)}">+ ${esc(it.title)}</button>`).join('')}
-      </div>
-      <div class="m-list" id="mm-list"></div>`,
-    footer: '<button type="button" class="m-btn" data-sheet-close>Chiudi</button>',
-    onMount(el, close) {
-      const map = new Map();
-      const paintList = () => {
-        map.clear();
-        [...summary.topUsed, ...items].forEach(it => map.set(it.id, it));
-        const host = el.querySelector('#mm-list');
-        host.innerHTML = items.length ? items.map(it => {
-          const srv = resolveItemBaseServing(it, col.bridge_config);
-          const kcal = it.data?.kcal_per_100g ?? it.data?.kcal ?? it.data?.calories ?? '—';
-          return `
-            <button type="button" class="m-row" data-mm-id="${esc(it.id)}">
-              <span class="m-row-main">
-                <span class="m-row-title">${esc(it.title)}</span>
-                <span class="m-row-sub">${esc(String(kcal))} kcal / ${srv.quantity}${esc(srv.unit)}</span>
-              </span>
-              <span class="m-row-end"><span class="m-tag green">Scegli</span></span>
-            </button>`;
-        }).join('') : '<div class="m-empty">Nessun alimento trovato.</div>';
-      };
-
-      const paintPick = () => {
-        const box = el.querySelector('#mm-pick-box');
-        if (!picked) { box.innerHTML = ''; return; }
-        const srv = resolveItemBaseServing(picked, col.bridge_config);
-        box.innerHTML = `
-          <div class="m-card m-card-compact m-mb-2">
-            <div class="m-row-title m-mb-2">${esc(picked.title)}</div>
-            <div style="display:flex;gap:8px;align-items:center;">
-              <input type="number" id="mm-qty" class="m-input" style="flex:1;" min="1" step="1" value="${srv.quantity || 100}" />
-              <span class="m-small">${esc(srv.unit || 'g')}</span>
-              <button type="button" class="m-btn m-btn-primary m-btn-auto" id="mm-save">Aggiungi</button>
-            </div>
-          </div>`;
-        box.querySelector('#mm-save').addEventListener('click', async (ev) => {
-          const qty = Number(box.querySelector('#mm-qty').value) || 0;
-          if (qty <= 0) return;
-          ev.currentTarget.disabled = true;
-          try {
-            const res = await logCollectionUsage({
-              collectionId: col.id,
-              item: picked,
-              quantity: qty,
-              unit: srv.unit || 'g',
-              logDate,
-            });
-            close();
-            onChange?.();
-            showToastWithAction(`Aggiunto: ${picked.title} (${qty} ${srv.unit || 'g'})`, 'Annulla', async () => {
-              await undoCollectionLogActions([res.undoToken]);
-              onChange?.();
-            }, { durationMs: 6000 });
-          } catch (err) {
-            ev.currentTarget.disabled = false;
-            showToast(err.message, 'error', 4000);
-          }
-        });
-      };
-
-      paintList();
-
-      let timer = null;
-      el.querySelector('#mm-search').addEventListener('input', (e) => {
-        const q = e.target.value;
-        clearTimeout(timer);
-        timer = setTimeout(async () => {
-          items = (await listCollectionItems(col.id, { search: q, page: 1, pageSize: 20 })).items || [];
-          paintList();
-        }, 160);
-      });
-
-      el.addEventListener('click', (e) => {
-        const b = e.target.closest('[data-mm-id]');
-        if (!b) return;
-        const found = map.get(b.dataset.mmId);
-        if (found) {
-          picked = found;
-          paintPick();
-        }
-      });
-    },
-  });
 }

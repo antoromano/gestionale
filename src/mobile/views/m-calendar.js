@@ -108,6 +108,7 @@ export function render(container, ctx) {
     ${header({
       title: 'Agenda',
       subtitle: longDate(state.selected).replace(/^./, c => c.toUpperCase()),
+      back: ctx.canGoBack,
       initial: ctx.initial,
       right: `<button type="button" class="m-icon-btn" id="cal-add" aria-label="Nuovo evento">${mi('plus', 20)}</button>`,
     })}

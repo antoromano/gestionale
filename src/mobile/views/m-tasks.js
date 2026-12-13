@@ -86,6 +86,7 @@ export function render(container, ctx) {
     ${header({
       title: 'To-do',
       subtitle: `${openCount} ${openCount === 1 ? 'aperto' : 'aperti'}`,
+      back: ctx.canGoBack,
       initial: ctx.initial,
       right: `
         <button type="button" class="m-link" id="tasks-select-toggle">${state.selectMode ? 'Fine' : 'Seleziona'}</button>

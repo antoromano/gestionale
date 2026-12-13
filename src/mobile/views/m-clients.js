@@ -70,7 +70,7 @@ function renderList(container, ctx) {
     ${header({
       title: 'Clienti',
       subtitle: `${store.getAll('clients').length} in archivio`,
-      back: true,
+      back: ctx.canGoBack,
       initial: ctx.initial,
       right: `
         <button type="button" class="m-link" id="cl-sel-toggle">${state.selectMode ? 'Fine' : 'Seleziona'}</button>

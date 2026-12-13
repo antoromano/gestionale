@@ -1,15 +1,28 @@
 // src/mobile/views/m-home.js
-// Home ("Oggi"): saluto dinamico, sync dot, ricerca, profilo, banner AI Insight,
-// 2 Hero KPI (Focus oggi + Corpo/Recovery), strip 4 mini-statistiche, To-do spuntabili
-// al volo con toast Annulla 5s, Prossimi eventi e scorciatoie alle sottoviste.
+// Home ("Oggi"): saluto dinamico, Search pill + Avatar Drawer in header leggero,
+// barra Quick Add personalizzabile (fino a 4 azioni salvate in user_profiles.extra.ui_preferences),
+// riepilogo del giorno, 2 Hero KPI, strip 4 mini-statistiche, To-do spuntabili al volo e Prossimi eventi.
 
 import { store } from '../../services/store.js';
 import { calculateColumnRecoveryStatus } from '../../utils/body-parser.js';
+import { resolveHomeQuickAdds } from '../nav-config.js';
+import { hapticLight } from '../haptics.js';
 import {
   header, mi, esc, todayIso, dayOf, timeOf, relativeDay, longDate, greeting, eur, num,
   prioBadge, isOverdue, dueLabel, checkButton, clientName,
 } from '../ui.js';
-import { openTodoSheet, toggleTodo, openAppointmentSheet } from '../forms.js';
+import {
+  openTodoSheet,
+  toggleTodo,
+  openAppointmentSheet,
+  openTransactionSheet,
+  openQuickBodyPickerSheet,
+  openMobileMealSheet,
+  openNoteSheet,
+  openClientQuickSheet,
+  openProjectSheet,
+} from '../forms.js';
+import { openQuickAddsConfigSheet } from './m-profile.js';
 
 export function todayTodos(today = todayIso()) {
   const all = store.getAll('todos');
@@ -67,7 +80,7 @@ export function dayInsight(today = todayIso()) {
   }
 
   if (tips.length === 0) {
-    tips.push('Nessuna urgenza per oggi. Usa il tasto "+" per catturare al volo spese, idee o allenamenti.');
+    tips.push('Nessuna urgenza per oggi. Usa le scorciatoie Quick Add qui sotto per registrare al volo pasti, spese o to-do.');
   }
   return tips.slice(0, 2).join(' ');
 }
@@ -101,6 +114,41 @@ function eventRow(a) {
     </button>`;
 }
 
+function runQuickAdd(actionId, today, onChange) {
+  hapticLight();
+  switch (actionId) {
+    case 'meal':
+      openMobileMealSheet({ date: today, onChange });
+      break;
+    case 'todo':
+      openTodoSheet(null, { onChange, defaults: { date: today } });
+      break;
+    case 'expense':
+      openTransactionSheet(null, { type: 'expense', onChange });
+      break;
+    case 'income':
+      openTransactionSheet(null, { type: 'income', onChange });
+      break;
+    case 'workout':
+      openQuickBodyPickerSheet({ date: today, onChange });
+      break;
+    case 'event':
+      openAppointmentSheet(null, { onChange, defaults: { date: today } });
+      break;
+    case 'note':
+      openNoteSheet({ onChange });
+      break;
+    case 'client':
+      openClientQuickSheet(null, { onChange });
+      break;
+    case 'project':
+      openProjectSheet(null, { onChange });
+      break;
+    default:
+      openTodoSheet(null, { onChange, defaults: { date: today } });
+  }
+}
+
 export function render(container, ctx) {
   const today = todayIso();
   const { open, doneToday, total } = todayTodos(today);
@@ -114,13 +162,11 @@ export function render(container, ctx) {
   const [y, m] = today.split('-').map(Number);
   const fin = store.getFinancialSummary(m, y);
   const events = upcomingAppointments(3, today);
-  const queuedCount = store.getQueuedNotes().length;
-  const notesCount = store.getAll('brain_memories').filter(x => !x.document_id).length;
-  const collectionsCount = store.getAll('brain_collections').length;
   const pct = total > 0 ? Math.round((doneToday.length / total) * 100) : 0;
   const shownTodos = open.length
     ? open.slice(0, 5)
     : store.getAll('todos').filter(t => !t.is_completed && !t.due_date).slice(0, 3);
+  const quickAdds = resolveHomeQuickAdds(store.getUserProfile().extra?.ui_preferences?.homeQuickAdds);
 
   const bodyFoot = [
     readyCount > 0 ? `${readyCount} pronti oggi` : '',
@@ -131,10 +177,23 @@ export function render(container, ctx) {
     ${header({
       title: greeting(),
       subtitle: longDate(today).replace(/^./, c => c.toUpperCase()),
-      right: `<button type="button" class="m-icon-btn" data-m-nav="search" aria-label="Cerca nel gestionale">${mi('search', 20)}</button>`,
       initial: ctx.initial,
     })}
     <div class="m-page">
+      <section class="m-section">
+        <div class="m-section-head">
+          <h2>Quick Add</h2>
+          <button type="button" class="m-link" id="home-qa-edit">Personalizza</button>
+        </div>
+        <div class="m-qa-grid" style="grid-template-columns:repeat(${Math.min(4, Math.max(2, quickAdds.length))},minmax(0,1fr));">
+          ${quickAdds.map(item => `
+            <button type="button" class="m-qa-btn" data-home-qa="${esc(item.id)}" aria-label="Aggiungi ${esc(item.label)}">
+              <span class="m-qa-icon ${item.tone}">${mi(item.icon, 19)}</span>
+              <span class="m-qa-label">${esc(item.label)}</span>
+            </button>`).join('')}
+        </div>
+      </section>
+
       <button type="button" class="m-insight" data-m-tab="tasks">
         <span class="m-icon-badge m-insight-icon">${mi('tasks', 20)}</span>
         <span class="m-insight-body">
@@ -150,12 +209,12 @@ export function render(container, ctx) {
             <span class="m-hero-value">${doneToday.length}/${total}</span>
           </div>
           <div>
-            <span class="m-hero-foot">${total === 0 ? 'Nessuna scadenza oggi' : `${open.length} ${open.length === 1 ? 'da completare' : 'da completare'}`}</span>
+            <span class="m-hero-foot">${total === 0 ? 'Nessuna scadenza oggi' : `${open.length} da completare`}</span>
             <span class="m-progress"><span style="width:${pct}%"></span></span>
           </div>
         </button>
 
-        <button type="button" class="m-hero m-light" data-m-tab="body">
+        <button type="button" class="m-hero m-light" data-m-tab="body" data-m-params='{"subTab":"workout"}'>
           <div>
             <span class="m-hero-label">Corpo & Recovery</span>
             <span class="m-hero-value">${lastWeight ? `${num(lastWeight.body_weight_kg)} <span class="m-hero-unit">kg</span>` : (log.sleep_hours ? `${num(log.sleep_hours)} <span class="m-hero-unit">h</span>` : '—')}</span>
@@ -165,11 +224,11 @@ export function render(container, ctx) {
       </div>
 
       <div class="m-mini-grid">
-        <button type="button" class="m-mini" data-m-tab="body" aria-label="Sonno di oggi">
+        <button type="button" class="m-mini" data-m-tab="body" data-m-params='{"subTab":"biometrics"}' aria-label="Sonno di oggi">
           <span class="m-mini-value">${log.sleep_hours ? `${num(log.sleep_hours)}h` : '—'}</span>
           <span class="m-mini-label">Sonno</span>
         </button>
-        <button type="button" class="m-mini" data-m-tab="body" aria-label="Calorie di oggi">
+        <button type="button" class="m-mini" data-m-tab="body" data-m-params='{"subTab":"nutrition"}' aria-label="Calorie di oggi">
           <span class="m-mini-value">${log.calories_kcal ? num(log.calories_kcal, 0) : '—'}</span>
           <span class="m-mini-label">Kcal</span>
         </button>
@@ -177,7 +236,7 @@ export function render(container, ctx) {
           <span class="m-mini-value">${allOpen}</span>
           <span class="m-mini-label">Da fare</span>
         </button>
-        <button type="button" class="m-mini" data-m-nav="finances" aria-label="Saldo del mese">
+        <button type="button" class="m-mini" data-m-tab="finances" data-m-params='{"section":"finances"}' aria-label="Saldo del mese">
           <span class="m-mini-value ${fin.netCashflow < 0 ? 'm-tone-red' : 'm-tone-green'}">${eur(fin.netCashflow)}</span>
           <span class="m-mini-label">Saldo mese</span>
         </button>
@@ -202,57 +261,16 @@ export function render(container, ctx) {
           ${events.length ? events.map(eventRow).join('') : '<div class="m-empty">Nessun appuntamento in programma.</div>'}
         </div>
       </section>
-
-      <section class="m-section">
-        <div class="m-section-head">
-          <h2>Accesso rapido</h2>
-        </div>
-        <div class="m-list">
-          <button type="button" class="m-row" data-m-nav="finances">
-            <span class="m-icon-badge green">${mi('wallet', 19)}</span>
-            <span class="m-row-main">
-              <span class="m-row-title">Finanze & Compravendita</span>
-              <span class="m-row-sub">Mese: ${eur(fin.totalIncome)} entrate · ${eur(fin.totalExpenses)} uscite</span>
-            </span>
-            <span class="m-row-end">${mi('chevron', 18)}</span>
-          </button>
-          <button type="button" class="m-row" data-m-nav="collections">
-            <span class="m-icon-badge">${mi('folder', 19)}</span>
-            <span class="m-row-main">
-              <span class="m-row-title">Raccolte</span>
-              <span class="m-row-sub">${collectionsCount} ${collectionsCount === 1 ? 'raccolta' : 'raccolte'} · lookup rapido 1-tap</span>
-            </span>
-            <span class="m-row-end">${mi('chevron', 18)}</span>
-          </button>
-          <button type="button" class="m-row" data-m-nav="notes">
-            <span class="m-icon-badge purple">${mi('note', 19)}</span>
-            <span class="m-row-main">
-              <span class="m-row-title">Note & Inbox</span>
-              <span class="m-row-sub">${queuedCount} in inbox · ${notesCount} note salvate</span>
-            </span>
-            <span class="m-row-end">${queuedCount > 0 ? `<span class="m-tag amber">${queuedCount}</span>` : ''}${mi('chevron', 18)}</span>
-          </button>
-          <button type="button" class="m-row" data-m-nav="projects">
-            <span class="m-icon-badge">${mi('folder', 19)}</span>
-            <span class="m-row-main">
-              <span class="m-row-title">Progetti</span>
-              <span class="m-row-sub">${store.getAll('projects').filter(p => p.status === 'active').length} attivi · ${store.getAll('projects').length} totali</span>
-            </span>
-            <span class="m-row-end">${mi('chevron', 18)}</span>
-          </button>
-          <button type="button" class="m-row" data-m-nav="clients">
-            <span class="m-icon-badge amber">${mi('briefcase', 19)}</span>
-            <span class="m-row-main">
-              <span class="m-row-title">Clienti e Preventivi</span>
-              <span class="m-row-sub">${store.getAll('clients').length} clienti · ${store.getAll('quotes').length} preventivi</span>
-            </span>
-            <span class="m-row-end">${mi('chevron', 18)}</span>
-          </button>
-        </div>
-      </section>
     </div>`;
 
   const onChange = () => ctx.refresh();
+  container.querySelector('#home-qa-edit')?.addEventListener('click', () => {
+    hapticLight();
+    openQuickAddsConfigSheet(onChange);
+  });
+  container.querySelectorAll('[data-home-qa]').forEach(btn => {
+    btn.addEventListener('click', () => runQuickAdd(btn.dataset.homeQa, today, onChange));
+  });
   container.querySelectorAll('[data-toggle]').forEach(b => b.addEventListener('click', () => toggleTodo(b.dataset.toggle, onChange)));
   container.querySelectorAll('[data-edit-todo]').forEach(b => b.addEventListener('click', () => openTodoSheet(store.getById('todos', b.dataset.editTodo), { onChange })));
   container.querySelectorAll('[data-edit-appt]').forEach(b => b.addEventListener('click', () => openAppointmentSheet(store.getById('appointments', b.dataset.editAppt), { onChange })));

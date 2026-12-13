@@ -23,7 +23,9 @@ const state = {
 };
 
 export function render(container, ctx) {
-  if (ctx?.params?.projectId && !ctx._internal) state.activeId = ctx.params.projectId;
+  if (!ctx?._internal) {
+    state.activeId = ctx?.params?.projectId || null;
+  }
   if (state.activeId) {
     const p = store.getById('projects', state.activeId);
     if (p) {
@@ -45,7 +47,7 @@ export function render(container, ctx) {
     ${header({
       title: 'Progetti',
       subtitle: `${all.filter(p => p.status === 'active').length} attivi · ${all.length} totali`,
-      back: true,
+      back: ctx.canGoBack,
       initial: ctx.initial,
       right: `
         <button type="button" class="m-link" id="mp-sel-toggle">${state.selectMode ? 'Fine' : 'Seleziona'}</button>
@@ -132,8 +134,9 @@ function renderDetail(container, ctx, p) {
     ${header({
       title: p.name,
       subtitle: `${m.label} · ${p.category || 'personale'}`,
-      back: false,
-      right: `<button type="button" class="m-link" id="mp-back-list">‹ Tutti</button><button type="button" class="m-link" id="mp-edit">Modifica</button>`,
+      back: true,
+      backLabel: 'Progetti',
+      right: `<button type="button" class="m-link" id="mp-edit">Modifica</button>`,
       initial: ctx.initial,
     })}
     <div class="m-page">
@@ -173,7 +176,13 @@ function renderDetail(container, ctx, p) {
       </section>
     </div>`;
 
-  container.querySelector('#mp-back-list').addEventListener('click', () => { state.activeId = null; rerender(); });
+  container.querySelector('[data-m-back]')?.addEventListener('click', (e) => {
+    if (!ctx.canGoBack) {
+      e.stopPropagation();
+      state.activeId = null;
+      rerender();
+    }
+  });
   container.querySelector('#mp-edit').addEventListener('click', () => openProjectSheet(p, { onChange: rerender }));
   container.querySelector('#mp-add-todo').addEventListener('click', () => openTodoSheet(null, { onChange: rerender, defaults: { project_id: p.id } }));
   container.querySelectorAll('[data-mp-toggle]').forEach(b => b.addEventListener('click', () => toggleTodo(b.dataset.mpToggle, rerender)));

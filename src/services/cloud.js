@@ -267,16 +267,16 @@ function profileToRow(profile, userId) {
     user_id: userId,
     display_name: norm.display_name,
     nutrition_targets: norm.nutrition_targets,
-    extra: {},
+    extra: norm.extra && typeof norm.extra === 'object' ? norm.extra : {},
   };
 }
 
 function profileFromRow(row) {
-  const extra = row?.extra && typeof row.extra === 'object' ? row.extra : {};
+  const rawExtra = row?.extra && typeof row.extra === 'object' && !Array.isArray(row.extra) ? row.extra : {};
   return normalizeUserProfile({
-    ...extra,
     display_name: row?.display_name ?? '',
     nutrition_targets: row?.nutrition_targets,
+    extra: rawExtra,
     updated_at: row?.updated_at,
   });
 }

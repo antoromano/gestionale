@@ -434,4 +434,43 @@ describe('17. Cloud-first multi-utente: sincronizzazione app ↔ Supabase & cach
     expect(quoteRow.valid_until).toBeNull();
     expect(quoteRow.client_id).toBeNull();
   });
+
+  it('12. user_profiles.extra.ui_preferences fa roundtrip completo locale -> Supabase -> reload senza perdita', async () => {
+    const { client, userId } = await registerUser(fake, 'prefs@test.it');
+    await store.loadForUser(userId);
+    await cloud.start(client, userId);
+
+    store.updateUserProfile({
+      display_name: 'Antonio',
+      extra: {
+        ui_preferences: {
+          homeQuickAdds: ['note', 'meal', 'event', 'income'],
+          compactMode: true,
+        },
+        onboarding_version: 2,
+      },
+    });
+    await cloud.flush();
+
+    // Verifica riga persistita su Supabase (non extra: {} hardcodato)
+    const remoteRow = fake.tables.user_profiles.find(r => r.user_id === userId);
+    expect(remoteRow).toBeTruthy();
+    expect(remoteRow.display_name).toBe('Antonio');
+    expect(remoteRow.extra.ui_preferences.homeQuickAdds).toEqual(['note', 'meal', 'event', 'income']);
+    expect(remoteRow.extra.ui_preferences.compactMode).toBe(true);
+    expect(remoteRow.extra.onboarding_version).toBe(2);
+
+    // Simula reload pulito su un nuovo dispositivo (cache locale svuotata -> hydrate da Supabase)
+    cloud.stop();
+    store.resetInMemory();
+    await localCache.clearUser(userId);
+    await store.loadForUser(userId);
+    await cloud.start(client, userId);
+
+    const reloaded = store.getUserProfile();
+    expect(reloaded.display_name).toBe('Antonio');
+    expect(reloaded.extra.ui_preferences.homeQuickAdds).toEqual(['note', 'meal', 'event', 'income']);
+    expect(reloaded.extra.ui_preferences.compactMode).toBe(true);
+    expect(reloaded.extra.onboarding_version).toBe(2);
+  });
 });

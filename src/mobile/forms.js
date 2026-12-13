@@ -26,6 +26,15 @@ import { fetchTraces, summarizeTraces } from '../services/ai-trace.js';
 import { parseWorkoutNotation, calculateColumnRecoveryStatus } from '../utils/body-parser.js';
 import { calculateQuoteTotals, calculatePaymentBalance } from '../utils/calculations.js';
 import { showToast, showToastWithAction } from '../utils/toast.js';
+import { resolveItemBaseServing } from '../services/collections-core.js';
+import {
+  listCollections,
+  getCollectionSummary,
+  listCollectionItems,
+  logCollectionUsage,
+  undoCollectionLogActions,
+} from '../services/collections.js';
+import { hapticLight, hapticSuccess, hapticWarning } from './haptics.js';
 import { formSheet, openSheet, mi, esc, todayIso, dayOf, timeOf, relativeDay, clientName, eur, num } from './ui.js';
 
 const PRIORITY_OPTIONS = [
@@ -57,9 +66,11 @@ const projectOptions = () => [
 /** Sposta nel cestino con toast "Annulla" da 5 secondi. */
 export function trashWithUndo(collection, id, label, onChange) {
   if (!store.moveToTrash(collection, id)) return;
+  hapticWarning();
   onChange?.();
   showToastWithAction(`${label} spostato nel cestino.`, 'Annulla', () => {
     store.restoreFromTrash(collection, id);
+    hapticSuccess();
     onChange?.();
   }, { durationMs: 5000 });
 }
@@ -115,10 +126,13 @@ export function toggleTodo(id, onChange) {
     is_completed: done,
     completed_at: done ? new Date().toISOString() : null,
   });
+  if (done) hapticSuccess();
+  else hapticLight();
   onChange?.();
   if (done) {
     showToastWithAction(`Completato: ${t.title}`, 'Annulla', () => {
       store.update('todos', id, { is_completed: false, completed_at: null });
+      hapticLight();
       onChange?.();
     }, { durationMs: 5000 });
   }
@@ -165,15 +179,14 @@ export function openTransactionSheet(tx = null, { onChange, type = 'expense' } =
   });
 
   const group = sheet.el.querySelector('[data-choice="type"]');
-  const select = sheet.el.querySelector('#msf-category');
-  group?.addEventListener('click', () => {
-    setTimeout(() => {
-      const ty = group.querySelector('[aria-pressed="true"]')?.dataset.value || 'expense';
-      const keep = select.value;
-      const list = cats(ty);
-      select.innerHTML = list.map(o => `<option value="${esc(o.value)}" ${o.value === keep ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
-      if (!list.some(o => o.value === keep)) select.value = 'Generale';
-    }, 0);
+  group?.addEventListener('click', (e) => {
+    const picked = e.target.closest('[data-value]');
+    if (!picked) return;
+    const ty = picked.dataset.value || 'expense';
+    const list = cats(ty);
+    const current = sheet.getFieldValue('category');
+    const nextVal = list.some(o => o.value === current) ? current : 'Generale';
+    sheet.setFieldOptions('category', list, nextVal);
   });
   return sheet;
 }
@@ -705,6 +718,7 @@ export function openWorkoutSheet(col, { date = todayIso(), onChange } = {}) {
           feeling: el.querySelector('#mw-feel').value || 'buono',
           detailed_notes: el.querySelector('#mw-notes').value.trim(),
         });
+        hapticSuccess();
         close();
         showToast(`${col.name}: sessione salvata.`, 'success', 2500);
         onChange?.();
@@ -713,6 +727,7 @@ export function openWorkoutSheet(col, { date = todayIso(), onChange } = {}) {
       el.querySelector('[data-del]')?.addEventListener('click', () => {
         const before = { ...existing };
         store.upsertBodyWorkoutEntry({ date, column_id: col.id, raw_notation: '' });
+        hapticWarning();
         close();
         onChange?.();
         showToastWithAction(`${col.name}: sessione rimossa.`, 'Annulla', () => {
@@ -724,6 +739,7 @@ export function openWorkoutSheet(col, { date = todayIso(), onChange } = {}) {
             feeling: before.feeling,
             detailed_notes: before.detailed_notes,
           });
+          hapticSuccess();
           onChange?.();
         }, { durationMs: 5000 });
       });
@@ -883,6 +899,7 @@ export function openQuotePaymentSheet(quoteId, { onChange } = {}) {
           status: el.querySelector('#qp-quote-status').value,
           work_status: el.querySelector('#qp-work-status').value,
         });
+        hapticSuccess();
         close();
         showToast('Stato preventivo aggiornato.', 'success', 2200);
         onChange?.();
@@ -891,6 +908,7 @@ export function openQuotePaymentSheet(quoteId, { onChange } = {}) {
       el.querySelectorAll('[data-del-pay]').forEach(b => b.addEventListener('click', () => {
         const pid = b.dataset.delPay;
         store.moveToTrash('payments', pid);
+        hapticWarning();
         onChange?.();
         close();
         setTimeout(() => openQuotePaymentSheet(quoteId, { onChange }), 0);
@@ -1036,6 +1054,198 @@ export function openProjectSheet(project = null, { onChange } = {}) {
       else store.create('projects', { ...payload, color: '#0066CC', links: [] });
       showToast(isEdit ? 'Progetto aggiornato.' : 'Progetto creato.', 'success', 2500);
       onChange?.();
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Pasti & Nutrizione (Raccolta Alimenti + Fallback rapido Calorie/Macro)
+// ---------------------------------------------------------------------------
+
+const parsePositiveOptional = (raw) => {
+  const s = String(raw ?? '').trim().replace(',', '.');
+  if (!s) return 0;
+  const n = Number(s);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return Math.round(n);
+};
+
+/** Log rapido calorie/macro (somma ai totali del giorno con Undo). Usato come fallback o scelta rapida. */
+export function openQuickMacroMealSheet({ date = todayIso(), onChange } = {}) {
+  const log = store.getAll('body_daily_logs').find(l => l.date === date) || {};
+  return formSheet({
+    title: `Pasto rapido · ${date === todayIso() ? 'Oggi' : relativeDay(date)}`,
+    intro: 'Inserisci calorie e/o macro del pasto: verranno sommati ai totali del giorno.',
+    fields: [
+      { id: 'label', label: 'Descrizione (opz.)', value: '', placeholder: 'es. Pranzo, Yogurt greco…' },
+      { id: 'calories_kcal', label: 'Calorie (kcal)', type: 'number', value: '', placeholder: 'es. 520', half: true },
+      { id: 'protein_g', label: 'Proteine (g)', type: 'number', value: '', placeholder: 'es. 35', half: true },
+      { id: 'carbs_g', label: 'Carboidrati (g)', type: 'number', value: '', placeholder: 'es. 60', half: true },
+      { id: 'fat_g', label: 'Grassi (g)', type: 'number', value: '', placeholder: 'es. 14', half: true },
+    ],
+    submitLabel: 'Aggiungi pasto',
+    onSubmit: (v) => {
+      const addKcal = parsePositiveOptional(v.calories_kcal);
+      const addPro = parsePositiveOptional(v.protein_g);
+      const addCarbs = parsePositiveOptional(v.carbs_g);
+      const addFat = parsePositiveOptional(v.fat_g);
+      if (addKcal === null || addPro === null || addCarbs === null || addFat === null) {
+        throw new Error('Inserisci solo valori numerici positivi.');
+      }
+      if (addKcal === 0 && addPro === 0 && addCarbs === 0 && addFat === 0) {
+        throw new Error('Inserisci almeno un valore (kcal o macro).');
+      }
+
+      const prev = {
+        calories_kcal: log.calories_kcal ?? null,
+        protein_g: log.protein_g ?? null,
+        carbs_g: log.carbs_g ?? null,
+        fat_g: log.fat_g ?? null,
+      };
+      const next = { date };
+      if (addKcal > 0) next.calories_kcal = (Number(log.calories_kcal) || 0) + addKcal;
+      if (addPro > 0) next.protein_g = (Number(log.protein_g) || 0) + addPro;
+      if (addCarbs > 0) next.carbs_g = (Number(log.carbs_g) || 0) + addCarbs;
+      if (addFat > 0) next.fat_g = (Number(log.fat_g) || 0) + addFat;
+
+      store.upsertBodyDailyLog(next);
+      onChange?.();
+      const title = v.label.trim() || `${addKcal || '—'} kcal`;
+      showToastWithAction(`Pasto aggiunto: ${title}`, 'Annulla', () => {
+        store.upsertBodyDailyLog({ date, ...prev });
+        hapticLight();
+        onChange?.();
+      }, { durationMs: 6000 });
+    },
+  });
+}
+
+/**
+ * Apre il selettore Pasto da raccolta Alimenti collegata a Corpo.
+ * Se l'utente non ha ancora una raccolta alimenti, apre automaticamente il log rapido calorie/macro.
+ * Accetta sia `(date, onChange)` sia `({ date, onChange })`.
+ */
+export async function openMobileMealSheet(dateOrOpts = {}, maybeOnChange = null) {
+  const logDate = typeof dateOrOpts === 'string' ? dateOrOpts : (dateOrOpts?.date || todayIso());
+  const onChange = typeof dateOrOpts === 'string' ? maybeOnChange : dateOrOpts?.onChange;
+
+  const col = listCollections().find(c => c.bridge_config?.type === 'scale_and_sum_to_body');
+  if (!col) {
+    return openQuickMacroMealSheet({ date: logDate, onChange });
+  }
+
+  let summary = { topUsed: [] };
+  let items = [];
+  try {
+    summary = await getCollectionSummary(col.id, { topN: 6 });
+    items = (await listCollectionItems(col.id, { search: '', page: 1, pageSize: 20 })).items || [];
+  } catch {
+    return openQuickMacroMealSheet({ date: logDate, onChange });
+  }
+
+  let picked = null;
+
+  return openSheet({
+    title: 'Aggiungi Pasto',
+    body: `
+      <div class="m-mb-2" style="display:flex;justify-content:flex-end;">
+        <button type="button" class="m-link" id="mm-manual-btn">+ Inserimento rapido kcal/macro</button>
+      </div>
+      <input type="search" id="mm-search" class="m-input m-mb-2" placeholder="Cerca alimento (es. riso, pollo)…" autocomplete="off" />
+      <div id="mm-pick-box"></div>
+      <div id="mm-top" class="m-choice-row m-mb-2" style="flex-wrap:wrap;">
+        ${(summary.topUsed || []).map(it => `<button type="button" class="m-pill" data-mm-id="${esc(it.id)}">+ ${esc(it.title)}</button>`).join('')}
+      </div>
+      <div class="m-list" id="mm-list"></div>`,
+    footer: '<button type="button" class="m-btn" data-sheet-close>Chiudi</button>',
+    onMount(el, close) {
+      el.querySelector('#mm-manual-btn')?.addEventListener('click', () => {
+        hapticLight();
+        close();
+        setTimeout(() => openQuickMacroMealSheet({ date: logDate, onChange }), 0);
+      });
+
+      const map = new Map();
+      const paintList = () => {
+        map.clear();
+        [...(summary.topUsed || []), ...items].forEach(it => map.set(it.id, it));
+        const host = el.querySelector('#mm-list');
+        host.innerHTML = items.length ? items.map(it => {
+          const srv = resolveItemBaseServing(it, col.bridge_config);
+          const kcal = it.data?.kcal_per_100g ?? it.data?.kcal ?? it.data?.calories ?? '—';
+          return `
+            <button type="button" class="m-row" data-mm-id="${esc(it.id)}">
+              <span class="m-row-main">
+                <span class="m-row-title">${esc(it.title)}</span>
+                <span class="m-row-sub">${esc(String(kcal))} kcal / ${srv.quantity}${esc(srv.unit)}</span>
+              </span>
+              <span class="m-row-end"><span class="m-tag green">Scegli</span></span>
+            </button>`;
+        }).join('') : '<div class="m-empty">Nessun alimento trovato. Usa "Inserimento rapido kcal/macro".</div>';
+      };
+
+      const paintPick = () => {
+        const box = el.querySelector('#mm-pick-box');
+        if (!picked) { box.innerHTML = ''; return; }
+        const srv = resolveItemBaseServing(picked, col.bridge_config);
+        box.innerHTML = `
+          <div class="m-card m-card-compact m-mb-2">
+            <div class="m-row-title m-mb-2">${esc(picked.title)}</div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <input type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*" id="mm-qty" class="m-input" style="flex:1;" value="${esc(String(srv.quantity || 100))}" />
+              <span class="m-small">${esc(srv.unit || 'g')}</span>
+              <button type="button" class="m-btn m-btn-primary m-btn-auto" id="mm-save">Aggiungi</button>
+            </div>
+          </div>`;
+        box.querySelector('#mm-save').addEventListener('click', async (ev) => {
+          const qty = parseFloat(String(box.querySelector('#mm-qty').value || '').replace(',', '.')) || 0;
+          if (qty <= 0) return;
+          ev.currentTarget.disabled = true;
+          try {
+            const res = await logCollectionUsage({
+              collectionId: col.id,
+              item: picked,
+              quantity: qty,
+              unit: srv.unit || 'g',
+              logDate,
+            });
+            hapticSuccess();
+            close();
+            onChange?.();
+            showToastWithAction(`Aggiunto: ${picked.title} (${qty} ${srv.unit || 'g'})`, 'Annulla', async () => {
+              await undoCollectionLogActions([res.undoToken]);
+              hapticLight();
+              onChange?.();
+            }, { durationMs: 6000 });
+          } catch (err) {
+            ev.currentTarget.disabled = false;
+            showToast(err.message, 'error', 4000);
+          }
+        });
+      };
+
+      paintList();
+
+      let timer = null;
+      el.querySelector('#mm-search').addEventListener('input', (e) => {
+        const q = e.target.value;
+        clearTimeout(timer);
+        timer = setTimeout(async () => {
+          items = (await listCollectionItems(col.id, { search: q, page: 1, pageSize: 20 })).items || [];
+          paintList();
+        }, 160);
+      });
+
+      el.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-mm-id]');
+        if (!b) return;
+        const found = map.get(b.dataset.mmId);
+        if (found) {
+          hapticLight();
+          picked = found;
+          paintPick();
+        }
+      });
     },
   });
 }

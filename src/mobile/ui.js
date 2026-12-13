@@ -1,10 +1,12 @@
 // src/mobile/ui.js
 // Componenti UI nativi iOS per la vista Mobile: icone vettoriali coerenti,
-// header Large Title / Inline, Bottom Sheet con curva iOS 260ms e swipe-to-dismiss,
-// formSheet con iOS UISwitch e formattatori data/valuta.
+// header leggero con Search bar compatta + Avatar Drawer + Collapsing Title,
+// Bottom Sheet con curva iOS 260ms, swipe-to-dismiss, fix tastiera iOS e
+// formSheet con iOS Action Sheet / Picker ricercabile e API reattiva setFieldOptions().
 
 import { escapeHtml } from '../utils/formatters.js';
 import { localTodayIso } from '../services/finances.js';
+import { hapticLight, hapticSuccess } from './haptics.js';
 
 export const esc = escapeHtml;
 
@@ -20,6 +22,7 @@ const P = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',
+  chevronDown: '<path d="m6 9 6 6 6-6"/>',
   back: '<path d="m15 6-6 6 6 6"/>',
   arrowLeft: '<path d="M19 12H5"/><path d="m12 19-7-7 7-7"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
@@ -39,7 +42,9 @@ const P = {
   flame: '<path d="M12 22c4 0 7-2.7 7-6.7 0-3.7-2.6-6.4-4.4-8.3-.3 2.2-1.4 3.6-2.6 4.3C12.5 8 11 5 8.5 2.5 8.5 6 5 9 5 15.3 5 19.3 8 22 12 22z"/>',
   bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  sliders: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
   trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>',
+  restore: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
   edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
   refresh: '<path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/>',
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5M21 12H9"/>',
@@ -178,26 +183,64 @@ export function checkButton(checked, attrs = '') {
 }
 
 // ---------------------------------------------------------------------------
-// Header iOS (Large Title per Tab, Inline per Sottoviste)
+// Header iOS Leggero: Search Pill + Avatar Drawer + Collapsing Title (root)
+// oppure < Indietro + Titolo compatto (sottoviste di dettaglio)
 // ---------------------------------------------------------------------------
 
-export function header({ title, subtitle = '', back = false, right = '', profile = true, initial = 'G' }) {
+export function header({
+  title,
+  subtitle = '',
+  back = false,
+  backLabel = 'Indietro',
+  right = '',
+  profile = true,
+  search = true,
+  initial = 'G',
+}) {
+  if (back) {
+    return `
+      <header class="m-header m-header-sub" data-m-header>
+        <div class="m-header-sub-top">
+          <button type="button" class="m-back-pill" data-m-back aria-label="${esc(backLabel)}">
+            ${mi('back', 20, 2.2)}
+            <span>${esc(backLabel)}</span>
+          </button>
+          <div class="m-header-actions">
+            ${right}
+            ${profile ? `<button type="button" class="m-avatar" data-m-drawer aria-label="Account e archivi">${esc(initial)}<span class="m-sync-dot" data-m-sync></span></button>` : ''}
+          </div>
+        </div>
+        <div class="m-header-text">
+          <h1>${esc(title)}</h1>
+          ${subtitle ? `<div class="m-sub">${esc(subtitle)}</div>` : ''}
+        </div>
+      </header>`;
+  }
+
   return `
-    <header class="m-header ${back ? 'm-header-sub' : ''}">
-      ${back ? `<button type="button" class="m-icon-btn m-back-btn" data-m-back aria-label="Indietro">${mi('back', 24, 2.1)}</button>` : ''}
-      <div class="m-header-text">
+    <header class="m-header m-header-root" data-m-header>
+      <div class="m-header-top">
+        ${search ? `
+          <button type="button" class="m-top-search-pill" data-m-nav="search" aria-label="Cerca nel gestionale">
+            ${mi('search', 16, 2)}
+            <span>Cerca…</span>
+          </button>` : '<span class="m-header-spacer"></span>'}
+        <span class="m-header-collapsed-title" aria-hidden="true">${esc(title)}</span>
+        <div class="m-header-actions">
+          ${right}
+          ${profile ? `<button type="button" class="m-avatar" data-m-drawer aria-label="Account e archivi">${esc(initial)}<span class="m-sync-dot" data-m-sync></span></button>` : ''}
+        </div>
+      </div>
+      <div class="m-header-title-wrap">
         <h1>${esc(title)}</h1>
         ${subtitle ? `<div class="m-sub">${esc(subtitle)}</div>` : ''}
-      </div>
-      <div class="m-header-actions">
-        ${right}
-        ${profile ? `<button type="button" class="m-avatar" data-m-nav="profile" aria-label="Profilo e sincronizzazione">${esc(initial)}<span class="m-sync-dot" data-m-sync></span></button>` : ''}
       </div>
     </header>`;
 }
 
 // ---------------------------------------------------------------------------
-// Bottom Sheet iOS Autentico (un solo sheet attivo, swipe-to-dismiss + velocity)
+// Bottom Sheet iOS Autentico (un solo sheet attivo, swipe-to-dismiss + velocity,
+// auto-scroll input sopra tastiera e tap-to-blur sicuro fuori da elementi interattivi)
 // ---------------------------------------------------------------------------
 
 let activeSheetController = null;
@@ -231,6 +274,7 @@ export function openSheet({ title, body, footer = '', onMount = null, onClose = 
 
   document.body.appendChild(wrap);
   const sheetEl = wrap.querySelector('.m-sheet');
+  const bodyEl = wrap.querySelector('.m-sheet-body');
   const prevOverflow = document.body.style.overflow;
   document.body.style.overflow = 'hidden';
 
@@ -275,13 +319,43 @@ export function openSheet({ title, body, footer = '', onMount = null, onClose = 
     }, 205);
   };
 
-  const controller = { el: wrap, close };
+  const controller = { el: wrap, sheetEl, close };
   activeSheetController = controller;
 
   const onKey = (e) => {
-    if (e.key === 'Escape') close();
+    if (e.key === 'Escape') {
+      const openPicker = sheetEl.querySelector('.m-picker-overlay');
+      if (openPicker) {
+        openPicker.remove();
+        return;
+      }
+      close();
+    }
   };
   document.addEventListener('keydown', onKey);
+
+  // Chiusura tastiera sicura: blur() SOLO su backdrop, drag handle o elementi NON interattivi
+  // (mai su button/a/input/textarea/select/label per non perdere mai il click su "Salva").
+  wrap.addEventListener('pointerdown', (e) => {
+    const active = document.activeElement;
+    if (!active || !/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) return;
+    if (e.target.closest('button, a, input, textarea, select, label')) return;
+    active.blur();
+  });
+
+  // Auto-scroll dell'input focalizzato dentro .m-sheet-body quando si apre la tastiera iOS
+  bodyEl?.addEventListener('focusin', (e) => {
+    const target = e.target;
+    if (!target || !/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
+    setTimeout(() => {
+      if (closed || !target.isConnected) return;
+      try {
+        target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      } catch {
+        /* jsdom / ambienti senza scrollIntoView options */
+      }
+    }, 120);
+  });
 
   wrap.addEventListener('click', (e) => {
     if (e.target === wrap) close();
@@ -382,10 +456,35 @@ export function confirmSheet({ title, message = '', confirmLabel = 'Conferma', d
   });
 }
 
+function normalizeOptions(options) {
+  return (Array.isArray(options) ? options : []).map(o =>
+    typeof o === 'string' ? { value: o, label: o } : { value: String(o.value ?? ''), label: String(o.label ?? o.value ?? '') },
+  );
+}
+
 /**
  * Bottom Sheet con modulo strutturato iOS.
+ * I campi `select` usano un iOS Action Sheet / Picker ricercabile integrato nello sheet
+ * e supportano l'API reattiva `sheet.setFieldOptions(fieldId, newOptions, newValue)`.
  */
 export function formSheet({ title, intro = '', fields, submitLabel = 'Salva', onSubmit, danger = null, extraHtml = '' }) {
+  const selectState = new Map();
+
+  for (const f of fields) {
+    if (f.type === 'select') {
+      const opts = normalizeOptions(f.options);
+      const val = String(f.value ?? opts[0]?.value ?? '');
+      selectState.set(f.id, { field: f, options: opts, value: val });
+    }
+  }
+
+  const labelForSelect = (fieldId) => {
+    const st = selectState.get(fieldId);
+    if (!st) return '';
+    const match = st.options.find(o => o.value === st.value);
+    return match ? match.label : (st.options[0]?.label || 'Seleziona…');
+  };
+
   const fieldHtml = (f) => {
     const id = `msf-${f.id}`;
     const req = f.required ? 'required' : '';
@@ -408,7 +507,7 @@ export function formSheet({ title, intro = '', fields, submitLabel = 'Salva', on
         <div class="m-field">
           <span class="m-label">${esc(f.label)}</span>
           <div class="m-choice-row" data-choice="${f.id}" role="group" aria-label="${esc(f.label)}">
-            ${(f.options || []).map(o => `<button type="button" class="m-pill" data-value="${esc(o.value)}" aria-pressed="${String(o.value) === String(f.value) ? 'true' : 'false'}">${esc(o.label)}</button>`).join('')}
+            ${normalizeOptions(f.options).map(o => `<button type="button" class="m-pill" data-value="${esc(o.value)}" aria-pressed="${o.value === String(f.value ?? '') ? 'true' : 'false'}">${esc(o.label)}</button>`).join('')}
           </div>
           ${hint}
         </div>`;
@@ -418,7 +517,13 @@ export function formSheet({ title, intro = '', fields, submitLabel = 'Salva', on
     if (f.type === 'textarea') {
       control = `<textarea id="${id}" class="m-textarea" rows="${f.rows || 4}" ${req} ${ph}>${esc(f.value ?? '')}</textarea>`;
     } else if (f.type === 'select') {
-      control = `<select id="${id}" class="m-select">${(f.options || []).map(o => `<option value="${esc(o.value)}" ${String(o.value) === String(f.value ?? '') ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`;
+      const st = selectState.get(f.id);
+      control = `
+        <input type="hidden" id="${id}" value="${esc(st?.value ?? '')}" />
+        <button type="button" class="m-picker-btn" data-picker-open="${esc(f.id)}" aria-haspopup="listbox" aria-expanded="false">
+          <span class="m-picker-label" data-picker-label="${esc(f.id)}">${esc(labelForSelect(f.id))}</span>
+          <span class="m-picker-caret" aria-hidden="true">${mi('chevronDown', 17)}</span>
+        </button>`;
     } else {
       const isNum = f.type === 'number';
       const extra = isNum ? `inputmode="${f.inputmode || 'decimal'}" pattern="[0-9]*[.,]?[0-9]*"` : '';
@@ -441,7 +546,9 @@ export function formSheet({ title, intro = '', fields, submitLabel = 'Salva', on
     }
   }
 
-  return openSheet({
+  let mountEl = null;
+
+  const controller = openSheet({
     title,
     body: `
       <form data-msf novalidate>
@@ -457,15 +564,98 @@ export function formSheet({ title, intro = '', fields, submitLabel = 'Salva', on
         : '<button type="button" class="m-btn m-btn-auto" data-sheet-close>Annulla</button>'}
       <button type="button" class="m-btn m-btn-primary" data-msf-submit>${esc(submitLabel)}</button>`,
     onMount(el, close) {
+      mountEl = el;
+      const sheetEl = el.querySelector('.m-sheet');
       const form = el.querySelector('[data-msf]');
       const errorBox = el.querySelector('[data-msf-error]');
       const submitBtn = el.querySelector('[data-msf-submit]');
+
+      const openSelectPicker = (fieldId) => {
+        const st = selectState.get(fieldId);
+        if (!st) return;
+        const active = document.activeElement;
+        if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) active.blur();
+        hapticLight();
+
+        sheetEl.querySelector('.m-picker-overlay')?.remove();
+
+        const showSearch = st.field.searchable === true || st.options.length > 5;
+        const overlay = document.createElement('div');
+        overlay.className = 'm-picker-overlay';
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-label', st.field.label);
+        overlay.innerHTML = `
+          <div class="m-picker-head">
+            <button type="button" class="m-back-pill" data-picker-close aria-label="Torna al modulo">${mi('back', 18, 2.2)}<span>Indietro</span></button>
+            <h4>${esc(st.field.label)}</h4>
+            <span class="m-picker-head-spacer"></span>
+          </div>
+          ${showSearch ? `
+            <div class="m-picker-search-wrap">
+              <label class="m-search">
+                ${mi('search', 17)}
+                <input type="search" class="m-picker-search" placeholder="Cerca ${esc(st.field.label.toLowerCase())}…" autocomplete="off" />
+              </label>
+            </div>` : ''}
+          <div class="m-picker-list" role="listbox"></div>`;
+
+        const listEl = overlay.querySelector('.m-picker-list');
+        const renderOptions = (query = '') => {
+          const q = query.trim().toLowerCase();
+          const filtered = q ? st.options.filter(o => o.label.toLowerCase().includes(q)) : st.options;
+          if (!filtered.length) {
+            listEl.innerHTML = '<div class="m-empty">Nessuna opzione trovata.</div>';
+            return;
+          }
+          listEl.innerHTML = filtered.map(o => {
+            const selected = o.value === st.value;
+            return `
+              <button type="button" class="m-picker-option ${selected ? 'is-selected' : ''}" role="option" aria-selected="${selected ? 'true' : 'false'}" data-opt-value="${esc(o.value)}">
+                <span class="m-picker-option-label">${esc(o.label)}</span>
+                <span class="m-picker-option-check" aria-hidden="true">${selected ? mi('check', 18, 2.4) : ''}</span>
+              </button>`;
+          }).join('');
+        };
+
+        renderOptions();
+
+        overlay.querySelector('[data-picker-close]').addEventListener('click', () => {
+          overlay.remove();
+        });
+
+        overlay.querySelector('.m-picker-search')?.addEventListener('input', (e) => {
+          renderOptions(e.target.value);
+        });
+
+        listEl.addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-opt-value]');
+          if (!btn) return;
+          const nextVal = btn.dataset.optValue;
+          st.value = nextVal;
+          const hidden = el.querySelector(`#msf-${fieldId}`);
+          if (hidden) {
+            hidden.value = nextVal;
+            hidden.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          const lbl = el.querySelector(`[data-picker-label="${fieldId}"]`);
+          if (lbl) lbl.textContent = labelForSelect(fieldId);
+          hapticLight();
+          overlay.remove();
+        });
+
+        sheetEl.appendChild(overlay);
+      };
+
+      el.querySelectorAll('[data-picker-open]').forEach(btn => {
+        btn.addEventListener('click', () => openSelectPicker(btn.dataset.pickerOpen));
+      });
 
       el.querySelectorAll('[data-choice]').forEach(group => {
         group.addEventListener('click', (e) => {
           const b = e.target.closest('[data-value]');
           if (!b) return;
           group.querySelectorAll('[data-value]').forEach(x => x.setAttribute('aria-pressed', x === b ? 'true' : 'false'));
+          hapticLight();
         });
       });
 
@@ -474,6 +664,8 @@ export function formSheet({ title, intro = '', fields, submitLabel = 'Salva', on
         for (const f of fields) {
           if (f.type === 'choice') {
             v[f.id] = el.querySelector(`[data-choice="${f.id}"] [aria-pressed="true"]`)?.dataset.value ?? '';
+          } else if (f.type === 'select') {
+            v[f.id] = selectState.get(f.id)?.value ?? el.querySelector(`#msf-${f.id}`)?.value ?? '';
           } else {
             const input = el.querySelector(`#msf-${f.id}`);
             v[f.id] = f.type === 'checkbox' ? input.checked : input.value;
@@ -488,13 +680,17 @@ export function formSheet({ title, intro = '', fields, submitLabel = 'Salva', on
         if (missing) {
           errorBox.textContent = `Compila il campo "${missing.label}".`;
           errorBox.hidden = false;
-          el.querySelector(`#msf-${missing.id}`)?.focus();
+          const focusTarget = missing.type === 'select'
+            ? el.querySelector(`[data-picker-open="${missing.id}"]`)
+            : el.querySelector(`#msf-${missing.id}`);
+          focusTarget?.focus();
           return;
         }
         errorBox.hidden = true;
         submitBtn.disabled = true;
         try {
           const keepOpen = await onSubmit(values, close);
+          hapticSuccess();
           if (keepOpen !== 'keep') close();
         } catch (err) {
           errorBox.textContent = err?.message || String(err);
@@ -511,4 +707,67 @@ export function formSheet({ title, intro = '', fields, submitLabel = 'Salva', on
       el.querySelector('[data-msf-danger]')?.addEventListener('click', () => danger.onClick(close));
     },
   });
+
+  // API reattiva sul controller dello sheet (usata es. da openTransactionSheet)
+  controller.setFieldOptions = (fieldId, newOptions, newValue) => {
+    const opts = normalizeOptions(newOptions);
+    const st = selectState.get(fieldId);
+    if (st) {
+      st.options = opts;
+      let resolved;
+      if (newValue !== undefined) {
+        resolved = String(newValue);
+      } else if (opts.some(o => o.value === st.value)) {
+        resolved = st.value;
+      } else {
+        resolved = opts[0]?.value ?? '';
+      }
+      st.value = resolved;
+      if (mountEl) {
+        const hidden = mountEl.querySelector(`#msf-${fieldId}`);
+        if (hidden) hidden.value = resolved;
+        const lbl = mountEl.querySelector(`[data-picker-label="${fieldId}"]`);
+        if (lbl) lbl.textContent = labelForSelect(fieldId);
+      }
+      return;
+    }
+
+    // Supporto opzionale anche per campi `choice`
+    const group = mountEl?.querySelector(`[data-choice="${fieldId}"]`);
+    if (group) {
+      const current = group.querySelector('[aria-pressed="true"]')?.dataset.value ?? '';
+      const resolved = newValue !== undefined
+        ? String(newValue)
+        : (opts.some(o => o.value === current) ? current : (opts[0]?.value ?? ''));
+      group.innerHTML = opts.map(o => `<button type="button" class="m-pill" data-value="${esc(o.value)}" aria-pressed="${o.value === resolved ? 'true' : 'false'}">${esc(o.label)}</button>`).join('');
+    }
+  };
+
+  controller.getFieldValue = (fieldId) => {
+    if (selectState.has(fieldId)) return selectState.get(fieldId).value;
+    const choice = mountEl?.querySelector(`[data-choice="${fieldId}"] [aria-pressed="true"]`);
+    if (choice) return choice.dataset.value ?? '';
+    const input = mountEl?.querySelector(`#msf-${fieldId}`);
+    if (!input) return '';
+    return input.type === 'checkbox' ? input.checked : input.value;
+  };
+
+  controller.setFieldValue = (fieldId, value) => {
+    const st = selectState.get(fieldId);
+    if (st) {
+      st.value = String(value ?? '');
+      const hidden = mountEl?.querySelector(`#msf-${fieldId}`);
+      if (hidden) hidden.value = st.value;
+      const lbl = mountEl?.querySelector(`[data-picker-label="${fieldId}"]`);
+      if (lbl) lbl.textContent = labelForSelect(fieldId);
+      return;
+    }
+    const input = mountEl?.querySelector(`#msf-${fieldId}`);
+    if (input) {
+      if (input.type === 'checkbox') input.checked = Boolean(value);
+      else input.value = String(value ?? '');
+    }
+  };
+
+  return controller;
 }

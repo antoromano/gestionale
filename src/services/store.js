@@ -26,14 +26,33 @@ export const DEFAULT_NUTRITION_TARGETS = {
   fat: 70,
 };
 
+export const DEFAULT_HOME_QUICK_ADDS = ['meal', 'todo', 'expense', 'workout'];
+
+export function normalizeUiPreferences(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const list = Array.isArray(src.homeQuickAdds)
+    ? [...new Set(src.homeQuickAdds.map(x => String(x || '').trim()).filter(Boolean))].slice(0, 4)
+    : [];
+  return {
+    ...src,
+    homeQuickAdds: list.length > 0 ? list : [...DEFAULT_HOME_QUICK_ADDS],
+  };
+}
+
 export const defaultUserProfile = {
   display_name: '',
   nutrition_targets: { ...DEFAULT_NUTRITION_TARGETS },
+  extra: {
+    ui_preferences: {
+      homeQuickAdds: [...DEFAULT_HOME_QUICK_ADDS],
+    },
+  },
 };
 
 export function normalizeUserProfile(raw = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const rawTargets = src.nutrition_targets && typeof src.nutrition_targets === 'object' ? src.nutrition_targets : {};
+  const rawExtra = src.extra && typeof src.extra === 'object' && !Array.isArray(src.extra) ? src.extra : {};
   const num = (v, fallback) => {
     const n = Number(v);
     return Number.isFinite(n) && n > 0 ? Math.round(n) : fallback;
@@ -45,6 +64,10 @@ export function normalizeUserProfile(raw = {}) {
       protein: num(rawTargets.protein, DEFAULT_NUTRITION_TARGETS.protein),
       carbs: num(rawTargets.carbs, DEFAULT_NUTRITION_TARGETS.carbs),
       fat: num(rawTargets.fat, DEFAULT_NUTRITION_TARGETS.fat),
+    },
+    extra: {
+      ...rawExtra,
+      ui_preferences: normalizeUiPreferences(rawExtra.ui_preferences),
     },
     ...(src.updated_at ? { updated_at: src.updated_at } : {}),
   };
@@ -395,6 +418,13 @@ class Store {
     return {
       ...p,
       nutrition_targets: { ...p.nutrition_targets },
+      extra: {
+        ...p.extra,
+        ui_preferences: {
+          ...p.extra.ui_preferences,
+          homeQuickAdds: [...p.extra.ui_preferences.homeQuickAdds],
+        },
+      },
     };
   }
 
@@ -403,11 +433,24 @@ class Store {
     const nextTargets = partial.nutrition_targets && typeof partial.nutrition_targets === 'object'
       ? { ...current.nutrition_targets, ...partial.nutrition_targets }
       : current.nutrition_targets;
+    const partialExtra = partial.extra && typeof partial.extra === 'object' && !Array.isArray(partial.extra)
+      ? partial.extra
+      : null;
+    const nextExtra = partialExtra
+      ? {
+          ...current.extra,
+          ...partialExtra,
+          ui_preferences: partialExtra.ui_preferences && typeof partialExtra.ui_preferences === 'object'
+            ? { ...current.extra.ui_preferences, ...partialExtra.ui_preferences }
+            : current.extra.ui_preferences,
+        }
+      : current.extra;
     this.data.user_profile = {
       ...normalizeUserProfile({
         ...current,
         ...partial,
         nutrition_targets: nextTargets,
+        extra: nextExtra,
       }),
       updated_at: new Date().toISOString(),
     };

@@ -4,6 +4,7 @@
 
 import { showToast } from '../utils/toast.js';
 import { openBodyMealPickerModal } from './body-meal-picker.js';
+import { renderNutritionDesktop } from './nutrition.js';
 import { store } from '../services/store.js';
 import { cloud } from '../services/cloud.js';
 import {
@@ -152,6 +153,14 @@ export function renderBody(container, router) {
         </button>
         <button
           type="button"
+          class="segmented-tab-btn body-view-switch-btn ${activeSubView === 'nutrition' ? 'active' : ''}"
+          data-view="nutrition"
+        >
+          ${icon('flame', 14)}
+          <span>Nutrizione</span>
+        </button>
+        <button
+          type="button"
           class="segmented-tab-btn body-view-switch-btn ${activeSubView === 'progressions' ? 'active' : ''}"
           data-view="progressions"
         >
@@ -187,13 +196,19 @@ export function renderBody(container, router) {
     <div id="body-main-view-container">
       ${activeSubView === 'matrix'
         ? renderMatrixDiaryView(matrixDates, columns, dailyLogs, workoutEntries, recoveryByCol, trends)
-        : renderProgressionsView(columns, workoutEntries, trends)}
+        : activeSubView === 'nutrition'
+          ? '<div class="card"><div class="text-sm text-secondary">Caricamento Nutrizione…</div></div>'
+          : renderProgressionsView(columns, workoutEntries, trends)}
     </div>
 
     <div id="body-modal-container"></div>
   `;
 
   bindBodyEvents(container, router, columns);
+  if (activeSubView === 'nutrition') {
+    const host = container.querySelector('#body-main-view-container');
+    if (host) renderNutritionDesktop(host);
+  }
 }
 
 function renderBrainInsightBox(report) {

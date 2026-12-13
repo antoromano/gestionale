@@ -6,8 +6,10 @@ import { store } from '../services/store.js';
 import {
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
+  FREQUENCY_LABELS,
   TRADING_PLATFORMS,
   TRADING_STATUS_LABELS,
+  normalizeFrequency,
   normalizeTradingItem,
 } from '../services/finances.js';
 import { processAiPrompt, applyAiResultToStore, undoAiResult } from '../services/ai.js';
@@ -142,38 +144,60 @@ export function toggleTodo(id, onChange) {
 // Finanze & Compravendita
 // ---------------------------------------------------------------------------
 
-export function openTransactionSheet(tx = null, { onChange, type = 'expense' } = {}) {
+export function openTransactionSheet(tx = null, { onChange, type = 'expense', defaults = {} } = {}) {
   const isEdit = Boolean(tx?.id);
-  const currentType = tx?.type || type;
+  const src = tx || defaults;
+  const currentType = src?.type || type;
+  const isRecInitial = Boolean(src?.is_recurring);
+  const currentFreq = normalizeFrequency(src?.recurrence_frequency) || 'monthly';
   const cats = (ty) => (ty === 'income' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES).map(c => ({ value: c, label: c }));
+  const freqOptions = Object.entries(FREQUENCY_LABELS).map(([value, label]) => ({ value, label }));
 
   const sheet = formSheet({
-    title: isEdit ? 'Modifica movimento' : (currentType === 'income' ? 'Nuova entrata' : 'Nuova spesa'),
+    title: isEdit
+      ? (isRecInitial ? 'Modifica abbonamento' : 'Modifica movimento')
+      : (isRecInitial ? 'Nuovo abbonamento' : (currentType === 'income' ? 'Nuova entrata' : 'Nuova spesa')),
     fields: [
       { id: 'type', label: 'Tipo', type: 'choice', value: currentType, options: [{ value: 'expense', label: 'Uscita' }, { value: 'income', label: 'Entrata' }] },
-      { id: 'amount', label: 'Importo (€)', type: 'number', value: tx?.amount ?? '', required: true, placeholder: '0,00', step: '0.01', half: true },
-      { id: 'date', label: 'Data', type: 'date', value: tx?.date ? String(tx.date).slice(0, 10) : todayIso(), half: true },
-      { id: 'description', label: 'Descrizione', value: tx?.description || '', required: true, placeholder: 'es. Benzina, Hosting Vercel' },
-      { id: 'category', label: 'Categoria', type: 'select', value: tx?.category || 'Generale', options: cats(currentType) },
+      { id: 'amount', label: 'Importo (€)', type: 'number', value: src?.amount ?? '', required: true, placeholder: '0,00', step: '0.01', half: true },
+      { id: 'date', label: 'Data / Prima scadenza', type: 'date', value: src?.date ? String(src.date).slice(0, 10) : todayIso(), half: true },
+      { id: 'description', label: 'Descrizione', value: src?.description || '', required: true, placeholder: 'es. Benzina, Hosting Vercel, Figma' },
+      { id: 'category', label: 'Categoria', type: 'select', value: src?.category || (isRecInitial ? 'Software & Abbonamenti' : 'Generale'), options: cats(currentType) },
+      { id: 'is_recurring', label: 'Ricorrente (Abbonamento)', type: 'checkbox', value: isRecInitial, hint: 'Ripete automaticamente la scadenza in Abbonamenti e Agenda.' },
+      { id: 'recurrence_frequency', label: 'Frequenza', type: 'select', value: currentFreq, options: freqOptions },
+      { id: 'is_suspended', label: 'Sospeso', type: 'checkbox', value: Boolean(src?.is_suspended), hint: 'Metti in pausa senza perdere lo storico.' },
     ],
     submitLabel: isEdit ? 'Salva' : 'Aggiungi',
     danger: isEdit ? {
       label: 'Elimina',
-      onClick: (close) => { close(); trashWithUndo('finance_transactions', tx.id, 'Movimento', onChange); },
+      onClick: (close) => { close(); trashWithUndo('finance_transactions', tx.id, isRecInitial ? 'Abbonamento' : 'Movimento', onChange); },
     } : null,
     onSubmit: (v) => {
       const amount = Math.abs(parseFloat(String(v.amount).replace(',', '.')));
       if (!Number.isFinite(amount) || amount <= 0) throw new Error('Inserisci un importo maggiore di zero.');
+      const isRecurring = Boolean(v.is_recurring);
+      const freq = isRecurring ? (normalizeFrequency(v.recurrence_frequency) || 'monthly') : null;
+      const dateIso = v.date || todayIso();
       const payload = {
         type: v.type === 'income' ? 'income' : 'expense',
         amount,
-        date: v.date || todayIso(),
+        date: dateIso,
         description: v.description.trim(),
         category: v.category || 'Generale',
+        is_recurring: isRecurring,
+        recurrence_frequency: freq,
+        recurrence_start_date: isRecurring ? (tx?.recurrence_start_date || dateIso) : null,
+        is_suspended: isRecurring ? Boolean(v.is_suspended) : false,
       };
       if (isEdit) store.update('finance_transactions', tx.id, payload);
       else store.create('finance_transactions', payload);
-      showToast(isEdit ? 'Movimento aggiornato.' : `${payload.type === 'income' ? 'Entrata' : 'Spesa'} salvata.`, 'success', 2500);
+      showToast(
+        isEdit
+          ? (isRecurring ? 'Abbonamento aggiornato.' : 'Movimento aggiornato.')
+          : (isRecurring ? 'Abbonamento salvato.' : `${payload.type === 'income' ? 'Entrata' : 'Spesa'} salvata.`),
+        'success',
+        2500,
+      );
       onChange?.();
     },
   });
@@ -188,6 +212,18 @@ export function openTransactionSheet(tx = null, { onChange, type = 'expense' } =
     const nextVal = list.some(o => o.value === current) ? current : 'Generale';
     sheet.setFieldOptions('category', list, nextVal);
   });
+
+  const recCheckbox = sheet.el.querySelector('#msf-is_recurring');
+  const freqField = sheet.el.querySelector('#msf-recurrence_frequency')?.closest('.m-field');
+  const suspField = sheet.el.querySelector('#msf-is_suspended')?.closest('.m-field');
+  const syncRecVisibility = () => {
+    const show = Boolean(recCheckbox?.checked);
+    if (freqField) freqField.hidden = !show;
+    if (suspField) suspField.hidden = !show;
+  };
+  syncRecVisibility();
+  recCheckbox?.addEventListener('change', syncRecVisibility);
+
   return sheet;
 }
 
@@ -201,6 +237,8 @@ export function openTradingItemSheet(item = null, { onChange } = {}) {
       { id: 'status', label: 'Stato', type: 'select', value: item?.status || 'in_stock', options: Object.entries(TRADING_STATUS_LABELS).map(([value, label]) => ({ value, label })), half: true },
       { id: 'purchase_price', label: 'Acquisto (€)', type: 'number', value: item?.purchase_price ?? '', required: true, placeholder: '0,00', half: true },
       { id: 'sale_price', label: 'Vendita (€)', type: 'number', value: item?.sale_price ?? '', placeholder: 'se venduto', half: true },
+      { id: 'purchase_date', label: 'Data acquisto', type: 'date', value: item?.purchase_date ? String(item.purchase_date).slice(0, 10) : todayIso(), half: true },
+      { id: 'sale_date', label: 'Data vendita', type: 'date', value: item?.sale_date ? String(item.sale_date).slice(0, 10) : '', half: true },
       { id: 'extra_costs', label: 'Spese extra (€)', type: 'number', value: item?.extra_costs ?? 0, half: true },
       { id: 'platform_fees', label: 'Commissioni (€)', type: 'number', value: item?.platform_fees ?? 0, half: true },
     ],
@@ -217,6 +255,8 @@ export function openTradingItemSheet(item = null, { onChange } = {}) {
         status: v.status,
         purchase_price: v.purchase_price,
         sale_price: v.sale_price,
+        purchase_date: v.purchase_date || todayIso(),
+        sale_date: v.sale_date || (v.status === 'sold' ? todayIso() : null),
         extra_costs: v.extra_costs,
         platform_fees: v.platform_fees,
       });
@@ -224,6 +264,62 @@ export function openTradingItemSheet(item = null, { onChange } = {}) {
       if (isEdit) store.update('trading_items', item.id, normalized);
       else store.create('trading_items', normalized);
       showToast(isEdit ? 'Articolo aggiornato.' : 'Articolo registrato.', 'success', 2500);
+      onChange?.();
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Catalogo Servizi (services_catalog)
+// ---------------------------------------------------------------------------
+
+export const SERVICE_CATEGORY_PRESETS = [
+  'Sviluppo Web & SaaS',
+  'API & Integrazioni Backend',
+  'DevOps & Cloud',
+  'Canone Manutenzione & SLA',
+  'Code Audit & Ottimizzazione',
+  'Consulenza Tecnica',
+  'Generale',
+];
+
+export const SERVICE_UNIT_PRESETS = ['pz', 'ore', 'giorni', 'mese', 'a corpo'];
+
+export function openServiceSheet(service = null, { onChange } = {}) {
+  const isEdit = Boolean(service?.id);
+  const existingCats = store.getAll('services_catalog').map(s => s.category).filter(Boolean);
+  const allCats = [...new Set([...SERVICE_CATEGORY_PRESETS, ...existingCats, service?.category].filter(Boolean))];
+  const allUnits = [...new Set([...SERVICE_UNIT_PRESETS, service?.unit].filter(Boolean))];
+
+  return formSheet({
+    title: isEdit ? 'Modifica servizio' : 'Nuovo servizio',
+    fields: [
+      { id: 'name', label: 'Nome servizio / prodotto', value: service?.name || '', required: true, placeholder: 'es. Sviluppo Web App SaaS' },
+      { id: 'category', label: 'Categoria', type: 'select', value: service?.category || allCats[0], options: allCats.map(c => ({ value: c, label: c })), searchable: true },
+      { id: 'price', label: 'Prezzo base (€)', type: 'number', value: service?.price ?? '', required: true, placeholder: '0,00', half: true },
+      { id: 'unit', label: 'Unità', type: 'select', value: service?.unit || 'pz', options: allUnits.map(u => ({ value: u, label: u })), half: true },
+      { id: 'description', label: 'Descrizione sintetica', value: service?.description || '', placeholder: 'Breve sintesi per il listino' },
+      { id: 'details', label: 'Dettagli tecnici (PDF)', type: 'textarea', rows: 3, value: service?.details || '', placeholder: 'Specifiche da includere nei preventivi…' },
+    ],
+    submitLabel: isEdit ? 'Salva' : 'Aggiungi servizio',
+    danger: isEdit ? {
+      label: 'Elimina',
+      onClick: (close) => { close(); trashWithUndo('services_catalog', service.id, 'Servizio', onChange); },
+    } : null,
+    onSubmit: (v) => {
+      const price = Math.abs(parseFloat(String(v.price).replace(',', '.')));
+      if (!Number.isFinite(price)) throw new Error('Inserisci un prezzo valido.');
+      const payload = {
+        name: v.name.trim(),
+        category: v.category || 'Generale',
+        price,
+        unit: v.unit || 'pz',
+        description: v.description.trim(),
+        details: v.details.trim(),
+      };
+      if (isEdit) store.update('services_catalog', service.id, payload);
+      else store.create('services_catalog', payload);
+      showToast(isEdit ? 'Servizio aggiornato.' : 'Servizio aggiunto al catalogo.', 'success', 2500);
       onChange?.();
     },
   });
@@ -1126,6 +1222,18 @@ export function openQuickMacroMealSheet({ date = todayIso(), onChange } = {}) {
  * Accetta sia `(date, onChange)` sia `({ date, onChange })`.
  */
 export async function openMobileMealSheet(dateOrOpts = {}, maybeOnChange = null) {
+  const logDate = typeof dateOrOpts === 'string' ? dateOrOpts : (dateOrOpts?.date || todayIso());
+  const onChange = typeof dateOrOpts === 'string' ? maybeOnChange : dateOrOpts?.onChange;
+
+  try {
+    const { openAddFoodSheet } = await import('./views/m-nutrition.js');
+    return openAddFoodSheet({ date: logDate, onChange });
+  } catch {
+    return openQuickMacroMealSheet({ date: logDate, onChange });
+  }
+}
+
+export async function openLegacyCollectionMealSheet(dateOrOpts = {}, maybeOnChange = null) {
   const logDate = typeof dateOrOpts === 'string' ? dateOrOpts : (dateOrOpts?.date || todayIso());
   const onChange = typeof dateOrOpts === 'string' ? maybeOnChange : dateOrOpts?.onChange;
 

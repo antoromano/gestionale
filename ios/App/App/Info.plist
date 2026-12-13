@@ -48,6 +48,10 @@
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>NSCameraUsageDescription</key>
+	<string>Gestionale utilizza la fotocamera per scansionare i codici a barre degli alimenti e stimare i macro dai tuoi piatti.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Gestionale accede alle foto selezionate per analizzare i tuoi piatti e allegare immagini ai preventivi.</string>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
 </dict>

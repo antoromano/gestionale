@@ -275,6 +275,7 @@ function profileFromRow(row) {
   const rawExtra = row?.extra && typeof row.extra === 'object' && !Array.isArray(row.extra) ? row.extra : {};
   return normalizeUserProfile({
     display_name: row?.display_name ?? '',
+    is_admin: Boolean(row?.is_admin),
     nutrition_targets: row?.nutrition_targets,
     extra: rawExtra,
     updated_at: row?.updated_at,

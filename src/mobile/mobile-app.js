@@ -26,23 +26,25 @@ import {
 } from './nav-config.js';
 import * as home from './views/m-home.js';
 import * as add from './views/m-add.js';
-import * as calendar from './views/m-calendar.js';
-import * as tasks from './views/m-tasks.js';
+import * as agenda from './views/m-agenda.js';
 import * as body from './views/m-body.js';
 import * as finances from './views/m-finances.js';
 import * as notes from './views/m-notes.js';
 import * as clients from './views/m-clients.js';
 import * as projects from './views/m-projects.js';
+import * as services from './views/m-services.js';
+import * as quotes from './views/m-quotes.js';
+import * as subscriptions from './views/m-subscriptions.js';
 import * as search from './views/m-search.js';
 import * as profile from './views/m-profile.js';
 import * as collections from './views/m-collections.js';
 import * as trash from './views/m-trash.js';
-import * as workStub from './views/m-work-stub.js';
 
 const VIEWS = {
   home,
-  calendar,
-  tasks,
+  agenda,
+  calendar: agenda,
+  tasks: agenda,
   body,
   add,
   finances,
@@ -50,9 +52,9 @@ const VIEWS = {
   clients,
   client: clients,
   projects,
-  quotes: workStub,
-  services: workStub,
-  subscriptions: workStub,
+  quotes,
+  services,
+  subscriptions,
   search,
   profile,
   collections,

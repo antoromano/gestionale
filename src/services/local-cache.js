@@ -29,6 +29,8 @@ export const LOCAL_ONLY_SETTINGS = [
   'gemini_api_key',
   'openai_api_key',
   'anthropic_api_key',
+  'vision_api_key',
+  'vision_provider',
   'telegram_bot_token',
   'github_token',
   'supabase_url',

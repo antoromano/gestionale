@@ -20,6 +20,7 @@ import {
 } from './finances.js';
 
 export const DEFAULT_NUTRITION_TARGETS = {
+  enabled: true,
   calories: 2200,
   protein: 150,
   carbs: 220,
@@ -41,6 +42,7 @@ export function normalizeUiPreferences(raw = {}) {
 
 export const defaultUserProfile = {
   display_name: '',
+  is_admin: false,
   nutrition_targets: { ...DEFAULT_NUTRITION_TARGETS },
   extra: {
     ui_preferences: {
@@ -59,7 +61,9 @@ export function normalizeUserProfile(raw = {}) {
   };
   return {
     display_name: typeof src.display_name === 'string' ? src.display_name : '',
+    is_admin: Boolean(src.is_admin),
     nutrition_targets: {
+      enabled: rawTargets.enabled !== false,
       calories: num(rawTargets.calories, DEFAULT_NUTRITION_TARGETS.calories),
       protein: num(rawTargets.protein, DEFAULT_NUTRITION_TARGETS.protein),
       carbs: num(rawTargets.carbs, DEFAULT_NUTRITION_TARGETS.carbs),
@@ -119,6 +123,8 @@ export const defaultSettings = {
   gemini_api_key: '',
   openai_api_key: '',      // chiave personale facoltativa: resta solo su questo dispositivo (di norma la chiave sta sul server)
   anthropic_api_key: '',   // chiave personale Claude facoltativa: resta solo su questo dispositivo
+  vision_provider: 'gemini', // provider Foto IA Vision BYOK ('gemini' | 'openai' | 'claude') — resta solo su questo dispositivo
+  vision_api_key: '',        // chiave personale Foto IA Vision BYOK — resta solo su questo dispositivo
   openai_chat_model: '',   // vuoto = scelta automatica del modello "mini" più recente
   ai_cache_enabled: true,  // cache L1/L2 delle risposte ripetute (attiva di default)
   ai_cache_ttl_days: 7,    // durata cache risposte in giorni
@@ -158,7 +164,7 @@ const ENTITY_HOOK_COLLECTIONS = new Set([
 
 const TRASHABLE_COLLECTIONS = [
   'clients', 'projects', 'quotes', 'todos', 'appointments', 'finance_transactions', 'trading_items',
-  'services_catalog', 'payments', 'brain_memories',
+  'services_catalog', 'payments', 'brain_memories', 'food_diary_entries',
 ];
 
 function createEmptyData() {
@@ -186,6 +192,8 @@ function createEmptyData() {
     body_exercise_columns: [],
     body_daily_logs: [],
     body_workout_entries: [],
+    food_diary_entries: [],
+    food_catalog: [],
     telegram_pending_actions: [],
     telegram_bot_subscribers: [],
     brain_documents: [],

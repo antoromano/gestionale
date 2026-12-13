@@ -5,9 +5,12 @@
 // - nutrition (Nutrizione: calorie, macro vs target profilo, + Aggiungi pasto da forms.js)
 
 import { store } from '../../services/store.js';
+import { cloud } from '../../services/cloud.js';
 import { calculateBodyTrends, calculateColumnRecoveryStatus } from '../../utils/body-parser.js';
-import { hapticLight } from '../haptics.js';
-import { header, mi, esc, todayIso, addDays, relativeDay, longDate, num } from '../ui.js';
+import { setUiMode } from '../../utils/device.js';
+import { showToast } from '../../utils/toast.js';
+import { hapticLight, hapticSuccess } from '../haptics.js';
+import { header, openSheet, mi, esc, todayIso, addDays, relativeDay, longDate, num } from '../ui.js';
 import {
   BODY_METRICS,
   openMetricSheet,
@@ -15,9 +18,11 @@ import {
   openWorkoutSheet,
   openMobileMealSheet,
 } from '../forms.js';
+import * as nutritionView from './m-nutrition.js';
 
 let selectedDate = null;
 let activeSubTab = 'workout';
+let showRecoveryExercises = true;
 
 const STATUS_ORDER = { optimal: 0, overdue: 1, recovery: 2 };
 const STATUS_TAG = {
@@ -72,6 +77,11 @@ export function render(container, ctx) {
     activeSubTab = ctx.params.subTab;
   }
 
+  // Sotto-tab Nutrizione delegata al modulo completo P3 (Diario Giorno/Settimana/Mese + Catalogo Comunitario + Barcode + Foto IA BYOK)
+  if (activeSubTab === 'nutrition') {
+    return nutritionView.render(container, ctx);
+  }
+
   const logs = store.getAll('body_daily_logs');
   const entries = store.getAll('body_workout_entries');
   const columns = store.getBodyColumns();
@@ -104,7 +114,9 @@ export function render(container, ctx) {
 
   const headerRight = activeSubTab === 'nutrition'
     ? `<button type="button" class="m-icon-btn" id="body-add-meal-top" aria-label="Aggiungi pasto">${mi('plus', 20)}</button>`
-    : `<button type="button" class="m-icon-btn" id="body-log" aria-label="Modifica biometria giornata">${mi('edit', 19)}</button>`;
+    : `
+      <button type="button" class="m-icon-btn" id="body-settings" aria-label="Impostazioni ${esc(SUBTAB_TITLES[activeSubTab])}">${mi('settings', 19)}</button>
+      <button type="button" class="m-icon-btn" id="body-log" aria-label="Modifica biometria giornata">${mi('edit', 19)}</button>`;
 
   let sectionHtml = '';
   if (activeSubTab === 'biometrics') {
@@ -186,7 +198,7 @@ export function render(container, ctx) {
           <span class="m-small">${ranked.filter(x => x.dayEntry).length}/${columns.length} svolti</span>
         </div>
         <div class="m-list">
-          ${ranked.map(({ col, rec, dayEntry }) => {
+          ${ranked.filter(x => showRecoveryExercises || x.dayEntry || x.rec.status !== 'recovery').map(({ col, rec, dayEntry }) => {
             const tag = dayEntry
               ? { cls: 'green', text: selectedDate === today ? 'Fatto oggi' : 'Svolto' }
               : (STATUS_TAG[rec.status] || STATUS_TAG.overdue);
@@ -237,6 +249,92 @@ export function render(container, ctx) {
   const openMeal = () => openMobileMealSheet({ date: selectedDate, onChange });
 
   container.querySelector('#body-log')?.addEventListener('click', openLog);
+  container.querySelector('#body-settings')?.addEventListener('click', () => {
+    hapticLight();
+    if (activeSubTab === 'biometrics') {
+      const logNow = store.getAll('body_daily_logs').find(l => l.date === selectedDate) || {};
+      openSheet({
+        title: 'Impostazioni Biometrie',
+        body: `
+          <label class="m-switch-row m-field" for="bio-set-rest">
+            <span>
+              <span class="m-switch-title">Giorno di riposo attivo (${esc(relativeDay(selectedDate))})</span>
+              <span class="m-hint">Contrassegna questa giornata come riposo nel diario corpo.</span>
+            </span>
+            <input type="checkbox" class="m-ios-switch" id="bio-set-rest" ${logNow.is_rest_day ? 'checked' : ''} />
+          </label>
+          <div class="m-field m-mt-2">
+            <button type="button" class="m-btn m-btn-block m-mb-2" id="bio-load-history">${mi('refresh', 18)} Carica tutto lo storico cloud</button>
+            <button type="button" class="m-btn m-btn-block" id="bio-open-profile">${mi('user', 18)} Modifica target calorie & macro</button>
+          </div>`,
+        footer: '<button type="button" class="m-btn m-btn-primary" id="bio-set-save">Salva</button>',
+        onMount(el, close) {
+          el.querySelector('#bio-load-history')?.addEventListener('click', async (ev) => {
+            ev.currentTarget.disabled = true;
+            try {
+              await cloud.loadAllBodyHistory();
+              hapticSuccess();
+              showToast('Storico completo corpo caricato.', 'success', 2600);
+              onChange();
+            } catch (err) {
+              showToast(err?.message || 'Impossibile caricare lo storico.', 'error', 3500);
+            } finally {
+              ev.currentTarget.disabled = false;
+            }
+          });
+          el.querySelector('#bio-open-profile')?.addEventListener('click', () => {
+            close();
+            ctx.navigate('profile');
+          });
+          el.querySelector('#bio-set-save').addEventListener('click', () => {
+            store.upsertBodyDailyLog({ date: selectedDate, is_rest_day: Boolean(el.querySelector('#bio-set-rest').checked) });
+            hapticSuccess();
+            close();
+            onChange();
+          });
+        },
+      });
+    } else {
+      openSheet({
+        title: 'Impostazioni Allenamento',
+        body: `
+          <label class="m-switch-row m-field" for="wk-set-rec">
+            <span>
+              <span class="m-switch-title">Mostra esercizi in recupero</span>
+              <span class="m-hint">Nascondi gli esercizi allenati nelle ultime 48h per focalizzarti solo sui gruppi pronti.</span>
+            </span>
+            <input type="checkbox" class="m-ios-switch" id="wk-set-rec" ${showRecoveryExercises ? 'checked' : ''} />
+          </label>
+          <div class="m-field m-mt-2">
+            <button type="button" class="m-btn m-btn-block m-mb-2" id="wk-load-history">${mi('refresh', 18)} Carica tutto lo storico allenamenti</button>
+            <button type="button" class="m-btn m-btn-block" id="wk-open-desktop">${mi('monitor', 18)} Configura colonne esercizi su Desktop</button>
+          </div>`,
+        footer: '<button type="button" class="m-btn m-btn-primary" id="wk-set-save">Applica</button>',
+        onMount(el, close) {
+          el.querySelector('#wk-load-history')?.addEventListener('click', async (ev) => {
+            ev.currentTarget.disabled = true;
+            try {
+              await cloud.loadAllBodyHistory();
+              hapticSuccess();
+              showToast('Storico completo allenamenti caricato.', 'success', 2600);
+              onChange();
+            } catch (err) {
+              showToast(err?.message || 'Impossibile caricare lo storico.', 'error', 3500);
+            } finally {
+              ev.currentTarget.disabled = false;
+            }
+          });
+          el.querySelector('#wk-open-desktop')?.addEventListener('click', () => setUiMode('desktop'));
+          el.querySelector('#wk-set-save').addEventListener('click', () => {
+            showRecoveryExercises = Boolean(el.querySelector('#wk-set-rec').checked);
+            hapticSuccess();
+            close();
+            onChange();
+          });
+        },
+      });
+    }
+  });
   container.querySelector('#body-log-link')?.addEventListener('click', openLog);
   container.querySelector('#body-add-meal')?.addEventListener('click', openMeal);
   container.querySelector('#body-add-meal-top')?.addEventListener('click', openMeal);

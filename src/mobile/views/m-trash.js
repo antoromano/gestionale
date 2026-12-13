@@ -16,11 +16,13 @@ const COLLECTION_META = {
   clients: { label: 'Clienti', icon: 'user', tone: 'amber' },
   quotes: { label: 'Preventivi', icon: 'doc', tone: '' },
   payments: { label: 'Pagamenti', icon: 'wallet', tone: 'green' },
+  services_catalog: { label: 'Servizi', icon: 'package', tone: '' },
   services: { label: 'Servizi', icon: 'package', tone: '' },
   subscriptions: { label: 'Abbonamenti', icon: 'refresh', tone: 'purple' },
   recurring_costs: { label: 'Costi fissi', icon: 'wallet', tone: 'red' },
   brain_memories: { label: 'Note', icon: 'note', tone: 'purple' },
   brain_facts: { label: 'Fatti', icon: 'note', tone: 'purple' },
+  food_diary_entries: { label: 'Nutrizione', icon: 'flame', tone: 'green' },
 };
 
 const state = { filter: 'all' };

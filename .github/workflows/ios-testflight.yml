@@ -128,9 +128,6 @@ jobs:
           </plist>
           EOF
 
-          # Applica la firma manuale SOLO al target Release dell'app (non ai target SPM)
-          python3 scripts/ios-configure-signing.py
-
           # Supporta sia Swift Package Manager (App.xcodeproj) che CocoaPods (App.xcworkspace)
           if [ -d "ios/App/App.xcworkspace" ]; then
             BUILD_TARGET=(-workspace ios/App/App.xcworkspace)
@@ -143,6 +140,10 @@ jobs:
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath "$ARCHIVE_PATH" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
             CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             MARKETING_VERSION="${{ github.event.inputs.marketing_version || '1.0.0' }}" \
             archive

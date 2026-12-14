@@ -187,6 +187,25 @@ export function checkButton(checked, attrs = '') {
 // oppure < Indietro + Titolo compatto (sottoviste di dettaglio)
 // ---------------------------------------------------------------------------
 
+function renderHeaderSignals(subtitle) {
+  if (!subtitle) return '';
+  const parts = String(subtitle)
+    .split(/\s*[·•]\s*/)
+    .map(s => s.trim())
+    .filter(Boolean);
+  if (!parts.length) return '';
+  return `
+    <div class="m-header-signals" aria-label="Indicatori sezione">
+      ${parts.map((part, idx) => {
+        let tone = '';
+        if (/scadut|ritardo|errore|negativ/i.test(part)) tone = 'is-danger';
+        else if (/attiv|pront|svolt|incassat|oggi/i.test(part)) tone = 'is-accent';
+        else if (idx === 0 && /\d/.test(part)) tone = 'is-accent';
+        return `<span class="m-signal-pill ${tone}"><span class="m-signal-dot" aria-hidden="true"></span>${esc(part)}</span>`;
+      }).join('')}
+    </div>`;
+}
+
 export function header({
   title,
   subtitle = '',
@@ -199,7 +218,7 @@ export function header({
 }) {
   if (back) {
     return `
-      <header class="m-header m-header-sub" data-m-header>
+      <header class="m-header m-header-sub m-header-centered" data-m-header>
         <div class="m-header-sub-top">
           <button type="button" class="m-back-pill" data-m-back aria-label="${esc(backLabel)}">
             ${mi('back', 20, 2.2)}
@@ -207,33 +226,33 @@ export function header({
           </button>
           <div class="m-header-actions">
             ${right}
-            ${profile ? `<button type="button" class="m-avatar" data-m-drawer aria-label="Account e archivi">${esc(initial)}<span class="m-sync-dot" data-m-sync></span></button>` : ''}
           </div>
         </div>
-        <div class="m-header-text">
-          <h1>${esc(title)}</h1>
-          ${subtitle ? `<div class="m-sub">${esc(subtitle)}</div>` : ''}
+        <div class="m-header-title-wrap">
+          <div class="m-header-title-row">
+            <h1>${esc(title)}</h1>
+            <span class="m-header-inline-settings" data-m-title-settings></span>
+          </div>
+          ${renderHeaderSignals(subtitle)}
         </div>
       </header>`;
   }
 
   return `
-    <header class="m-header m-header-root" data-m-header>
+    <header class="m-header m-header-root m-header-centered" data-m-header>
       <div class="m-header-top">
-        ${search ? `
-          <button type="button" class="m-top-search-pill" data-m-nav="search" aria-label="Cerca nel gestionale">
-            ${mi('search', 16, 2)}
-            <span>Cerca…</span>
-          </button>` : '<span class="m-header-spacer"></span>'}
+        <span class="m-header-spacer"></span>
         <span class="m-header-collapsed-title" aria-hidden="true">${esc(title)}</span>
         <div class="m-header-actions">
           ${right}
-          ${profile ? `<button type="button" class="m-avatar" data-m-drawer aria-label="Account e archivi">${esc(initial)}<span class="m-sync-dot" data-m-sync></span></button>` : ''}
         </div>
       </div>
       <div class="m-header-title-wrap">
-        <h1>${esc(title)}</h1>
-        ${subtitle ? `<div class="m-sub">${esc(subtitle)}</div>` : ''}
+        <div class="m-header-title-row">
+          <h1>${esc(title)}</h1>
+          <span class="m-header-inline-settings" data-m-title-settings></span>
+        </div>
+        ${renderHeaderSignals(subtitle)}
       </div>
     </header>`;
 }

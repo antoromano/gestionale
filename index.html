@@ -6,24 +6,49 @@
   <meta name="theme-color" content="#F5F5F7" />
   <meta name="description" content="Web app gestionale per professionisti, freelance e piccole attività" />
   <link rel="manifest" href="/manifest.webmanifest" />
-  <link rel="icon" type="image/svg+xml" href="/icons/icon-192.svg" />
-  <link rel="apple-touch-icon" href="/icons/icon-192.svg" />
+  <link rel="icon" type="image/png" href="/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/icons/icon-512.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <title>Gestionale</title>
+  <title>Nioflow</title>
   <link rel="stylesheet" href="/src/styles/main.css" />
   <link rel="stylesheet" href="/src/styles/ui.css" />
+  <link rel="stylesheet" href="/src/styles/themes.css" />
+  <script>
+    (function(){
+      try {
+        var t = localStorage.getItem('gestionale_theme_v1') || 'alabaster';
+        document.documentElement.dataset.theme = t;
+        if (t === 'obsidian') document.documentElement.classList.add('is-dark-theme');
+      } catch(e) {}
+    })();
+  </script>
 </head>
 <body>
+  <div class="app-splash is-hidden" id="app-splash" aria-live="polite" aria-label="Caricamento in corso">
+    <div class="app-splash-spacer" aria-hidden="true"></div>
+    <div class="app-splash-brand">
+      <img class="app-splash-icon" src="/icons/icon-192.png" alt="" width="64" height="64" />
+      <h1 class="app-splash-name" id="app-splash-name">Nioflow</h1>
+      <span class="app-splash-by">by Niolab</span>
+    </div>
+    <div class="app-splash-ring-wrap">
+      <svg class="app-splash-ring" viewBox="0 0 68 68" aria-hidden="true">
+        <circle class="app-splash-ring-track" cx="34" cy="34" r="29" />
+        <circle class="app-splash-ring-fill" id="app-splash-arc" cx="34" cy="34" r="29" stroke-dasharray="182.21" stroke-dashoffset="182.21" />
+      </svg>
+      <span class="app-splash-pct" id="app-splash-pct">0%</span>
+    </div>
+  </div>
   <div class="app-container" id="app-shell">
     <!-- SIDEBAR TRASLUCIDA STILE macOS (costruita da src/modules/shell.js) -->
     <aside class="sidebar" id="app-sidebar">
       <div class="sidebar-header">
         <div id="sidebar-logo-container">
-          <div class="sidebar-logo-placeholder" id="sidebar-logo-placeholder">G</div>
+          <img class="sidebar-logo-img" id="sidebar-logo-placeholder" src="/icons/icon-192.png" alt="Nioflow" width="28" height="28" style="border-radius:7px;object-fit:cover;" />
         </div>
-        <div class="sidebar-title" id="sidebar-app-name">Gestionale</div>
+        <div class="sidebar-title" id="sidebar-app-name">Nioflow</div>
       </div>
       <nav class="nav-list" id="nav-main" aria-label="Menu principale"></nav>
       <div class="sidebar-footer" id="nav-footer"></div>

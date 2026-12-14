@@ -169,7 +169,7 @@ function renderDetail(container, ctx, p) {
               ${checkButton(t.is_completed, `data-mp-toggle="${esc(t.id)}"`)}
               <button type="button" class="m-row-main-btn" data-mp-edit-todo="${esc(t.id)}">
                 <span class="m-row-title ${t.is_completed ? 'm-done' : ''}">${esc(t.title)}</span>
-                <span class="m-row-sub">${esc(dueLabel(t) || 'Senza scadenza')}</span>
+                ${dueLabel(t) ? `<span class="m-row-sub">${esc(dueLabel(t))}</span>` : ''}
               </button>
             </div>`).join('') : '<div class="m-empty">Nessun to-do collegato a questo progetto.</div>'}
         </div>

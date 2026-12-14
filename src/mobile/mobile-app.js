@@ -17,6 +17,7 @@ import { initNativeIos } from './native-ios.js';
 import { hapticLight, hapticWarning } from './haptics.js';
 import {
   MAIN_TABS,
+  PROFILE_FAN_ITEMS,
   DRAWER_ITEMS,
   getMainTabById,
   getMainTabForRoute,
@@ -83,8 +84,11 @@ class MobileApp {
     this.refreshTimer = null;
     this.lastAlertedSyncError = null;
     this.openSubmenuTabId = null;
+    this.profileFanOpen = false;
+    this.editFanOpen = false;
     this.drawerOpen = false;
     this.lastSubTabByMain = {};
+    this.tabHistory = [];
     this.lastScrollY = 0;
 
     root.innerHTML = `
@@ -93,17 +97,34 @@ class MobileApp {
       </div>
 
       <div class="m-submenu-scrim" id="m-submenu-scrim" hidden></div>
+      <div class="m-fan-menu m-profile-fan" id="m-profile-fan" role="menu" aria-label="Menu profilo e archivi" hidden></div>
+
+      <div class="m-edit-fab-wrap" id="m-edit-fab-wrap" hidden>
+        <div class="m-edit-fan" id="m-edit-fan" role="menu" aria-label="Azioni modifica"></div>
+        <button type="button" class="m-fab-edit" id="m-fab-edit" aria-haspopup="menu" aria-expanded="false" aria-label="Modifica e azioni rapide">
+          <span class="m-fab-edit-icon" aria-hidden="true">${mi('edit', 18, 2.05)}</span>
+          <span class="m-fab-edit-label">Edit</span>
+        </button>
+      </div>
 
       <div class="m-pill-dock" id="m-nav">
-        <div class="m-tab-submenu" id="m-submenu" role="menu" aria-label="Sottomenu sezione" hidden></div>
-        <nav class="m-pill-nav" id="m-pill-nav" aria-label="Navigazione principale">
-          ${MAIN_TABS.map(t => `
-            <button type="button" class="m-pill-tab" data-m-pill-tab="${t.id}" aria-haspopup="${t.subTabs.length ? 'menu' : 'false'}" aria-expanded="false">
-              <span class="m-pill-icon" aria-hidden="true">${mi(t.icon, 21, 1.95)}</span>
-              <span class="m-pill-label">${esc(t.label)}</span>
-              ${t.subTabs.length ? '<span class="m-pill-dot" aria-hidden="true"></span>' : ''}
-            </button>`).join('')}
-        </nav>
+        <div class="m-tab-submenu m-fan-menu" id="m-submenu" role="menu" aria-label="Sottomenu sezione" hidden></div>
+        <div class="m-dock-row">
+          <button type="button" class="m-dock-back-btn" id="m-dock-back" data-m-tab-back aria-label="Torna alla schermata precedente" title="Indietro" disabled>
+            ${mi('back', 16, 2.3)}
+          </button>
+          <nav class="m-pill-nav" id="m-pill-nav" aria-label="Navigazione principale">
+            ${MAIN_TABS.map(t => `
+              <button type="button" class="m-pill-tab" data-m-pill-tab="${t.id}" aria-label="${esc(t.label)}" title="${esc(t.label)}" aria-haspopup="${t.subTabs.length ? 'menu' : 'false'}" aria-expanded="false">
+                <span class="m-pill-icon" aria-hidden="true">${mi(t.icon, 18, 2)}</span>
+                <span class="m-pill-label">${esc(t.label)}</span>
+              </button>`).join('')}
+          </nav>
+          <button type="button" class="m-dock-circle-btn m-dock-avatar-btn" id="m-dock-avatar" data-m-profile-fan aria-haspopup="menu" aria-expanded="false" aria-label="Menu profilo e archivi" title="Profilo">
+            <span class="m-dock-avatar-initial">${esc(this.userInitial)}</span>
+            <span class="m-sync-dot" data-m-sync></span>
+          </button>
+        </div>
       </div>
 
       <div class="m-drawer-backdrop" id="m-drawer-backdrop" hidden>
@@ -112,8 +133,13 @@ class MobileApp {
 
     this.view = root.querySelector('#m-view');
     this.dock = root.querySelector('#m-nav');
+    this.dockBackBtn = root.querySelector('#m-dock-back');
     this.pillNav = root.querySelector('#m-pill-nav');
     this.submenuEl = root.querySelector('#m-submenu');
+    this.profileFanEl = root.querySelector('#m-profile-fan');
+    this.editFabWrap = root.querySelector('#m-edit-fab-wrap');
+    this.editFanEl = root.querySelector('#m-edit-fan');
+    this.editFabBtn = root.querySelector('#m-fab-edit');
     this.submenuScrim = root.querySelector('#m-submenu-scrim');
     this.drawerBackdrop = root.querySelector('#m-drawer-backdrop');
     this.drawerEl = root.querySelector('#m-drawer');
@@ -127,12 +153,14 @@ class MobileApp {
     window.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
       if (this.drawerOpen) this.closeDrawer();
+      else if (this.profileFanOpen) this.closeProfileFan();
       else if (this.openSubmenuTabId) this.closeSubmenu();
     });
 
     // Cronologia browser / tasto Indietro nativo
     window.addEventListener('popstate', (e) => {
       this.closeSubmenu({ silent: true });
+      this.closeProfileFan({ silent: true });
       this.closeDrawer({ immediate: true });
       const stack = e.state?.mStack;
       this.stack = Array.isArray(stack) && stack.length ? stack : [{ route: 'home', params: {} }];
@@ -154,13 +182,52 @@ class MobileApp {
   }
 
   wireNavigationEvents() {
-    this.submenuScrim.addEventListener('click', () => this.closeSubmenu());
+    this.submenuScrim.addEventListener('click', () => {
+      this.closeSubmenu();
+      this.closeProfileFan();
+      this.closeEditFan();
+    });
+
+    this.editFabBtn?.addEventListener('click', () => {
+      hapticLight();
+      if (this.editFanOpen) this.closeEditFan();
+      else this.openEditFan();
+    });
 
     this.drawerBackdrop.addEventListener('click', (e) => {
       if (e.target === this.drawerBackdrop) this.closeDrawer();
     });
 
     this.root.addEventListener('click', (e) => {
+      // Tasto Indietro rapido nella dock inferiore (torna alla tab/sottotab precedente)
+      if (e.target.closest('[data-m-tab-back]')) {
+        hapticLight();
+        this.goBackTab();
+        return;
+      }
+
+      // Profile fan item selezionato
+      const profileFanBtn = e.target.closest('[data-m-profile-fan-item]');
+      if (profileFanBtn) {
+        const itemId = profileFanBtn.dataset.mProfileFanItem;
+        const item = PROFILE_FAN_ITEMS.find(x => x.id === itemId);
+        this.closeProfileFan({ silent: true });
+        if (item) {
+          hapticLight();
+          this.navigate(item.route, { ...(item.params || {}) });
+        }
+        return;
+      }
+
+      // Apertura / chiusura ventaglio profilo dall'avatar
+      const avatarTrigger = e.target.closest('[data-m-profile-fan]');
+      if (avatarTrigger) {
+        hapticLight();
+        if (this.profileFanOpen) this.closeProfileFan();
+        else this.openProfileFan(avatarTrigger);
+        return;
+      }
+
       // Submenu item selezionato
       const subBtn = e.target.closest('[data-m-subtab]');
       if (subBtn) {
@@ -332,26 +399,81 @@ class MobileApp {
   openSubmenu(tabId) {
     const tab = getMainTabById(tabId);
     if (!tab || !tab.subTabs.length) return;
+    this.closeProfileFan({ silent: true });
     this.openSubmenuTabId = tabId;
     this.pillNav.classList.remove('is-shrunk');
     hapticLight();
 
-    const activeSub = getSubTabForRoute(this.current.route, this.current.params);
-    this.submenuEl.innerHTML = `
-      <div class="m-submenu-head">
-        <span class="m-submenu-title">${esc(tab.label)}</span>
-        <span class="m-submenu-hint">Scegli sezione</span>
-      </div>
-      <div class="m-submenu-grid ${tab.subTabs.length <= 3 ? 'is-compact' : ''}">
-        ${tab.subTabs.map(sub => {
-          const isActive = activeSub?.id === sub.id && getMainTabForRoute(this.current.route) === tab.id;
-          return `
-            <button type="button" class="m-submenu-item ${isActive ? 'is-active' : ''}" role="menuitem" data-m-parent-tab="${esc(tab.id)}" data-m-subtab="${esc(sub.id)}">
-              <span class="m-submenu-item-icon">${mi(sub.icon, 18, 1.95)}</span>
-              <span class="m-submenu-item-label">${esc(sub.label)}</span>
-            </button>`;
-        }).join('')}
-      </div>`;
+    const triggerBtn = this.pillNav.querySelector(`[data-m-pill-tab="${tabId}"]`);
+    const rect = triggerBtn?.getBoundingClientRect();
+    const vw = window.innerWidth || 390;
+    const vh = window.innerHeight || 844;
+    const rawAnchorX = rect ? rect.left + rect.width / 2 : vw / 2;
+    const anchorBottom = rect ? Math.max(82, vh - rect.top + 14) : 94;
+
+    // Disposizione verticale dei bottoni circolari sopra la tab:
+    // - Lavoro: 2 colonne verticali (sx: Progetti, Clienti, Preventivi, Servizi | dx: Soldi, Compravendita, Abbonamenti)
+    // - Altre tab (Corpo, Agenda): 1 colonna verticale centrata sopra la tab
+    const items = tab.subTabs;
+    const positions = [];
+    const rowGap = 72;
+
+    if (tab.id === 'work') {
+      const financeIds = new Set(['finances', 'trading', 'subscriptions']);
+      const colLeft = items.filter(s => !financeIds.has(s.id));
+      const colRight = items.filter(s => financeIds.has(s.id));
+      const colHalf = 46;
+      const ordered = [];
+      colLeft.forEach((sub, idx) => {
+        ordered.push({ sub, x: -colHalf, y: -(idx * rowGap + 28) });
+      });
+      colRight.forEach((sub, idx) => {
+        ordered.push({ sub, x: colHalf, y: -(idx * rowGap + 28) });
+      });
+      const minX = Math.min(...ordered.map(o => o.x));
+      const maxX = Math.max(...ordered.map(o => o.x));
+      const pad = 48;
+      const clampedAnchorX = Math.min(vw - pad - maxX, Math.max(pad - minX, rawAnchorX));
+      this.submenuEl.style.left = `${Math.round(clampedAnchorX)}px`;
+      this.submenuEl.style.bottom = `${Math.round(anchorBottom)}px`;
+      const activeSub = getSubTabForRoute(this.current.route, this.current.params);
+      this.submenuEl.innerHTML = ordered.map(({ sub, x, y }, i) => {
+        const isActive = activeSub?.id === sub.id && getMainTabForRoute(this.current.route) === tab.id;
+        return `
+          <button type="button"
+            class="m-fan-item ${isActive ? 'is-active' : ''}"
+            role="menuitem"
+            data-m-parent-tab="${esc(tab.id)}"
+            data-m-subtab="${esc(sub.id)}"
+            style="--fan-x:${x}px;--fan-y:${y}px;--fan-delay:${i * 26}ms;">
+            <span class="m-fan-circle">${mi(sub.icon, 20, 1.95)}</span>
+            <span class="m-fan-label">${esc(sub.label)}</span>
+          </button>`;
+      }).join('');
+    } else {
+      items.forEach((_, idx) => {
+        positions.push({ x: 0, y: -(idx * rowGap + 28) });
+      });
+      const pad = 48;
+      const clampedAnchorX = Math.min(vw - pad, Math.max(pad, rawAnchorX));
+      this.submenuEl.style.left = `${Math.round(clampedAnchorX)}px`;
+      this.submenuEl.style.bottom = `${Math.round(anchorBottom)}px`;
+      const activeSub = getSubTabForRoute(this.current.route, this.current.params);
+      this.submenuEl.innerHTML = items.map((sub, i) => {
+        const isActive = activeSub?.id === sub.id && getMainTabForRoute(this.current.route) === tab.id;
+        const pos = positions[i];
+        return `
+          <button type="button"
+            class="m-fan-item ${isActive ? 'is-active' : ''}"
+            role="menuitem"
+            data-m-parent-tab="${esc(tab.id)}"
+            data-m-subtab="${esc(sub.id)}"
+            style="--fan-x:${pos.x}px;--fan-y:${pos.y}px;--fan-delay:${i * 28}ms;">
+            <span class="m-fan-circle">${mi(sub.icon, 20, 1.95)}</span>
+            <span class="m-fan-label">${esc(sub.label)}</span>
+          </button>`;
+      }).join('');
+    }
 
     this.submenuScrim.hidden = false;
     this.submenuEl.hidden = false;
@@ -368,22 +490,107 @@ class MobileApp {
   closeSubmenu({ silent = false } = {}) {
     if (!this.openSubmenuTabId && this.submenuEl.hidden) return;
     this.openSubmenuTabId = null;
-    this.submenuScrim.classList.remove('is-open');
+    if (!this.profileFanOpen) this.submenuScrim.classList.remove('is-open');
     this.submenuEl.classList.remove('is-open');
     this.pillNav.querySelectorAll('[data-m-pill-tab]').forEach(btn => {
       btn.setAttribute('aria-expanded', 'false');
     });
     if (silent) {
-      this.submenuScrim.hidden = true;
+      if (!this.profileFanOpen) this.submenuScrim.hidden = true;
       this.submenuEl.hidden = true;
       return;
     }
     setTimeout(() => {
       if (!this.openSubmenuTabId) {
-        this.submenuScrim.hidden = true;
+        if (!this.profileFanOpen) this.submenuScrim.hidden = true;
         this.submenuEl.hidden = true;
       }
-    }, 170);
+    }, 200);
+  }
+
+  openProfileFan(triggerBtn) {
+    this.closeSubmenu({ silent: true });
+    this.profileFanOpen = true;
+    const rect = triggerBtn?.getBoundingClientRect();
+    const vw = window.innerWidth || 390;
+    const vh = window.innerHeight || 844;
+    const anchorX = rect ? rect.left + rect.width / 2 : vw - 34;
+    const anchorBottom = rect ? Math.max(82, vh - rect.top + 14) : 94;
+
+    // 2 colonne verticali verso l'alto sopra l'avatar in basso a destra
+    const items = PROFILE_FAN_ITEMS;
+    const trashCount = store.getAllTrash().length;
+    const queuedCount = store.getQueuedNotes().length;
+    const rowGap = 72;
+
+    // Colonna destra allineata all'avatar (x=0), colonna sinistra accanto (x=-88)
+    const positions = [
+      { x: 0, y: -(0 * rowGap + 28) },
+      { x: 0, y: -(1 * rowGap + 28) },
+      { x: 0, y: -(2 * rowGap + 28) },
+      { x: -88, y: -(0 * rowGap + 28) },
+      { x: -88, y: -(1 * rowGap + 28) },
+      { x: -88, y: -(2 * rowGap + 28) },
+    ];
+
+    const clampedAnchorX = Math.min(vw - 44, Math.max(132, anchorX));
+    this.profileFanEl.style.left = `${Math.round(clampedAnchorX)}px`;
+    this.profileFanEl.style.top = 'auto';
+    this.profileFanEl.style.bottom = `${Math.round(anchorBottom)}px`;
+
+    this.profileFanEl.innerHTML = items.map((item, i) => {
+      const pos = positions[i] || { x: 0, y: -40 };
+      const badgeCount = item.id === 'trash' ? trashCount : item.id === 'inbox' ? queuedCount : 0;
+      const isActive = this.current.route === item.route && (
+        !item.params?.section || this.current.params?.section === item.params.section
+      ) && (
+        !item.params?.tab || this.current.params?.tab === item.params.tab
+      );
+      return `
+        <button type="button"
+          class="m-fan-item ${isActive ? 'is-active' : ''}"
+          role="menuitem"
+          data-m-profile-fan-item="${esc(item.id)}"
+          style="--fan-x:${pos.x}px;--fan-y:${pos.y}px;--fan-delay:${i * 26}ms;">
+          <span class="m-fan-circle">
+            ${mi(item.icon, 20, 1.95)}
+            ${badgeCount > 0 ? `<span class="m-fan-badge">${badgeCount > 99 ? '99+' : badgeCount}</span>` : ''}
+          </span>
+          <span class="m-fan-label">${esc(item.label)}</span>
+        </button>`;
+    }).join('');
+
+    this.root.querySelectorAll('[data-m-profile-fan]').forEach(btn => {
+      btn.setAttribute('aria-expanded', 'true');
+    });
+
+    this.submenuScrim.hidden = false;
+    this.profileFanEl.hidden = false;
+    requestAnimationFrame(() => {
+      this.submenuScrim.classList.add('is-open');
+      this.profileFanEl.classList.add('is-open');
+    });
+  }
+
+  closeProfileFan({ silent = false } = {}) {
+    if (!this.profileFanOpen && this.profileFanEl.hidden) return;
+    this.profileFanOpen = false;
+    if (!this.openSubmenuTabId) this.submenuScrim.classList.remove('is-open');
+    this.profileFanEl.classList.remove('is-open');
+    this.root.querySelectorAll('[data-m-profile-fan]').forEach(btn => {
+      btn.setAttribute('aria-expanded', 'false');
+    });
+    if (silent) {
+      if (!this.openSubmenuTabId) this.submenuScrim.hidden = true;
+      this.profileFanEl.hidden = true;
+      return;
+    }
+    setTimeout(() => {
+      if (!this.profileFanOpen) {
+        if (!this.openSubmenuTabId) this.submenuScrim.hidden = true;
+        this.profileFanEl.hidden = true;
+      }
+    }, 200);
   }
 
   paintDrawer() {
@@ -604,7 +811,7 @@ class MobileApp {
   }
 
   /** Scheda principale (o sotto-tab di una delle 4 tab): azzera la pila di navigazione. */
-  go(route, params = {}) {
+  go(route, params = {}, { fromHistory = false } = {}) {
     const r = VIEWS[route] ? route : 'home';
     const mainTabId = getMainTabForRoute(r);
     if (mainTabId) {
@@ -615,11 +822,30 @@ class MobileApp {
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
+    if (!fromHistory && this.current) {
+      this.tabHistory.push({ route: this.current.route, params: { ...(this.current.params || {}) } });
+      if (this.tabHistory.length > 24) this.tabHistory.shift();
+    }
     this.closeSubmenu({ silent: true });
+    this.closeProfileFan({ silent: true });
     this.pillNav.classList.remove('is-shrunk');
     this.stack = [{ route: r, params }];
     history.pushState({ mStack: this.stack }, '');
     this.render();
+  }
+
+  /** Torna alla tab o sottotab precedente (usato dal tastino freccia nella dock). */
+  goBackTab() {
+    this.closeSubmenu({ silent: true });
+    this.closeProfileFan({ silent: true });
+    if (this.stack.length > 1) {
+      this.back();
+      return;
+    }
+    const prev = this.tabHistory.pop();
+    if (prev) {
+      this.go(prev.route, prev.params || {}, { fromHistory: true });
+    }
   }
 
   /** Sottovista secondaria (o cambio diretto verso una scheda tab radice). */
@@ -660,11 +886,10 @@ class MobileApp {
   render({ keepScroll = false } = {}) {
     const { route, params } = this.current;
     const activeMainTab = getMainTabForRoute(route);
-    const isRootLevel = Boolean(activeMainTab) && this.stack.length === 1;
 
-    this.dock.hidden = !isRootLevel;
-    if (!isRootLevel) {
-      this.closeSubmenu({ silent: true });
+    this.dock.hidden = route === 'add';
+    if (this.dockBackBtn) {
+      this.dockBackBtn.disabled = this.stack.length <= 1 && this.tabHistory.length === 0;
     }
 
     this.pillNav.querySelectorAll('[data-m-pill-tab]').forEach(b => {
@@ -697,11 +922,167 @@ class MobileApp {
     const out = view.render(this.view, ctx, route);
     if (typeof out === 'function') this.cleanup = out;
 
+    this.closeEditFan({ silent: true });
+    this.mountTabEditControls();
     this.paintSync();
     if (!keepScroll) {
       this.lastScrollY = 0;
       window.scrollTo(0, 0);
     }
+  }
+
+  openEditFan() {
+    this.closeSubmenu({ silent: true });
+    this.closeProfileFan({ silent: true });
+    this.editFanOpen = true;
+    this.editFabBtn?.classList.add('is-open');
+    this.editFabBtn?.setAttribute('aria-expanded', 'true');
+    this.editFanEl?.classList.add('is-open');
+    this.submenuScrim.hidden = false;
+    requestAnimationFrame(() => this.submenuScrim.classList.add('is-open'));
+  }
+
+  closeEditFan({ silent = false } = {}) {
+    if (!this.editFanOpen) return;
+    this.editFanOpen = false;
+    this.editFabBtn?.classList.remove('is-open');
+    this.editFabBtn?.setAttribute('aria-expanded', 'false');
+    this.editFanEl?.classList.remove('is-open');
+    if (!this.openSubmenuTabId && !this.profileFanOpen) {
+      this.submenuScrim.classList.remove('is-open');
+      if (silent) this.submenuScrim.hidden = true;
+      else setTimeout(() => {
+        if (!this.openSubmenuTabId && !this.profileFanOpen && !this.editFanOpen) {
+          this.submenuScrim.hidden = true;
+        }
+      }, 200);
+    }
+  }
+
+  mountTabEditControls() {
+    const headerEl = this.view.querySelector('[data-m-header]');
+    const actionsBox = headerEl?.querySelector('.m-header-actions');
+    const titleSettingsSlot = headerEl?.querySelector('[data-m-title-settings]');
+
+    let addBtn = null;
+    let selectBtn = null;
+
+    if (actionsBox) {
+      const buttons = [...actionsBox.querySelectorAll('button')];
+      for (const btn of buttons) {
+        const id = (btn.id || '').toLowerCase();
+        const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
+        const txt = (btn.textContent || '').trim().toLowerCase();
+
+        // Impostazioni dedicate alla tab -> spostate subito vicino al titolo centrato
+        if (id.includes('settings') || aria.includes('impostazioni')) {
+          if (titleSettingsSlot) {
+            btn.classList.add('m-title-settings-btn');
+            titleSettingsSlot.appendChild(btn);
+          }
+          continue;
+        }
+
+        // Pulsante Aggiungi / Nuovo -> spostato nel ventaglio Edit in basso
+        if (!addBtn && (id.includes('add') || id.includes('new') || aria.includes('nuov') || aria.includes('aggiungi') || txt === '+')) {
+          addBtn = btn;
+          btn.style.display = 'none';
+          continue;
+        }
+
+        // Pulsante Seleziona -> spostato nel ventaglio Edit in basso
+        if (!selectBtn && (id.includes('select') || txt === 'seleziona' || aria.includes('seleziona'))) {
+          selectBtn = btn;
+          btn.style.display = 'none';
+        }
+      }
+    }
+
+    const route = this.current.route;
+    const hideFab = route === 'add' || route === 'profile' || route === 'search';
+    if (this.editFabWrap) this.editFabWrap.hidden = hideFab;
+    if (hideFab || !this.editFanEl) return;
+
+    const actions = [];
+    if (addBtn) {
+      actions.push({
+        id: 'add',
+        label: 'Nuovo',
+        icon: 'plus',
+        run: () => addBtn.click(),
+      });
+    } else if (route === 'home') {
+      const qaEdit = this.view.querySelector('#home-qa-edit');
+      actions.push({
+        id: 'add',
+        label: 'Nuovo',
+        icon: 'plus',
+        run: () => this.view.querySelector('[data-home-qa]')?.click(),
+      });
+      if (qaEdit) {
+        actions.push({
+          id: 'customize',
+          label: 'Modifica',
+          icon: 'sliders',
+          run: () => qaEdit.click(),
+        });
+      }
+    }
+
+    if (selectBtn) {
+      actions.push({
+        id: 'select',
+        label: 'Seleziona',
+        icon: 'check',
+        run: () => selectBtn.click(),
+      });
+    }
+
+    actions.push({
+      id: 'copy',
+      label: 'Copia',
+      icon: 'doc',
+      run: async () => {
+        const title = this.view.querySelector('h1')?.textContent?.trim() || 'Gestionale';
+        const signals = [...this.view.querySelectorAll('.m-signal-pill')].map(el => el.textContent.trim()).join(' · ');
+        const text = signals ? `${title}: ${signals}` : title;
+        try {
+          await navigator.clipboard?.writeText(text);
+          showToastWithAction('Riepilogo copiato negli appunti.', '', () => {}, 'info');
+        } catch {
+          showToastWithAction(text, '', () => {}, 'info');
+        }
+      },
+    });
+
+    actions.push({
+      id: 'delete',
+      label: selectBtn ? 'Elimina' : 'Cestino',
+      icon: 'trash',
+      run: () => {
+        if (selectBtn) selectBtn.click();
+        else this.navigate('trash');
+      },
+    });
+
+    this.editFanEl.innerHTML = actions.map((act, i) => `
+      <button type="button"
+        class="m-edit-fan-item"
+        role="menuitem"
+        data-m-edit-act="${esc(act.id)}"
+        style="--edit-x:${-(i * 64 + 62)}px;--edit-delay:${i * 28}ms;">
+        <span class="m-fan-circle m-edit-circle">${mi(act.icon, 18, 2)}</span>
+        <span class="m-fan-label">${esc(act.label)}</span>
+      </button>`).join('');
+
+    this.editFanEl.querySelectorAll('[data-m-edit-act]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const act = actions.find(a => a.id === btn.dataset.mEditAct);
+        hapticLight();
+        this.closeEditFan({ silent: true });
+        act?.run();
+      });
+    });
   }
 
   paintSync() {

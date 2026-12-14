@@ -144,7 +144,7 @@ export function render(container, ctx) {
                   q.work_status || '',
                   collected > 0 ? `incassato ${eur(collected)}` : '',
                   residual > 0 && q.status !== 'rifiutato' ? `residuo ${eur(residual)}` : '',
-                ].filter(Boolean).join(' · ') || 'Tocca per stato e incassi')}</span>
+                ].filter(Boolean).join(' · '))}</span>
               </span>
               <span class="m-row-end m-row-end-stack">
                 <span class="m-amount">${eur(effectiveTotal)}</span>

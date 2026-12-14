@@ -190,7 +190,7 @@ function renderDetail(container, ctx, id) {
               </span>
             </div>`).join('') : '<div class="m-empty">Nessun preventivo associato.</div>'}
         </div>
-        <p class="m-small">Generazione PDF completa e composizione righe preventivo sono disponibili su Vista Desktop.</p>
+        <p class="m-small">PDF e righe preventivo sono disponibili su Desktop.</p>
       </section>
 
       <section class="m-section">
@@ -204,7 +204,7 @@ function renderDetail(container, ctx, id) {
               ${checkButton(false, `data-toggle="${esc(t.id)}" aria-label="Segna come completato: ${esc(t.title)}"`)}
               <button type="button" class="m-row-main-btn" data-edit="${esc(t.id)}">
                 <span class="m-row-title">${esc(t.title)}</span>
-                <span class="m-row-sub ${isOverdue(t) ? 'm-late' : ''}">${esc(dueLabel(t) || 'Senza scadenza')}</span>
+                ${dueLabel(t) ? `<span class="m-row-sub ${isOverdue(t) ? 'm-late' : ''}">${esc(dueLabel(t))}</span>` : ''}
               </button>
               <span class="m-row-end">${prioBadge(t.priority)}</span>
             </div>`).join('') : '<div class="m-empty">Nessun to-do aperto per questo cliente.</div>'}

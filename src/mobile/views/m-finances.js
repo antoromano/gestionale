@@ -515,7 +515,7 @@ export function render(container, ctx) {
           <span class="m-icon-badge amber">${mi('alert', 18)}</span>
           <span class="m-row-main">
             <span class="m-row-title">${anomalousTx.length} ${anomalousTx.length === 1 ? 'movimento con data anomala' : 'movimenti con data anomala'}</span>
-            <span class="m-row-sub">Es. ${esc(String(anomalousTx[0].date).slice(0, 10))} · tocca per mostrare tutti i mesi</span>
+            <span class="m-row-sub">Es. ${esc(String(anomalousTx[0].date).slice(0, 10))} · Mostra tutti i mesi</span>
           </span>
           <span class="m-row-end">${mi('chevron', 18)}</span>
         </button>` : ''}

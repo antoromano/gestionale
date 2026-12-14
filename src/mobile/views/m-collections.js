@@ -157,7 +157,7 @@ async function renderCollectionDetail(container, ctx, col) {
             <button type="button" class="m-row" data-tap-log="${esc(it.id)}">
               <span class="m-row-main">
                 <span class="m-row-title">${esc(it.title)}</span>
-                <span class="m-row-sub">${esc(previewVals || 'Tocca per registrare')}</span>
+                ${previewVals ? `<span class="m-row-sub">${esc(previewVals)}</span>` : ''}
               </span>
               <span class="m-row-end">
                 ${it.usage_count > 0 ? `<span class="m-tag">${it.usage_count}×</span>` : '<span class="m-tag green">+ Log</span>'}

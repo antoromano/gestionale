@@ -19,6 +19,28 @@ import { renderHelp } from './modules/help.js';
 import { renderTrash } from './modules/trash.js';
 import { buildShell, wireInbox, PAGE_TITLES } from './modules/shell.js';
 import { showAuthScreen, hideAuthScreen } from './modules/auth-screen.js';
+import { initTheme, applyTheme } from './services/theme.js';
+
+initTheme();
+
+const SPLASH_CIRCUMFERENCE = 2 * Math.PI * 29;
+function setSplash(percent, { show = true, appName = '' } = {}) {
+  const el = document.getElementById('app-splash');
+  if (!el) return;
+  if (appName) {
+    const nameEl = document.getElementById('app-splash-name');
+    if (nameEl) nameEl.textContent = appName;
+  }
+  const pct = Math.max(0, Math.min(100, Math.round(percent)));
+  const arc = document.getElementById('app-splash-arc');
+  const label = document.getElementById('app-splash-pct');
+  if (arc) {
+    arc.style.strokeDasharray = String(SPLASH_CIRCUMFERENCE.toFixed(2));
+    arc.style.strokeDashoffset = String((SPLASH_CIRCUMFERENCE * (1 - pct / 100)).toFixed(2));
+  }
+  if (label) label.textContent = `${pct}%`;
+  el.classList.toggle('is-hidden', !show);
+}
 import { mountSyncStatus } from './modules/sync-status.js';
 import { getSupabase } from './services/supabase.js';
 import {
@@ -229,11 +251,20 @@ async function startApp(session) {
   hideAuthScreen();
   document.body.classList.remove('is-locked');
   document.body.classList.add('is-loading');
+  setSplash(18, { show: true });
 
   const client = getSupabase();
   // Carica la cache IndexedDB isolata per `user_id` prima dell'avvio della sincronizzazione cloud
   await store.loadForUser(session.user.id);
+  const cachedSettings = store.getSettings?.() || {};
+  const savedTheme = store.getUserProfile?.()?.extra?.ui_preferences?.theme;
+  if (savedTheme) applyTheme(savedTheme);
+  setSplash(58, { show: true, appName: cachedSettings.app_name || cachedSettings.business_name || 'Nioflow' });
+
   await cloud.start(client, session.user.id);
+  const syncedTheme = store.getUserProfile?.()?.extra?.ui_preferences?.theme;
+  if (syncedTheme) applyTheme(syncedTheme);
+  setSplash(92, { show: true, appName: store.getSettings?.()?.app_name || store.getSettings?.()?.business_name || 'Nioflow' });
 
   document.body.classList.remove('is-loading');
 
@@ -247,6 +278,8 @@ async function startApp(session) {
     }
     const { startMobileApp } = await import('./mobile/mobile-app.js');
     startMobileApp({ session });
+    setSplash(100, { show: true });
+    setTimeout(() => setSplash(100, { show: false }), 240);
     return;
   }
 
@@ -254,6 +287,8 @@ async function startApp(session) {
   window.appRouter = new Router();
   wireInbox(window.appRouter);
   mountSyncStatus(document.querySelector('.top-actions'));
+  setSplash(100, { show: true });
+  setTimeout(() => setSplash(100, { show: false }), 240);
 
   document.getElementById('logout-btn')?.addEventListener('click', () => {
     handleSignOut();

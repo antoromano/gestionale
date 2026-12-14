@@ -70,6 +70,133 @@ function metricCell(key, log, targetByMetric) {
     </button>`;
 }
 
+function openColumnEditorSheet(col, onDone) {
+  const isNew = !col;
+  openSheet({
+    title: isNew ? 'Nuovo esercizio' : `Modifica · ${col.name}`,
+    body: `
+      <div class="m-field">
+        <label class="m-label" for="mcol-name">Nome esercizio</label>
+        <input type="text" id="mcol-name" class="m-input" value="${esc(col?.name || '')}" placeholder="Es. Panca piana, Trazioni…" />
+      </div>
+      <div class="m-field">
+        <label class="m-label" for="mcol-freq">Frequenza recupero (giorni)</label>
+        <input type="number" id="mcol-freq" class="m-input" min="1" max="14" value="${esc(col?.target_frequency_days ?? 3)}" />
+      </div>
+      <div class="m-field">
+        <label class="m-label" for="mcol-vars">Varianti (separate da virgola)</label>
+        <input type="text" id="mcol-vars" class="m-input" value="${esc((col?.available_variants || ['Standard']).join(', '))}" placeholder="Standard, Inclinata, Manubri" />
+      </div>`,
+    footer: `<button type="button" class="m-btn m-btn-primary" id="mcol-save">${isNew ? 'Aggiungi' : 'Salva'}</button>`,
+    onMount(el, close) {
+      el.querySelector('#mcol-name')?.focus();
+      el.querySelector('#mcol-save').addEventListener('click', () => {
+        const name = el.querySelector('#mcol-name').value.trim();
+        if (!name) {
+          showToast('Inserisci il nome dell\'esercizio.', 'error', 2400);
+          return;
+        }
+        const freq = Math.max(1, parseInt(el.querySelector('#mcol-freq').value, 10) || 3);
+        const variantsRaw = el.querySelector('#mcol-vars').value;
+        const variants = variantsRaw
+          ? variantsRaw.split(',').map(s => s.trim()).filter(Boolean)
+          : ['Standard'];
+        if (!variants.includes('Standard')) variants.unshift('Standard');
+
+        if (isNew) {
+          const cols = store.getBodyColumns();
+          store.create('body_exercise_columns', {
+            name,
+            slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '_'),
+            category: 'strength',
+            target_frequency_days: freq,
+            available_variants: [...new Set(variants)],
+            position: cols.length,
+            is_active: true,
+          });
+        } else {
+          store.updateBodyColumn(col.id, {
+            name,
+            target_frequency_days: freq,
+            available_variants: [...new Set(variants)],
+          });
+        }
+        hapticSuccess();
+        close();
+        onDone();
+      });
+    },
+  });
+}
+
+function openColumnsManagerSheet(onChange) {
+  const renderManager = () => {
+    const cols = store.getBodyColumns();
+    openSheet({
+      title: 'Colonne allenamento',
+      body: `
+        <div class="m-list">
+          ${cols.length ? cols.map((c, idx) => `
+            <div class="m-col-manage-row">
+              <div class="m-row-main">
+                <div class="m-row-title">${esc(c.name)}</div>
+                <div class="m-row-sub">Ogni ${c.target_frequency_days || 3}g · ${(c.available_variants || ['Standard']).length} varianti</div>
+              </div>
+              <div class="m-col-manage-actions">
+                <button type="button" class="m-col-mini-btn" data-col-move="-1" data-col-id="${esc(c.id)}" ${idx === 0 ? 'disabled' : ''} aria-label="Sposta su">↑</button>
+                <button type="button" class="m-col-mini-btn" data-col-move="1" data-col-id="${esc(c.id)}" ${idx === cols.length - 1 ? 'disabled' : ''} aria-label="Sposta giù">↓</button>
+                <button type="button" class="m-col-mini-btn" data-col-edit="${esc(c.id)}" aria-label="Modifica ${esc(c.name)}">✎</button>
+                <button type="button" class="m-col-mini-btn is-danger" data-col-del="${esc(c.id)}" aria-label="Archivia ${esc(c.name)}">✕</button>
+              </div>
+            </div>`).join('') : '<div class="m-empty">Nessun esercizio configurato.</div>'}
+        </div>`,
+      footer: '<button type="button" class="m-btn m-btn-primary" id="mcol-add">+ Nuovo esercizio</button>',
+      onMount(el, close) {
+        el.querySelectorAll('[data-col-move]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            store.moveBodyColumn(btn.dataset.colId, Number(btn.dataset.colMove));
+            hapticLight();
+            close();
+            onChange();
+            setTimeout(renderManager, 80);
+          });
+        });
+        el.querySelectorAll('[data-col-edit]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const target = store.getBodyColumns().find(c => c.id === btn.dataset.colEdit);
+            if (!target) return;
+            close();
+            setTimeout(() => openColumnEditorSheet(target, () => {
+              onChange();
+              setTimeout(renderManager, 80);
+            }), 80);
+          });
+        });
+        el.querySelectorAll('[data-col-del]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const target = store.getBodyColumns().find(c => c.id === btn.dataset.colDel);
+            if (!target) return;
+            store.archiveBodyColumn(target.id);
+            hapticSuccess();
+            showToast(`"${target.name}" archiviato.`, 'info', 2200);
+            close();
+            onChange();
+            setTimeout(renderManager, 80);
+          });
+        });
+        el.querySelector('#mcol-add')?.addEventListener('click', () => {
+          close();
+          setTimeout(() => openColumnEditorSheet(null, () => {
+            onChange();
+            setTimeout(renderManager, 80);
+          }), 80);
+        });
+      },
+    });
+  };
+  renderManager();
+}
+
 export function render(container, ctx) {
   const today = todayIso();
   if (!selectedDate || selectedDate > today) selectedDate = today;
@@ -183,44 +310,52 @@ export function render(container, ctx) {
         </div>
       </section>`;
   } else {
-    sectionHtml = `
-      <div class="m-insight">
-        <span class="m-icon-badge m-insight-icon">${mi('body', 20)}</span>
-        <div class="m-insight-body">
-          <div class="m-insight-title">Recovery & Stato</div>
-          <p>${esc(bodyInsight(trends, ranked, log))}</p>
-        </div>
-      </div>
+    const visibleExercises = ranked.filter(x => showRecoveryExercises || x.dayEntry || x.rec.status !== 'recovery');
+    const doneCount = ranked.filter(x => x.dayEntry).length;
+    const readyList = visibleExercises.filter(x => x.dayEntry || x.rec.status !== 'recovery');
+    const recoveryList = visibleExercises.filter(x => !x.dayEntry && x.rec.status === 'recovery');
 
+    const renderExerciseRow = ({ col, rec, dayEntry }) => {
+      const tag = dayEntry
+        ? { cls: 'green', text: selectedDate === today ? 'Fatto' : 'Svolto' }
+        : (STATUS_TAG[rec.status] || STATUS_TAG.overdue);
+      const sub = dayEntry
+        ? dayEntry.raw_notation
+        : rec.lastTrainedDate
+          ? `${relativeDay(rec.lastTrainedDate)}${rec.daysSinceLast > 1 ? ` · ${rec.daysSinceLast}g fa` : ''}`
+          : '';
+      const dotCls = dayEntry || rec.status === 'optimal' ? 'is-green' : rec.status === 'recovery' ? 'is-blue' : 'is-amber';
+      return `
+        <button type="button" class="m-row m-ex-row" data-col="${esc(col.id)}">
+          <span class="m-status-dot ${dotCls}" aria-hidden="true"></span>
+          <span class="m-row-main">
+            <span class="m-row-title">${esc(col.name)}</span>
+            ${sub ? `<span class="m-row-sub">${esc(sub)}</span>` : ''}
+          </span>
+          <span class="m-row-end"><span class="m-tag ${tag.cls}">${tag.text}</span></span>
+        </button>`;
+    };
+
+    sectionHtml = `
       <section class="m-section">
         <div class="m-section-head">
-          <h2>Esercizi & Semaforo</h2>
-          <span class="m-small">${ranked.filter(x => x.dayEntry).length}/${columns.length} svolti</span>
+          <h2>Pronti oggi · ${doneCount}/${columns.length}</h2>
+          <button type="button" class="m-link" id="wk-manage-cols">Modifica colonne</button>
         </div>
         <div class="m-list">
-          ${ranked.filter(x => showRecoveryExercises || x.dayEntry || x.rec.status !== 'recovery').map(({ col, rec, dayEntry }) => {
-            const tag = dayEntry
-              ? { cls: 'green', text: selectedDate === today ? 'Fatto oggi' : 'Svolto' }
-              : (STATUS_TAG[rec.status] || STATUS_TAG.overdue);
-            const sub = dayEntry
-              ? dayEntry.raw_notation
-              : rec.lastTrainedDate
-                ? `Ultima: ${relativeDay(rec.lastTrainedDate).toLowerCase()}${rec.daysSinceLast > 1 ? ` (${rec.daysSinceLast} gg fa)` : ''}`
-                : 'Mai registrato · tocca per iniziare';
-            const badgeTone = dayEntry || rec.status === 'optimal' ? 'green' : rec.status === 'recovery' ? '' : 'red';
-            return `
-              <button type="button" class="m-row" data-col="${esc(col.id)}">
-                <span class="m-icon-badge ${badgeTone}">${mi('flame', 19)}</span>
-                <span class="m-row-main">
-                  <span class="m-row-title">${esc(col.name)}</span>
-                  <span class="m-row-sub">${esc(sub)}</span>
-                </span>
-                <span class="m-row-end"><span class="m-tag ${tag.cls}">${tag.text}</span></span>
-              </button>`;
-          }).join('')}
+          ${readyList.length ? readyList.map(renderExerciseRow).join('') : '<div class="m-empty">Tutti i gruppi sono in recupero.</div>'}
         </div>
-        <p class="m-small">Usa la pillola «Corpo» in basso per passare tra Allenamento, Biometrie e Nutrizione.</p>
-      </section>`;
+      </section>
+
+      ${recoveryList.length ? `
+        <section class="m-section">
+          <div class="m-section-head">
+            <h2>In recupero</h2>
+          </div>
+          <div class="m-list m-list-muted">
+            ${recoveryList.map(renderExerciseRow).join('')}
+          </div>
+        </section>` : ''}`;
   }
 
   container.innerHTML = `
@@ -306,11 +441,15 @@ export function render(container, ctx) {
             <input type="checkbox" class="m-ios-switch" id="wk-set-rec" ${showRecoveryExercises ? 'checked' : ''} />
           </label>
           <div class="m-field m-mt-2">
-            <button type="button" class="m-btn m-btn-block m-mb-2" id="wk-load-history">${mi('refresh', 18)} Carica tutto lo storico allenamenti</button>
-            <button type="button" class="m-btn m-btn-block" id="wk-open-desktop">${mi('monitor', 18)} Configura colonne esercizi su Desktop</button>
+            <button type="button" class="m-btn m-btn-block m-mb-2" id="wk-open-cols">${mi('settings', 18)} Modifica colonne esercizi</button>
+            <button type="button" class="m-btn m-btn-block" id="wk-load-history">${mi('refresh', 18)} Carica tutto lo storico allenamenti</button>
           </div>`,
         footer: '<button type="button" class="m-btn m-btn-primary" id="wk-set-save">Applica</button>',
         onMount(el, close) {
+          el.querySelector('#wk-open-cols')?.addEventListener('click', () => {
+            close();
+            setTimeout(() => openColumnsManagerSheet(onChange), 80);
+          });
           el.querySelector('#wk-load-history')?.addEventListener('click', async (ev) => {
             ev.currentTarget.disabled = true;
             try {
@@ -324,7 +463,6 @@ export function render(container, ctx) {
               ev.currentTarget.disabled = false;
             }
           });
-          el.querySelector('#wk-open-desktop')?.addEventListener('click', () => setUiMode('desktop'));
           el.querySelector('#wk-set-save').addEventListener('click', () => {
             showRecoveryExercises = Boolean(el.querySelector('#wk-set-rec').checked);
             hapticSuccess();
@@ -335,6 +473,7 @@ export function render(container, ctx) {
       });
     }
   });
+  container.querySelector('#wk-manage-cols')?.addEventListener('click', () => openColumnsManagerSheet(onChange));
   container.querySelector('#body-log-link')?.addEventListener('click', openLog);
   container.querySelector('#body-add-meal')?.addEventListener('click', openMeal);
   container.querySelector('#body-add-meal-top')?.addEventListener('click', openMeal);

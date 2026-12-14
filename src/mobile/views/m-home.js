@@ -93,7 +93,9 @@ function todoRow(t) {
       ${checkButton(t.is_completed, `data-toggle="${esc(t.id)}" aria-label="Segna come completato: ${esc(t.title)}"`)}
       <button type="button" class="m-row-main-btn" data-edit-todo="${esc(t.id)}">
         <span class="m-row-title ${t.is_completed ? 'm-done' : ''}">${esc(t.title)}</span>
-        <span class="m-row-sub ${late ? 'm-late' : ''}">${esc([late ? 'Scaduto' : '', dueLabel(t), clientName(client)].filter(Boolean).join(' · ') || 'Senza scadenza')}</span>
+        ${([late ? 'Scaduto' : '', dueLabel(t), clientName(client)].filter(Boolean).length
+          ? `<span class="m-row-sub ${late ? 'm-late' : ''}">${esc([late ? 'Scaduto' : '', dueLabel(t), clientName(client)].filter(Boolean).join(' · '))}</span>`
+          : '')}
       </button>
       <span class="m-row-end">${prioBadge(t.priority)}</span>
     </div>`;
@@ -179,68 +181,48 @@ export function render(container, ctx) {
       subtitle: longDate(today).replace(/^./, c => c.toUpperCase()),
       initial: ctx.initial,
     })}
-    <div class="m-page">
+    <div class="m-page m-home-clean">
       <section class="m-section">
         <div class="m-section-head">
-          <h2>Quick Add</h2>
-          <button type="button" class="m-link" id="home-qa-edit">Personalizza</button>
+          <h2>Azioni rapide</h2>
+          <button type="button" class="m-link" id="home-qa-edit">Modifica</button>
         </div>
-        <div class="m-qa-grid" style="grid-template-columns:repeat(${Math.min(4, Math.max(2, quickAdds.length))},minmax(0,1fr));">
+        <div class="m-qa-strip">
           ${quickAdds.map(item => `
-            <button type="button" class="m-qa-btn" data-home-qa="${esc(item.id)}" aria-label="Aggiungi ${esc(item.label)}">
-              <span class="m-qa-icon ${item.tone}">${mi(item.icon, 19)}</span>
-              <span class="m-qa-label">${esc(item.label)}</span>
+            <button type="button" class="m-qa-circle-btn" data-home-qa="${esc(item.id)}" aria-label="Aggiungi ${esc(item.label)}">
+              <span class="m-qa-circle-icon ${item.tone}">${mi(item.icon, 20)}</span>
+              <span class="m-qa-circle-label">${esc(item.label)}</span>
             </button>`).join('')}
         </div>
       </section>
 
-      <button type="button" class="m-insight" data-m-tab="tasks">
-        <span class="m-icon-badge m-insight-icon">${mi('tasks', 20)}</span>
-        <span class="m-insight-body">
-          <span class="m-insight-title">Riepilogo di oggi</span>
-          <p>${esc(dayInsight(today))}</p>
-        </span>
-      </button>
+      <section class="m-section">
+        <div class="m-section-head">
+          <h2>Panoramica</h2>
+        </div>
+        <div class="m-unified-metrics">
+          <button type="button" class="m-metric-cell" data-m-tab="tasks">
+            <span class="m-metric-val">${doneToday.length}<span class="m-metric-dim">/${total}</span></span>
+            <span class="m-metric-key">Focus oggi</span>
+            <span class="m-progress m-metric-bar"><span style="width:${pct}%"></span></span>
+          </button>
 
-      <div class="m-hero-grid">
-        <button type="button" class="m-hero" data-m-tab="tasks">
-          <div>
-            <span class="m-hero-label">Focus di oggi</span>
-            <span class="m-hero-value">${doneToday.length}/${total}</span>
-          </div>
-          <div>
-            <span class="m-hero-foot">${total === 0 ? 'Nessuna scadenza oggi' : `${open.length} da completare`}</span>
-            <span class="m-progress"><span style="width:${pct}%"></span></span>
-          </div>
-        </button>
+          <button type="button" class="m-metric-cell" data-m-tab="body" data-m-params='{"subTab":"workout"}'>
+            <span class="m-metric-val">${lastWeight ? `${num(lastWeight.body_weight_kg)}<span class="m-metric-dim"> kg</span>` : '—'}</span>
+            <span class="m-metric-key">${readyCount > 0 ? `Corpo · ${readyCount} pronti` : 'Corpo'}</span>
+          </button>
 
-        <button type="button" class="m-hero m-light" data-m-tab="body" data-m-params='{"subTab":"workout"}'>
-          <div>
-            <span class="m-hero-label">Corpo & Recovery</span>
-            <span class="m-hero-value">${lastWeight ? `${num(lastWeight.body_weight_kg)} <span class="m-hero-unit">kg</span>` : (log.sleep_hours ? `${num(log.sleep_hours)} <span class="m-hero-unit">h</span>` : '—')}</span>
-          </div>
-          <span class="m-hero-foot">${esc(bodyFoot)}</span>
-        </button>
-      </div>
+          <button type="button" class="m-metric-cell" data-m-tab="body" data-m-params='{"subTab":"nutrition"}'>
+            <span class="m-metric-val">${log.calories_kcal ? num(log.calories_kcal, 0) : (log.sleep_hours ? `${num(log.sleep_hours)}h` : '—')}</span>
+            <span class="m-metric-key">${log.calories_kcal ? 'Kcal oggi' : 'Sonno'}</span>
+          </button>
 
-      <div class="m-mini-grid">
-        <button type="button" class="m-mini" data-m-tab="body" data-m-params='{"subTab":"biometrics"}' aria-label="Sonno di oggi">
-          <span class="m-mini-value">${log.sleep_hours ? `${num(log.sleep_hours)}h` : '—'}</span>
-          <span class="m-mini-label">Sonno</span>
-        </button>
-        <button type="button" class="m-mini" data-m-tab="body" data-m-params='{"subTab":"nutrition"}' aria-label="Calorie di oggi">
-          <span class="m-mini-value">${log.calories_kcal ? num(log.calories_kcal, 0) : '—'}</span>
-          <span class="m-mini-label">Kcal</span>
-        </button>
-        <button type="button" class="m-mini" data-m-tab="tasks" aria-label="To-do aperti">
-          <span class="m-mini-value">${allOpen}</span>
-          <span class="m-mini-label">Da fare</span>
-        </button>
-        <button type="button" class="m-mini" data-m-tab="finances" data-m-params='{"section":"finances"}' aria-label="Saldo del mese">
-          <span class="m-mini-value ${fin.netCashflow < 0 ? 'm-tone-red' : 'm-tone-green'}">${eur(fin.netCashflow)}</span>
-          <span class="m-mini-label">Saldo mese</span>
-        </button>
-      </div>
+          <button type="button" class="m-metric-cell" data-m-tab="finances" data-m-params='{"section":"finances"}'>
+            <span class="m-metric-val ${fin.netCashflow < 0 ? 'm-tone-red' : 'm-tone-green'}">${eur(fin.netCashflow)}</span>
+            <span class="m-metric-key">Saldo mese</span>
+          </button>
+        </div>
+      </section>
 
       <section class="m-section">
         <div class="m-section-head">

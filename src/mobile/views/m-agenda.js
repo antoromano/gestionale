@@ -443,7 +443,6 @@ function renderDayGrid(iso, bundle) {
           </div>
         </div>
       </div>
-      <p class="m-small m-gcal-hint">Tocca una fascia oraria vuota per creare un evento a quell'ora.</p>
     </section>`;
 }
 
@@ -644,7 +643,9 @@ function renderTodoModeBody() {
                   : checkButton(t.is_completed, `data-ag-toggle="${esc(t.id)}" aria-label="${t.is_completed ? 'Riapri' : 'Completa'}: ${esc(t.title)}"`)}
                 <button type="button" class="m-row-main-btn" data-${state.selectMode ? 'ag-pick' : 'ag-todo'}="${esc(t.id)}">
                   <span class="m-row-title ${t.is_completed ? 'm-done' : ''}">${esc(t.title)}</span>
-                  <span class="m-row-sub ${late ? 'm-late' : ''}">${esc([late ? 'Scaduto' : '', dueLabel(t), clientName(client)].filter(Boolean).join(' · ') || 'Senza scadenza')}</span>
+                  ${([late ? 'Scaduto' : '', dueLabel(t), clientName(client)].filter(Boolean).length
+                    ? `<span class="m-row-sub ${late ? 'm-late' : ''}">${esc([late ? 'Scaduto' : '', dueLabel(t), clientName(client)].filter(Boolean).join(' · '))}</span>`
+                    : '')}
                 </button>
                 <span class="m-row-end">${prioBadge(t.priority)}</span>
               </div>`;

@@ -1,0 +1,534 @@
+/* src/styles/themes.css
+   6 Temi Globali applicati a TUTTA l'app (Auth, Splash, ogni Tab/Sottotab Mobile e Desktop):
+   1. alabaster (Chiaro — default)
+   2. obsidian  (Scuro)
+   3. niolab    (#800020, #27303F, #18181B, #F7F6F2)
+   4. nioflow   (#0F1115, #0066FF, #00D5FF, #FFFFFF)
+   5. jade      (#B7E5BA, #5CA87C, #288760, #1A5140)
+   6. arctic    (#0DB8D3, #1B7FDC, #065B98, #193546) */
+
+/* ── 1. CHIARO (ALABASTER MINIMAL — DEFAULT) ─────────────────────────────── */
+:root,
+:root[data-theme="alabaster"],
+:root body.is-mobile-ui,
+:root[data-theme="alabaster"] body.is-mobile-ui {
+  --theme-primary: #1C1917;
+  --theme-primary-hover: #0C0A09;
+  --theme-deep: #1C1917;
+  --theme-splash-bg: linear-gradient(160deg, #F7F6F3 0%, #EAE7E1 100%);
+  --theme-splash-fg: #1C1917;
+
+  /* Desktop */
+  --accent-primary: #1C1917;
+  --accent-hover: #0C0A09;
+  --accent-soft: rgba(28, 25, 23, 0.08);
+  --accent-border: rgba(28, 25, 23, 0.20);
+  --accent-ring: rgba(28, 25, 23, 0.14);
+  --surface-canvas: #F7F6F3;
+
+  /* Mobile */
+  --m-bg: #F6F5F2;
+  --m-surface: #FFFFFF;
+  --m-surface-sub: #EFECE7;
+  --m-surface-tint: #E5E1DA;
+  --m-text: #1C1917;
+  --m-text-sec: #44403C;
+  --m-text-muted: #78716C;
+  --m-accent: #1C1917;
+  --m-accent-hover: #0C0A09;
+  --m-accent-soft: rgba(28, 25, 23, 0.08);
+  --m-accent-border: rgba(28, 25, 23, 0.22);
+  --m-border: rgba(28, 25, 23, 0.08);
+  --m-recessed: rgba(28, 25, 23, 0.045);
+
+  /* Auth */
+  --auth-forest: #1C1917;
+  --auth-forest-deep: #0C0A09;
+  --auth-forest-btn: #1C1917;
+  --auth-forest-btn-hover: #292524;
+  --auth-sage-bg: #F0EEEA;
+  --auth-sage-bg-focus: #F7F6F3;
+  --auth-sage-icon: #44403C;
+  --auth-muted: #78716C;
+  --auth-canvas: #EFECE7;
+  --auth-card-bg: #FFFFFF;
+}
+
+/* ── 2. NIOLAB (#800020, #27303F, #18181B, #F7F6F2) ──────────────────────── */
+:root[data-theme="niolab"],
+:root[data-theme="niolab"] body.is-mobile-ui {
+  --theme-primary: #800020;
+  --theme-primary-hover: #66001A;
+  --theme-deep: #18181B;
+  --theme-splash-bg: radial-gradient(circle at 22% 18%, #800020 0%, #3E0F1D 52%, #18181B 100%);
+  --theme-splash-fg: #F7F6F2;
+
+  /* Desktop */
+  --accent-primary: #800020;
+  --accent-hover: #66001A;
+  --accent-soft: rgba(128, 0, 32, 0.09);
+  --accent-border: rgba(128, 0, 32, 0.26);
+  --accent-ring: rgba(128, 0, 32, 0.18);
+  --surface-canvas: #F7F6F2;
+
+  /* Mobile */
+  --m-bg: #F7F6F2;
+  --m-surface: #FFFFFF;
+  --m-surface-sub: #EFECE6;
+  --m-surface-tint: #E6E1D9;
+  --m-text: #18181B;
+  --m-text-sec: #27303F;
+  --m-text-muted: #5F6773;
+  --m-accent: #800020;
+  --m-accent-hover: #66001A;
+  --m-accent-soft: rgba(128, 0, 32, 0.10);
+  --m-accent-border: rgba(128, 0, 32, 0.28);
+  --m-border: rgba(39, 48, 63, 0.09);
+  --m-recessed: rgba(39, 48, 63, 0.045);
+
+  /* Auth */
+  --auth-forest: #800020;
+  --auth-forest-deep: #18181B;
+  --auth-forest-btn: #800020;
+  --auth-forest-btn-hover: #66001A;
+  --auth-sage-bg: #F2ECEA;
+  --auth-sage-bg-focus: #F8F4F2;
+  --auth-sage-icon: #800020;
+  --auth-muted: #5F6773;
+  --auth-canvas: #EFECE6;
+  --auth-card-bg: #FFFFFF;
+}
+
+/* ── 3. NIOFLOW (#0F1115, #0066FF, #00D5FF, #FFFFFF) ─────────────────────── */
+:root[data-theme="nioflow"],
+:root[data-theme="nioflow"] body.is-mobile-ui {
+  --theme-primary: #0066FF;
+  --theme-primary-hover: #0052CC;
+  --theme-deep: #0F1115;
+  --theme-splash-bg: radial-gradient(circle at 75% 22%, #00D5FF 0%, #0066FF 38%, #0F1115 92%);
+  --theme-splash-fg: #FFFFFF;
+
+  /* Desktop */
+  --accent-primary: #0066FF;
+  --accent-hover: #0052CC;
+  --accent-soft: rgba(0, 102, 255, 0.10);
+  --accent-border: rgba(0, 102, 255, 0.28);
+  --accent-ring: rgba(0, 213, 255, 0.26);
+  --surface-canvas: #F4F7FC;
+
+  /* Mobile */
+  --m-bg: #F3F6FB;
+  --m-surface: #FFFFFF;
+  --m-surface-sub: #E8EFFA;
+  --m-surface-tint: #DCE7F8;
+  --m-text: #0F1115;
+  --m-text-sec: #334155;
+  --m-text-muted: #64748B;
+  --m-accent: #0066FF;
+  --m-accent-hover: #0052CC;
+  --m-accent-soft: rgba(0, 102, 255, 0.11);
+  --m-accent-border: rgba(0, 102, 255, 0.28);
+  --m-border: rgba(15, 17, 21, 0.08);
+  --m-recessed: rgba(15, 17, 21, 0.04);
+
+  /* Auth */
+  --auth-forest: #0F1115;
+  --auth-forest-deep: #0F1115;
+  --auth-forest-btn: #0066FF;
+  --auth-forest-btn-hover: #0052CC;
+  --auth-sage-bg: #EBF2FF;
+  --auth-sage-bg-focus: #F2F7FF;
+  --auth-sage-icon: #0066FF;
+  --auth-muted: #64748B;
+  --auth-canvas: #E8F0FC;
+  --auth-card-bg: #FFFFFF;
+}
+
+/* ── 4. JADE HORIZON (#B7E5BA, #5CA87C, #288760, #1A5140) ────────────────── */
+:root[data-theme="jade"],
+:root[data-theme="jade"] body.is-mobile-ui {
+  --theme-primary: #288760;
+  --theme-primary-hover: #1F6F4E;
+  --theme-deep: #1A5140;
+  --theme-splash-bg: radial-gradient(circle at 22% 18%, #5CA87C 0%, #288760 45%, #1A5140 100%);
+  --theme-splash-fg: #FFFFFF;
+
+  /* Desktop */
+  --accent-primary: #288760;
+  --accent-hover: #1F6F4E;
+  --accent-soft: rgba(40, 135, 96, 0.10);
+  --accent-border: rgba(40, 135, 96, 0.26);
+  --accent-ring: rgba(40, 135, 96, 0.18);
+  --surface-canvas: #F2F7F4;
+
+  /* Mobile */
+  --m-bg: #EFF5F1;
+  --m-surface: #FFFFFF;
+  --m-surface-sub: #E5F0E9;
+  --m-surface-tint: #D8E9DE;
+  --m-text: #10241B;
+  --m-text-sec: #2B4A3C;
+  --m-text-muted: #5C776A;
+  --m-accent: #288760;
+  --m-accent-hover: #1F6F4E;
+  --m-accent-soft: rgba(40, 135, 96, 0.12);
+  --m-accent-border: rgba(40, 135, 96, 0.28);
+  --m-border: rgba(26, 81, 64, 0.09);
+  --m-recessed: rgba(26, 81, 64, 0.045);
+
+  /* Auth */
+  --auth-forest: #1A5140;
+  --auth-forest-deep: #123B2E;
+  --auth-forest-btn: #288760;
+  --auth-forest-btn-hover: #1F6F4E;
+  --auth-sage-bg: #E7F2EB;
+  --auth-sage-bg-focus: #EFF8F2;
+  --auth-sage-icon: #288760;
+  --auth-muted: #5C776A;
+  --auth-canvas: #E6F0EA;
+  --auth-card-bg: #FFFFFF;
+}
+
+/* ── 5. ARCTIC DEPTHS (#0DB8D3, #1B7FDC, #065B98, #193546) ───────────────── */
+:root[data-theme="arctic"],
+:root[data-theme="arctic"] body.is-mobile-ui {
+  --theme-primary: #065B98;
+  --theme-primary-hover: #054A7D;
+  --theme-deep: #193546;
+  --theme-splash-bg: radial-gradient(circle at 24% 20%, #0DB8D3 0%, #1B7FDC 38%, #065B98 72%, #193546 100%);
+  --theme-splash-fg: #FFFFFF;
+
+  /* Desktop */
+  --accent-primary: #065B98;
+  --accent-hover: #054A7D;
+  --accent-soft: rgba(27, 127, 220, 0.10);
+  --accent-border: rgba(6, 91, 152, 0.26);
+  --accent-ring: rgba(13, 184, 211, 0.22);
+  --surface-canvas: #EFF5F9;
+
+  /* Mobile */
+  --m-bg: #EDF4F8;
+  --m-surface: #FFFFFF;
+  --m-surface-sub: #E2EEF6;
+  --m-surface-tint: #D5E6F2;
+  --m-text: #102431;
+  --m-text-sec: #2A495D;
+  --m-text-muted: #5A7688;
+  --m-accent: #065B98;
+  --m-accent-hover: #054A7D;
+  --m-accent-soft: rgba(27, 127, 220, 0.12);
+  --m-accent-border: rgba(6, 91, 152, 0.28);
+  --m-border: rgba(25, 53, 70, 0.09);
+  --m-recessed: rgba(25, 53, 70, 0.045);
+
+  /* Auth */
+  --auth-forest: #065B98;
+  --auth-forest-deep: #193546;
+  --auth-forest-btn: #1B7FDC;
+  --auth-forest-btn-hover: #065B98;
+  --auth-sage-bg: #E5F1F8;
+  --auth-sage-bg-focus: #EEF7FC;
+  --auth-sage-icon: #065B98;
+  --auth-muted: #5A7688;
+  --auth-canvas: #E3EFF6;
+  --auth-card-bg: #FFFFFF;
+}
+
+/* ── 6. SCURO (OBSIDIAN DARK) ────────────────────────────────────────────── */
+:root[data-theme="obsidian"],
+:root[data-theme="obsidian"] body.is-mobile-ui {
+  --theme-primary: #34D399;
+  --theme-primary-hover: #10B981;
+  --theme-deep: #0C1014;
+  --theme-splash-bg: radial-gradient(circle at 25% 20%, #1B2834 0%, #10161D 52%, #090C10 100%);
+  --theme-splash-fg: #F8FAFC;
+
+  /* Desktop */
+  --accent-primary: #34D399;
+  --accent-hover: #10B981;
+  --accent-soft: rgba(52, 211, 153, 0.14);
+  --accent-border: rgba(52, 211, 153, 0.30);
+  --accent-ring: rgba(52, 211, 153, 0.22);
+  --surface-canvas: #0C1014;
+  --surface-card: #151B22;
+  --text-primary: #F1F5F9;
+  --text-secondary: #CBD5E1;
+  --text-tertiary: #94A3B8;
+  --border-default: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+
+  /* Mobile */
+  --m-bg: #0C1014;
+  --m-surface: #151C24;
+  --m-surface-sub: #1C2530;
+  --m-surface-tint: #232E3C;
+  --m-text: #F1F5F9;
+  --m-text-sec: #CBD5E1;
+  --m-text-muted: #8FA1B5;
+  --m-accent: #34D399;
+  --m-accent-hover: #10B981;
+  --m-accent-soft: rgba(52, 211, 153, 0.15);
+  --m-accent-border: rgba(52, 211, 153, 0.34);
+  --m-border: rgba(255, 255, 255, 0.08);
+  --m-recessed: rgba(255, 255, 255, 0.04);
+
+  /* Auth */
+  --auth-forest: #F1F5F9;
+  --auth-forest-deep: #FFFFFF;
+  --auth-forest-btn: #10B981;
+  --auth-forest-btn-hover: #059669;
+  --auth-sage-bg: #1B242E;
+  --auth-sage-bg-focus: #222D3A;
+  --auth-sage-icon: #6EE7B7;
+  --auth-muted: #94A3B8;
+  --auth-canvas: #090C10;
+  --auth-card-bg: #121820;
+}
+
+/* ── Global Consistency Across Every Tab & Sub-tab ───────────────────────── */
+body.is-mobile-ui {
+  background: var(--m-bg);
+  color: var(--m-text);
+}
+
+body.is-mobile-ui .m-header {
+  background: color-mix(in srgb, var(--m-bg) 88%, transparent);
+  border-bottom-color: var(--m-border);
+}
+
+body.is-mobile-ui .m-section-head .m-link,
+body.is-mobile-ui .m-pill.is-active,
+body.is-mobile-ui .m-tag.blue {
+  background: var(--m-accent-soft);
+  color: var(--m-accent);
+  border-color: var(--m-accent-border);
+}
+
+body.is-mobile-ui .m-pill-tab[aria-current="page"],
+body.is-mobile-ui .m-pill-tab[aria-expanded="true"],
+body.is-mobile-ui .m-fan-item.is-active .m-fan-circle,
+body.is-mobile-ui .m-btn-primary,
+body.is-mobile-ui .m-check.is-checked,
+body.is-mobile-ui .m-progress > span {
+  background: var(--m-accent);
+  border-color: var(--m-accent);
+}
+
+body.is-mobile-ui .m-dock-avatar-btn {
+  background: var(--m-accent);
+  color: #FFFFFF;
+}
+
+body.is-mobile-ui .m-icon-badge {
+  background: var(--m-accent-soft);
+  color: var(--m-accent);
+}
+
+/* ── Dark Theme Surface Overrides (Auth + Mobile) ────────────────────────── */
+:root[data-theme="obsidian"] .auth-shell {
+  background: var(--auth-card-bg);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+
+:root[data-theme="obsidian"] .auth-wave-cutout path {
+  fill: var(--auth-card-bg);
+}
+
+:root[data-theme="obsidian"] .auth-input {
+  color: #F8FAFC;
+}
+
+:root[data-theme="obsidian"] .auth-input::placeholder {
+  color: #7D90A4;
+}
+
+:root[data-theme="obsidian"] .auth-back-btn {
+  background: #1C2530;
+  color: #F1F5F9;
+}
+
+:root[data-theme="obsidian"] .auth-remember-box {
+  background: #1B242E;
+  border-color: #334155;
+}
+
+:root[data-theme="obsidian"] body.is-mobile-ui .m-pill-nav,
+:root[data-theme="obsidian"] body.is-mobile-ui .m-dock-circle-btn,
+:root[data-theme="obsidian"] body.is-mobile-ui .m-dock-back-btn,
+:root[data-theme="obsidian"] body.is-mobile-ui .m-fan-circle,
+:root[data-theme="obsidian"] body.is-mobile-ui .m-fan-label,
+:root[data-theme="obsidian"] body.is-mobile-ui .m-fab-edit {
+  background: rgba(24, 32, 42, 0.94);
+  border-color: rgba(255, 255, 255, 0.10);
+  color: #F1F5F9;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+}
+
+:root[data-theme="obsidian"] body.is-mobile-ui .m-pill-tab[aria-current="page"],
+:root[data-theme="obsidian"] body.is-mobile-ui .m-pill-tab[aria-expanded="true"],
+:root[data-theme="obsidian"] body.is-mobile-ui .m-fan-item.is-active .m-fan-circle,
+:root[data-theme="obsidian"] body.is-mobile-ui .m-fab-edit.is-open,
+:root[data-theme="obsidian"] body.is-mobile-ui .m-dock-avatar-btn,
+:root[data-theme="obsidian"] body.is-mobile-ui .m-btn-primary {
+  background: var(--m-accent);
+  color: #06281E;
+}
+
+:root[data-theme="obsidian"] body.is-mobile-ui .m-list,
+:root[data-theme="obsidian"] body.is-mobile-ui .m-unified-metrics,
+:root[data-theme="obsidian"] body.is-mobile-ui button.m-stat,
+:root[data-theme="obsidian"] body.is-mobile-ui button.m-hero,
+:root[data-theme="obsidian"] body.is-mobile-ui button.m-card,
+:root[data-theme="obsidian"] body.is-mobile-ui .m-qa-circle-icon,
+:root[data-theme="obsidian"] body.is-mobile-ui .m-sheet,
+:root[data-theme="obsidian"] body.is-mobile-ui .m-profile-hero-card {
+  background: var(--m-surface);
+  border-color: rgba(255, 255, 255, 0.08);
+  color: var(--m-text);
+}
+
+:root[data-theme="obsidian"] body.is-mobile-ui div.m-stat,
+:root[data-theme="obsidian"] body.is-mobile-ui div.m-hero,
+:root[data-theme="obsidian"] body.is-mobile-ui div.m-hero.m-light,
+:root[data-theme="obsidian"] body.is-mobile-ui div.m-card {
+  background: rgba(255, 255, 255, 0.035);
+  border-color: rgba(255, 255, 255, 0.06);
+  color: var(--m-text);
+}
+
+:root[data-theme="obsidian"] body.is-mobile-ui button.m-row:active,
+:root[data-theme="obsidian"] body.is-mobile-ui .m-metric-cell:active {
+  background: #1E2834;
+}
+
+:root[data-theme="obsidian"] body.is-mobile-ui button.m-metric-cell::after {
+  color: rgba(241, 245, 249, 0.34);
+}
+
+:root[data-theme="obsidian"] body.is-mobile-ui .m-input,
+:root[data-theme="obsidian"] body.is-mobile-ui .m-select,
+:root[data-theme="obsidian"] body.is-mobile-ui .m-textarea {
+  background: #1B242E;
+  border-color: rgba(255, 255, 255, 0.10);
+  color: #F8FAFC;
+}
+
+/* Auth hero tint per tema */
+:root[data-theme="arctic"] .auth-welcome-bg,
+:root[data-theme="arctic"] .auth-wave-bg {
+  filter: hue-rotate(48deg) saturate(1.15);
+}
+
+:root[data-theme="nioflow"] .auth-welcome-bg,
+:root[data-theme="nioflow"] .auth-wave-bg {
+  filter: hue-rotate(72deg) saturate(1.35) brightness(0.82);
+}
+
+:root[data-theme="niolab"] .auth-welcome-bg,
+:root[data-theme="niolab"] .auth-wave-bg {
+  filter: hue-rotate(-135deg) saturate(1.2) brightness(0.78);
+}
+
+:root[data-theme="alabaster"] .auth-welcome-bg,
+:root[data-theme="alabaster"] .auth-wave-bg {
+  filter: grayscale(0.88) contrast(1.06);
+}
+
+/* ── Splash Loading Screen con Logo Nioflow e Percentuale ────────────────── */
+.app-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: calc(64px + env(safe-area-inset-top, 0px)) 28px calc(72px + env(safe-area-inset-bottom, 0px));
+  background: var(--theme-splash-bg);
+  color: var(--theme-splash-fg);
+  opacity: 1;
+  transition: opacity 260ms ease, visibility 260ms ease;
+}
+
+.app-splash.is-hidden {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.app-splash-spacer {
+  height: 40px;
+}
+
+.app-splash-brand {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.app-splash-icon {
+  width: 68px;
+  height: 68px;
+  border-radius: 18px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.22);
+}
+
+.app-splash-name {
+  margin: 0;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 38px;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  line-height: 1.05;
+  color: var(--theme-splash-fg);
+}
+
+.app-splash-by {
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.72;
+}
+
+.app-splash-ring-wrap {
+  position: relative;
+  width: 68px;
+  height: 68px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.app-splash-ring {
+  width: 68px;
+  height: 68px;
+  transform: rotate(-90deg);
+}
+
+.app-splash-ring-track {
+  fill: none;
+  stroke: currentColor;
+  stroke-opacity: 0.20;
+  stroke-width: 3;
+}
+
+.app-splash-ring-fill {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3.2;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-splash-pct {
+  position: absolute;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  color: var(--theme-splash-fg);
+  opacity: 0.92;
+}

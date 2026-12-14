@@ -56,6 +56,15 @@ export const MAIN_TABS = [
   },
 ];
 
+export const PROFILE_FAN_ITEMS = [
+  { id: 'search', label: 'Cerca', route: 'search', params: {}, icon: 'search' },
+  { id: 'settings', label: 'Impostazioni', route: 'profile', params: { section: 'menu' }, icon: 'settings' },
+  { id: 'collections', label: 'Raccolte', route: 'collections', params: {}, icon: 'folder' },
+  { id: 'notes', label: 'Note', route: 'notes', params: { tab: 'notes' }, icon: 'note' },
+  { id: 'trash', label: 'Cestino', route: 'trash', params: {}, icon: 'trash' },
+  { id: 'account', label: 'Account', route: 'profile', params: { section: 'account' }, icon: 'user' },
+];
+
 export const DRAWER_ITEMS = [
   { id: 'notes', label: 'Note & Inbox', subtitle: 'Appunti rapidi, coda e archivio Brain', route: 'notes', icon: 'note', tone: 'purple' },
   { id: 'collections', label: 'Raccolte', subtitle: 'Alimenti, librerie e lookup 1-tap', route: 'collections', icon: 'folder', tone: '' },

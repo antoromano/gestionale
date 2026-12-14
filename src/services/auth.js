@@ -50,14 +50,18 @@ export async function signIn(email, password) {
  * NON chiama `signIn()` se `data.session === null` (conferma email attiva): restituisce invece
  * `{ session: null, user, needsEmailConfirmation: true }` così la UI mostra la schermata di verifica email.
  */
-export async function signUp(email, password) {
+export async function signUp(email, password, fullName = '') {
   const client = getSupabase();
   if (!client) throw new Error('Cloud non configurato.');
   const redirectTo = getAuthRedirectUrl();
+  const trimmedName = String(fullName || '').trim();
+  const options = {};
+  if (redirectTo) options.emailRedirectTo = redirectTo;
+  if (trimmedName) options.data = { full_name: trimmedName };
   const { data, error } = await client.auth.signUp({
     email: email.trim(),
     password,
-    ...(redirectTo ? { options: { emailRedirectTo: redirectTo } } : {}),
+    ...(Object.keys(options).length ? { options } : {}),
   });
   if (error) throw new Error(friendly(error.message));
   const session = data?.session || null;

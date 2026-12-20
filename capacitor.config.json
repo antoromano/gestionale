@@ -1,5 +1,5 @@
 {
-  "appId": "it.antoromano.gestionale",
+  "appId": "it.antoromano.gestionale.archive",
   "appName": "Gestionale",
   "webDir": "dist",
   "bundledWebRuntime": false,
